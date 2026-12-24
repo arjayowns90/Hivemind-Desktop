@@ -14,7 +14,14 @@
 //  main window behind this topmost splash, lets it linger, then fades and closes it). In a normal browser it polls
 //  same-origin GET /api/health and hands off to "/". ?preview=1 adds a dark backdrop, stays silent and never
 //  navigates away (screenshot verification).
+//
+// Owns: everything the start-up window draws and plays, its one progress bar, and the hand-off to the main window.
+// Does NOT own: starting the server or showing the main window (the shell in lib.rs), the bar arithmetic (splash_progress.js).
+// Data flow: shell status or server health -> setStatus -> bar and step text -> fadeOut. The animation never waits for either.
+// Partners: splash.html (elements), splash_progress.js (next value), src-tauri/src/lib.rs (status, reveal, closing the window).
+// Rules: GPU-00, GPU-04, GPU-05 (only short-lived start windows like this one may be see-through), STU-01, STU-04.
 
+// ==== Page elements and shared state ====
 import { nextShown, stepLabel } from "./splash_progress.js";
 const params = new URLSearchParams(location.search);
 const PREVIEW = params.get("preview") === "1";
@@ -36,6 +43,7 @@ const stepEl = document.getElementById("stepNo");
 const errEl = document.getElementById("errText");
 const muteBtn = document.getElementById("mute");
 
+// ==== Hive geometry — where the holes, seams and spouts sit on the picture ====
 // ---------------------------------------------------------------- hive geometry (normalized to splash_hive.png)
 // Every coordinate below was measured on the saved alpha-cut plate (998 x 919) and is normalized to 0..1, so the
 // effects stay locked to the art at any hero size.
@@ -112,7 +120,7 @@ const EDGE_PAD = 40;
 const edgeSafe = (x, y, r) => Math.max(0, Math.min(r, x - EDGE_PAD, y - EDGE_PAD, W - EDGE_PAD - x, H - EDGE_PAD - y));
 window.addEventListener("resize", layout);
 
-// ---------------------------------------------------------------- helpers
+// ==== Small maths helpers — random, clamp, ease and the shared breathing pulse ====
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -123,7 +131,7 @@ const smooth = (a, b, v) => {
 const PULSE_PERIOD = 3.8; // matches @keyframes hivePulse in splash.html
 const pulseAt = (sec) => 0.5 - 0.5 * Math.cos((2 * Math.PI * sec) / PULSE_PERIOD);
 
-// ---------------------------------------------------------------- golden tile-floor reflection
+// ==== Golden floor reflection — built once from the picture, then only re-lit ====
 const floorLayer = document.createElement("canvas");
 const fl = floorLayer.getContext("2d");
 let floorMask = null;    // IMG_W x IMG_H, alpha = "glossy porcelain tile" (polygon-clipped)
@@ -301,7 +309,7 @@ function drawFloorReflection(sec, pulse, flash, liveBursts) {
   ctx.drawImage(floorLayer, hive.x, hive.y, hive.w, hive.h);
 }
 
-// ---------------------------------------------------------------- internal electric flashes through the holes
+// ==== Electric flashes — lightning between holes, seams, sparks and blue light ====
 // v1.2.18: the flashes are high-voltage TESLA ROYAL BLUE. Everything electric (arcs, hole flares, sparks, the 9
 // seam crackles) is drawn on #elec-canvas with plain source-over alpha. The golden #fx-canvas is screen-blended, and
 // screen(blue over hive gold 255,170,25) sums to near-white, so blue drawn there washed out. Over normal compositing
@@ -516,6 +524,7 @@ function updateBursts(dt) {
 // Returns one { e, x } per seam: e = energy (0 when idle, so the seams stay honey-gold), x = normalized x of the
 // strongest hole. The live crackle flicker is added at draw time.
 const SEAM_CASCADE = [1, 0.8, 0.68, 0.58, 0.5, 0.44, 0.4];
+// ==== Drawing the electricity — seams, pockets, bolts and the flood of light ====
 function seamFlashes(list) {
   const out = SEAMS.map(() => ({ e: 0, x: 0.5 }));
   for (const b of list) {
@@ -819,6 +828,7 @@ function drawElectric(dt) {
 }
 
 // ---------------------------------------------------------------- animated dripping honey
+// Drops form, stretch, fall and ripple. Keep the line above as it is: a test uses it as a landmark.
 const HONEY_G = 520; // image px / s^2 (viscous honey sliding down its strand)
 const ripples = [];
 const splashes = [];
@@ -964,7 +974,7 @@ function drawHoney(sec, dt) {
   }
 }
 
-// ---------------------------------------------------------------- pixel-art bee sprites
+// ==== Bee sprites — two tiny pixel pictures per direction ====
 // 11 x 7 px, facing right. k charcoal, y gold, h gold highlight, e eye, w wing, v wing edge.
 const BEE_UP = [
   "....v..v...",
@@ -999,7 +1009,7 @@ function makeSprite(rows, flip) {
 }
 const SPRITES = { up: [makeSprite(BEE_UP, false), makeSprite(BEE_UP, true)], down: [makeSprite(BEE_DOWN, false), makeSprite(BEE_DOWN, true)] };
 
-// ---------------------------------------------------------------- fast bees (edges <-> holes) + close camera flybys
+// ==== Bees in flight — window edge to hole and back, plus close camera flybys ====
 const BEE_COUNT = 18;
 // v1.2.17: the splash covers the whole monitor, so bees travel much farther on wide / ultrawide screens (2560 x 1440,
 // 5120 x 1440). Their speed scales with the viewport diagonal (1.0 at the old 1240 x 860 window, capped at 3.2x) and
@@ -1203,7 +1213,7 @@ function drawBee(b) {
   ctx.globalAlpha = 1;
 }
 
-// ---------------------------------------------------------------- frame loop
+// ==== Frame loop — one draw order for every layer ====
 let last = performance.now();
 let running = true;
 function frame(now) {
@@ -1231,6 +1241,7 @@ function frame(now) {
   updateAudio(dt);
 }
 
+// ==== Sound — a warm hum and flybys that follow the bees on screen ====
 // ---------------------------------------------------------------- layered multi-bee hive soundscape (Web Audio)
 // Warm distant colony hum (detuned, filtered, breathing voices) + close / mid / far flyby voices bound to the bees on
 // screen: StereoPannerNode L/R panning, true Doppler pitch shift from the radial velocity towards the listener,
@@ -1546,7 +1557,7 @@ muteBtn.addEventListener("click", (e) => {
 });
 syncMuteBtn(muted);
 
-// ---------------------------------------------------------------- status + handoff
+// ==== Status and hand-off — one honest bar, then one fade ====
 // v1.3.30 honest bar (see splash_progress.js): one bar for the whole boot, it only ever moves forward.
 let shown = 0;
 function setStatus(text, progress, step, steps) {
@@ -1575,6 +1586,7 @@ document.getElementById("quit").addEventListener("click", () => {
   if (ipc?.invoke) ipc.invoke("app_quit").catch(() => window.close()); else window.close();
 });
 
+// Two sources, one bar: the desktop shell reports its start steps, a plain browser only asks whether the server answers.
 async function pollShell() {
   for (;;) {
     let s = null;
@@ -1610,6 +1622,7 @@ async function pollHealth() {
   }
 }
 
+// ==== Boot — wait for the hive picture, then draw, hum and poll ====
 function boot() {
   layout();
   try {

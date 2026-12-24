@@ -13,6 +13,12 @@
 //  - real per-message timestamps + structured `steps` (tool calls / commands / edits / thinking / sub-agents),
 //    `attachments` (uploaded images / files) and `durationMs` ("Worked for ...") on each message.
 //  - importChatIntoStore NEVER creates projects: a chat joins an existing project only when its cwd is inside it.
+//
+// Owns: finding, classifying and reading the chat logs of other CLIs, and turning one log into Hivemind messages.
+// Does NOT own: watching the folders (live_sync.mjs), storing threads (state_store.mjs), the Import dialog (chat_import_modal.js).
+// Data flow: folders -> candidate files -> kind from the head -> streamed lines -> Turns -> messages -> one thread in the store.
+// Partners: index.mjs (import routes, first-run import), live_sync.mjs (same parsers, new turns only), state_store.mjs (keeps the thread).
+// Rules: V2M-07, DAT-10 (reused pictures count as fresh), DAT-04. A CLI's own files are only ever read.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -23,6 +29,7 @@ import { cleanUserTurn, cleanUserText, attachmentFromPath, extractVisualizations
 
 export { cleanUserText, cleanUserTurn, extractVisualizations };
 
+// ==== Sources, limits and folders ====
 /** Live-Folder-Sync-capable sources (Claude Code, Codex, Antigravity). */
 export const IMPORT_SOURCES = Object.freeze(["claude", "codex", "antigravity"]);
 /** v2.4 Wave C3: the other installer CLIs, imported read-only through the 1-click Import list. */
@@ -107,6 +114,7 @@ export function importRootLists(homeDir = os.homedir(), extraDirs = {}, { projec
   return out;
 }
 
+// ==== Safe file helpers — a locked file is not an empty one ====
 /** v1.2.26 audit R3: transient file-system error codes (a locked / busy file or folder that will be readable later). */
 export const TRANSIENT_FS_CODES = Object.freeze(["EBUSY", "EPERM", "EACCES", "EMFILE", "ENFILE", "EIO", "EAGAIN"]);
 export const isTransientFsError = (e) => Boolean(e && TRANSIENT_FS_CODES.includes(e.code));
@@ -116,7 +124,7 @@ const readText = (p, max = 1024 * 1024) => { try { const st = fs.statSync(p); if
 const yieldToLoop = () => new Promise((resolve) => setImmediate(resolve));
 const isZst = (f) => /\.zst$/i.test(f);
 
-// ---------------------------------------------------------------- streaming reader
+// ==== Streaming reader — any size, plain or compressed, line by line ====
 
 /** v1.2.26 audit R2: longest single JSONL line ever buffered (UTF-16 chars); longer lines are skipped, never held. */
 export const LINE_MAX_CHARS = 128 * 1024 * 1024;
@@ -253,7 +261,7 @@ const firstField = (text, key) => {
   return m ? jsonStr(m[1]) : null;
 };
 
-// ---------------------------------------------------------------- content helpers
+// ==== Content helpers — text, times and system lines ====
 
 /** Plain text of a message content value: string, or an array of { type: "text" | "input_text" | "output_text", text }. */
 export function contentText(c) {
@@ -277,6 +285,7 @@ export const tsOf = (v) => {
 };
 /** User turns that are tool / harness noise, never something the person typed. */
 export const SYSTEMISH = /^\s*<(?:environment_context|user_instructions|command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat|system-reminder|user-prompt-submit-hook|turn_aborted|external_browser_tabs|external_codex_apps_[\w-]*|task-notification|scheduled-task|permissions instructions)[\s>]|^\s*# AGENTS\.md (?:instructions|in\b)|^Caveat: The messages below were generated|^\[Request interrupted by user/;
+// ==== Our own runs — recognised by their first prompt and kept out ====
 // ---------------------------------------------------------------- v1.2.15 Hivemind's own CLI runs (never imported)
 // Queen Bee, worker bees and Direct chats run claude.exe / codex, which write their own session logs into the very
 // folders Live Folder Sync watches. Those runs are Hivemind-internal: their prompts (the Queen context frame, worker
@@ -348,7 +357,7 @@ const mkStep = (name, summary, kind = stepKind(name)) => ({ kind, name: clip(nam
 /** Files touched by an apply_patch body ("*** Update File: x" lines). */
 const patchFiles = (input) => [...String(input || "").matchAll(/^\*\*\* (?:Update|Add|Delete) File: (.+)$/gm)].map((m) => m[1].trim());
 
-// ---------------------------------------------------------------- v1.2.7 rich display: pasted images, file changes, viz
+// ==== Pictures, file changes and visualizations ====
 
 /** Largest pasted image copied out of a CLI log (decoded bytes). */
 export const IMPORT_IMAGE_MAX = 10 * 1024 * 1024;
@@ -579,7 +588,7 @@ export function vizFileTitle(p) {
 const BOOKKEEPING_TOOL = /^(?:mcp__ccd_turn__\w+|TodoWrite|ToolSearch|update_plan)$/i;
 const NOTE_TEXT = 1000;
 
-// ---------------------------------------------------------------- turn builder (shared by all three parsers)
+// ==== Turn builder — one per log, shared by every parser ====
 
 /**
  * Collects messages while a log streams by: merges consecutive assistant fragments, hangs pending tool steps on the
@@ -681,6 +690,7 @@ class Turns {
     refineClaudeChange(c, result);
   }
   /** End of a turn: commit the reply, then hang the turn's merged file changes on it. */
+  // The order matters: the reply first, then the file changes, because they hang on the reply of the same turn.
   closeTurn() {
     if (this.narrate) this.commitText();
     if (this.turnFiles.length) {
@@ -848,7 +858,7 @@ class Turns {
   }
 }
 
-// ---------------------------------------------------------------- per-source line handlers
+// ==== Line handlers — Claude Code, Codex and Antigravity ====
 
 /** Claude Code: <home>/.claude/projects/<slug>/<sessionId>.jsonl */
 function claudeHandler(stem, max, { attachmentsDir = null } = {}) {
@@ -1101,6 +1111,7 @@ function antigravityHandler(folderId, max) {
 
 const HANDLERS = { claude: claudeHandler, codex: codexHandler, antigravity: antigravityHandler };
 
+// ==== Flexible parsers — logs without one fixed shape: Qwen, Copilot, Aider, OpenCode ====
 // ---------------------------------------------------------------- v2.4 Wave C3: flexible document parsers
 const USER_ROLES = new Set(["user", "human", "user_message", "user.message", "user_input", "prompt"]);
 const ASSISTANT_ROLES = new Set(["assistant", "model", "gemini", "qwen", "ai", "bot", "copilot", "agent", "assistant_message", "assistant.message", "response"]);
@@ -1479,6 +1490,7 @@ const runSync = (h, lines) => {
   return h.result();
 };
 
+// ==== Parse entry points — lines in tests, streams for real files ====
 /** Sync parsers over already-parsed line objects (tests / small inputs). */
 export function parseClaudeSession(lines, fileStem, { max = MAX_MESSAGES, attachmentsDir = null } = {}) {
   return runSync(claudeHandler(fileStem, max, { attachmentsDir }), lines);
@@ -1515,7 +1527,7 @@ export async function parseChatFile(c, { max = MAX_MESSAGES, zstd = ZSTD_SUPPORT
   return parsed;
 }
 
-// ---------------------------------------------------------------- file discovery
+// ==== File discovery — which files may be a chat ====
 
 function claudeFiles(root, ls = listDir) {
   const out = [];
@@ -1560,6 +1572,7 @@ function antigravityFiles(root, ls = listDir) {
   }
   return out;
 }
+// ==== Discovery for the extra CLIs — names that smell like secrets are never opened ====
 // ---------------------------------------------------------------- v2.4 Wave C3: Qwen Code / Copilot CLI / Aider / OpenCode
 // Read-only discovery of the other installer CLIs' local histories. Credential / settings files are never opened:
 // candidate names must look like a transcript AND pass SECRET_NAME_RE, and only .json / .jsonl / .md are considered.
@@ -1625,6 +1638,7 @@ export function findChatFiles(source, root) { try { return FINDERS[source] ? FIN
  * folder or ANY listing failed (permissions, busy, too many open files), so Live Sync can tell "empty" from "failed" and
  * never seeds or forgets a folder it could not read. A sub-folder that vanished mid-listing (ENOENT) is not a failure.
  */
+// Live sync needs to know the difference between an empty folder and one that could not be read, so ok is part of the answer.
 export function findChatFilesStrict(source, root) {
   const finder = FINDERS[source];
   if (!finder) return { files: [], ok: false };
@@ -1661,7 +1675,7 @@ export function idOf(c) {
   return c.stem;
 }
 
-// ---------------------------------------------------------------- classification (head only)
+// ==== Classification — chat, helper run or scheduled run, from the head only ====
 
 /** v1.2.15: raw head text whose first prompt is the Queen context frame (the line may be cut off by the head size). */
 const RAW_QUEEN_HEAD_RE = /"(?:content|text|message)":"\s*#\s*Hivemind Desktop\s*(?:—|\\u2014|-+)\s*Queen Bee context/;
@@ -1752,7 +1766,7 @@ export async function classifyChat(c, { zstd = ZSTD_SUPPORTED, throwTransient = 
   return { kind: "chat", cwd };
 }
 
-// ---------------------------------------------------------------- titles
+// ==== Titles — the CLI's own name first, else the first question ====
 
 /** Unescape a protobuf text-format string body (\n \t \" \\ \xHH \ooo octal UTF-8 bytes). */
 export function unescapeProtoString(s) {
@@ -1880,7 +1894,7 @@ async function firstUserFromHead(c) {
   return h.T?.firstUser || null;
 }
 
-// ---------------------------------------------------------------- summary cache (counts of big chats parsed once)
+// ==== Summary cache — big chats are counted once ====
 
 const summaryCache = new Map();
 const cacheKey = (c) => {
@@ -1896,7 +1910,7 @@ function rememberSummary(c, parsed) {
   summaryCache.set(k, { total: parsed.total ?? parsed.messages.filter((m) => m.role !== "system").length, lastAt: parsed.lastAt, firstUser: parsed.firstUser, customTitle: parsed.customTitle || null, cwd: parsed.projectPath || null });
 }
 
-// ---------------------------------------------------------------- scanning
+// ==== Scan and load — the listed file is the loaded file (V2M-07) ====
 
 /**
  * v2.4.2 R2-H5: ONE deterministic order for duplicate chat candidates (the same id found in several folders): newest
@@ -2072,7 +2086,7 @@ export async function loadChat({ homeDir = os.homedir(), source, id, file = null
   throw Object.assign(new Error("chat not found"), { status: 404 });
 }
 
-// ---------------------------------------------------------------- shared import into the state store
+// ==== Into the store — by hand or automatic, never twice ====
 
 const normPath = (p) => {
   try { return path.resolve(String(p)).replace(/[\\/]+$/, "").toLowerCase(); } catch { return null; }

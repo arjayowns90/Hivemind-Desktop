@@ -5,12 +5,19 @@
 //    are copies written from it. An edited copy is reported and never read as policy.
 //  - Every rule names its exceptions. An exception points at a predicate of the registry below: code, never free text.
 //  - A detector entry names a curated detector plus literal words and path globs. Nothing in a contract is ever executed.
+//
+// Owns: the shape of a contract, its checks and hashes, the fixed exceptions and rules, and the exported copies.
+// Does NOT own: storing revisions (db_store.mjs), opening the gate (production_gate.mjs), running detectors (method_checks.mjs).
+// Data flow: draft -> canonicalContract -> validateContract -> hash -> stored revision -> export files and role cards.
+// Partners: production_gate.mjs, project_wizard.mjs, methods_upgrade.mjs, git_worktrees.mjs (seeds the exports), studio.mjs.
+// Rules: MTH-01, MTH-02, MTH-03, MTH-05, MTH-06.
 import fs from "node:fs";
 import path from "node:path";
 import { canonicalJson, sha256Hex } from "./db_store.mjs";
 import { validateCaptureCommand, validateVerifierCommand } from "./hill_verify.mjs";
 import { arr, isObj } from "./shared_utils.mjs";
 
+// ==== Names, limits and small checks ====
 export const METHODS_SCHEMA_VERSION = 1;
 export const EXPORT_DIR = "docs/production";
 export const EXPORT_FILES = Object.freeze({ methods: `${EXPORT_DIR}/methods.json`, assets: `${EXPORT_DIR}/assets.json`, readme: `${EXPORT_DIR}/PRODUCTION_METHODS.md` });
@@ -37,7 +44,7 @@ const deepFreeze = (v) => {
   return v;
 };
 
-// ------------------------------------------------------------------------------------------------ hashing
+// ==== Hashing — the same contract always gives the same hash ====
 
 /** The one form a contract is hashed in: keys sorted at every level, list order kept. */
 export const serializeContract = (contract) => canonicalJson(contract);
@@ -45,7 +52,7 @@ export const hashContract = (contract) => sha256Hex(serializeContract(contract))
 /** Hash of what the contract was derived from (blueprint, answers, references), to see when it is out of date. */
 export const hashInputs = (inputs) => sha256Hex(canonicalJson(inputs ?? null));
 
-// ------------------------------------------------------------------------------------------------ path globs
+// ==== Path globs — small, relative and matched without a regular expression from outside ====
 
 /**
  * A project-relative path glob from a contract: letters, digits, "_ . - / space" and the wildcards * ** ?. No drive, no "..",
@@ -115,7 +122,7 @@ export const matchesAny = (file, globs) => arr(globs).some((g) => matchesGlob(fi
 /** "**", "*", "*.*" ... = the whole project. */
 const catchAll = (glob) => !/[\p{L}\p{N}]/u.test(glob);
 
-// ------------------------------------------------------------------------------------------------ predicates
+// ==== Exceptions — the closed list, each with the test that must hold (MTH-02) ====
 
 const byUser = (ctx, grant) => grant?.grantedBy === "user_click";
 /**
@@ -139,7 +146,7 @@ export const PREDICATES = deepFreeze(Object.fromEntries([
   P("user_override_unproven", ["user_click"], "UNVERIFIED", "accepted_unproven", ["contract_change"], "The user switched this rule off for a named part.", byUser),
 ].map((p) => [p.id, p])));
 
-// ------------------------------------------------------------------------------------------------ built-in rules
+// ==== Built-in rules and detectors ====
 
 const EX = (predicateId, requiresInstead, scope, grantedBy = PREDICATES[predicateId].grantedBy[0]) => {
   const p = PREDICATES[predicateId];
@@ -168,7 +175,7 @@ export const DETECTORS = deepFreeze({
   forbidden_file_kind: { needs: ["extensions", "globs"], tiers: ["block", "flag"] },
 });
 
-// ------------------------------------------------------------------------------------------------ validation
+// ==== Validation — refuse early and say why (MTH-01) ====
 
 const EXCEPTION_FIELDS = ["id", "predicateId", "grantedBy", "scope", "expires", "requiresInstead", "ceiling", "recordedAs"];
 const SCOPE_KEYS = ["paths", "pillarId", "obligationIds", "taskTypes"];
@@ -416,7 +423,7 @@ export function canonicalContract(draft, { revision = null } = {}) {
   };
 }
 
-// ------------------------------------------------------------------------------------------------ export + drift
+// ==== Exports — copies for people, compared by hash and never read as policy ====
 
 const pretty = (v) => `${JSON.stringify(JSON.parse(canonicalJson(v)), null, 2)}\n`;
 const line = (v, max = 300) => String(v ?? "").replace(/\s+/g, " ").replace(/[`|<>]/g, "'").trim().slice(0, max);
@@ -508,7 +515,7 @@ export function productionFilesOf(projectDir, contract, hashes = []) {
   return files;
 }
 
-// ------------------------------------------------------------------------------------------------ role cards
+// ==== Role cards — the contract in a few lines for a prompt ====
 
 /** What a Lead or worker of one department must know, in a few lines. Only grants the server handed in are named. */
 export function renderRoleCard(contract, deptKey = null, activeGrants = []) {

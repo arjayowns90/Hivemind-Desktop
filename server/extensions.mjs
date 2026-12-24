@@ -4,12 +4,19 @@
 // SECURITY: MCP environment variable values and header / bearer token values are NEVER returned by any function that
 // feeds the HTTP API — they are replaced by MASK ("••••"). Keys stay visible. Bridges never write MASK anywhere and never
 // overwrite an existing server definition in a target CLI config; every modified config gets a timestamped .bak first.
+//
+// Owns: skills, rule files, MCP servers and UI themes of this PC: finding them, showing them safely, copying them between CLIs.
+// Does NOT own: plugins of the CLIs (cli_plugins.mjs), sandboxed v2 plugins (plugins.mjs), the on and off switches (state_store.mjs).
+// Data flow: folders and config files -> records -> snapshot for the UI and a short summary for prompts. Bridge: plan -> apply.
+// Partners: orchestrator.mjs (rules and skills in prompts), index.mjs (routes, MCP file for bees), cli_plugins.mjs, extensions_panel.js.
+// Rules: PLG-03, PLG-04, DAT-04, DAT-05. Secret values are masked before they leave this file.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { execHiddenAsync } from "./subprocess.mjs";
 
+// ==== Limits, name patterns and defaults ====
 export const MASK = "••••";
 export const SKILL_BODY_CAP = 16 * 1024;
 export const PLUGIN_CSS_MAX = 512 * 1024;
@@ -28,7 +35,7 @@ export const DEFAULT_EXTENSIONS = Object.freeze({ disabledSkills: Object.freeze(
 const EXT_LISTS = ["disabledSkills", "disabledRules", "disabledMcp", "enabledPlugins"];
 const EXT_ID_RE = /^[\w:./@+-]{1,200}$/;
 
-// ---------------------------------------------------------------- settings
+// ==== On and off lists ====
 
 /** Bring a stored settings.extensions value onto the current shape (never throws). */
 export function normalizeExtensions(v) {
@@ -57,7 +64,7 @@ export function toggleExtension(ext, { kind, id, enabled } = {}) {
   return out;
 }
 
-// ---------------------------------------------------------------- tiny parsers
+// ==== Small parsers — frontmatter and the part of TOML that configs use ====
 
 /** Parse a leading YAML frontmatter block (`---` ... `---`): flat `key: value` pairs, quotes, block scalars. */
 export function parseFrontmatter(text) {
@@ -261,7 +268,7 @@ export function isInside(parent, child) {
   return rel === "" || (!!rel && !rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
-// ---------------------------------------------------------------- skills + rules discovery
+// ==== Skills — found per CLI, never through a link (PLG-04) ====
 
 /** Every skills root with its source tag. plugin roots hold `<plugin>/skills/<skill>/SKILL.md`. */
 export function skillRoots({ homeDir = os.homedir(), dataDir = null, projectPath = null } = {}) {
@@ -385,6 +392,7 @@ export function discoverSkills({ homeDir = os.homedir(), dataDir = null, project
   return out;
 }
 
+// ==== Rules — project first, cuts are always named (DAT-05) ====
 /** v1.2.15: Hivemind Desktop's own global rules file (<dataDir>/rules.md), highest priority. */
 export const HMD_RULES_FILE = "rules.md";
 /**
@@ -574,6 +582,7 @@ export function buildRulesImport({ homeDir = os.homedir(), current = "", sources
   return { text: text ? `${text}\n` : "", imported, added };
 }
 
+// ==== Skills in prompts — order, slash names and the summary (PLG-03) ====
 /** Load a skill's SKILL.md body (frontmatter stripped), capped to `cap` bytes. */
 export function loadSkillBody(skill, cap = SKILL_BODY_CAP) {
   const text = readText(skill?.path);
@@ -642,7 +651,7 @@ export function extensionsSummary({ skills = [], rules = [] } = {}, { maxSkills 
   return lines;
 }
 
-// ---------------------------------------------------------------- MCP servers
+// ==== MCP servers — read, masked and planned for Claude bees ====
 
 /** Is this name / value pair secret-looking? (Used for args and URL query parameters.) */
 const secretish = (k) => SECRET_NAME_RE.test(String(k || ""));
@@ -805,7 +814,7 @@ export function writeClaudeMcpConfig({ homeDir = os.homedir(), dataDir = null, e
   return { mcpConfig: file, disallow: plan.disallow, enabled: plan.enabled };
 }
 
-// ---------------------------------------------------------------- v2.5.1 (#2) strict, corrupt-safe MCP config access
+// ==== Writing MCP config — one change at a time, a damaged file is copied and left alone ====
 
 /** Offset of the first syntax error in `s` (JSON.parse messages quote file text, so they are never used), or -1. */
 function jsonErrorOffset(s) {
@@ -1005,7 +1014,7 @@ export function upsertCustomMcp(dataDir, body = {}) {
   return { ok: true, action, name };
 }
 
-// ---------------------------------------------------------------- UI plugins & themes
+// ==== UI plugins and themes — copied in, checked, styles cleaned ====
 
 const SAFE_REL_RE = /^(?![\\/])(?!.*(?:^|[\\/])\.\.(?:[\\/]|$))[\w./ -]{1,200}$/;
 
@@ -1133,6 +1142,7 @@ export function installPluginFromDir(srcDir, dataDir) {
       copyTreeSafe(skillsReal, path.join(stage, "skills"), { files: 0, bytes: 0 }, srcReal);
     }
     fs.rmSync(dest, { recursive: true, force: true });
+    // The new folder was complete before the old one went, so a failed copy never leaves half a plugin.
     fs.renameSync(stage, dest);
   } catch (e) {
     fs.rmSync(stage, { recursive: true, force: true });
@@ -1228,7 +1238,7 @@ export function loadPluginCss(dataDir, id) {
   return sanitizePluginCss(fs.readFileSync(file, "utf8"));
 }
 
-// ---------------------------------------------------------------- Cross-CLI bridges
+// ==== Bridges — plan first, then create what is missing, never replace ====
 
 const RENAME_RETRIES = 15;
 const RENAME_DELAY_MS = 40; // <= 600 ms: antivirus / indexer / another CLI holds the target
@@ -1499,7 +1509,7 @@ export function applyBridge(opts = {}) {
   return { actions, backups, summary: summarize(actions) };
 }
 
-// ---------------------------------------------------------------- v2.5.0 honest reach badges (PLG-03)
+// ==== Reach — which CLI really sees a skill (PLG-03) ====
 
 const fileSha256 = (p) => {
   const t = readText(p);
@@ -1540,7 +1550,7 @@ export function computeReach(item, { skills = [], homeDir = os.homedir(), projec
 /** v2.5.0: a skill that can be shared as one standalone SKILL.md (plugin-bundled skills stay with their plugin). */
 export const isPortableSkill = (s) => Boolean(s && s.path && !s.plugin && path.basename(s.path) === "SKILL.md");
 
-// ---------------------------------------------------------------- one-call snapshot for GET /api/extensions
+// ==== Snapshot for the Extensions page ====
 
 export function extensionsSnapshot({ homeDir = os.homedir(), dataDir = null, projectPath = null, extensions = DEFAULT_EXTENSIONS } = {}) {
   const skills = discoverSkills({ homeDir, dataDir, projectPath, extensions });

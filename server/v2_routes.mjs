@@ -2,6 +2,12 @@
 // server/index.mjs delegates here STRICTLY AFTER its Host / Origin / Sec-Fetch-Site / access-token checks, so nothing in
 // this file re-implements auth. Every feature module is imported and instantiated lazily on first use (zero startup cost).
 // Errors become a clean JSON `{ error }` (400 by default) — never a 500 with a stack trace.
+//
+// Owns: the paths below /api/v2, the proof-gate path, input limits and shapes, and the link between desktop cards and phone tickets.
+// Does NOT own: any feature. Each route checks its input, calls the module that does the work, and sends the answer.
+// Data flow: index.mjs gate -> handle -> route -> feature module -> JSON. The phone listener reaches the same calls by ticket.
+// Partners: index.mjs (creates it), orchestrator.mjs, studio_services.mjs, remote_gateway.mjs, peer_collab.mjs, workflows.mjs.
+// Rules: RMT-01, RMT-02, RMT-03, V2M-01, V2M-02, V2M-04, V2M-05, V2M-06, WRK-14, WRK-15, WRK-16, MTH-02, MTH-04, HIL-01, PST-01.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -13,6 +19,7 @@ import { PREDICATES } from "./methods.mjs";
 import { METHODS_UPGRADE_PATH, registerMethodsUpgradeRoutes } from "./methods_upgrade.mjs";
 export { METHODS_UPGRADE_PATH };
 
+// ==== Fixed paths, page policies and small checks ====
 const ID_SEG = "([A-Za-z0-9._:-]{1,128})";
 const EMPTY_LEDGER = Object.freeze({
   byProject: [], byProvider: [], byModel: [], byTask: [],
@@ -47,6 +54,7 @@ const REMOTE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const shortText = (v, n) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, n) : "");
 const DIFF_FILES_MAX = 200;
 
+// ==== What a paired phone may see — names, counts and short questions ====
 /**
  * v2.4 Wave C1: live git change summary for a project folder — repo-relative paths plus `+added / -removed` line
  * counts only (binary files have null counts, untracked files are flagged). Never file contents, never the absolute
@@ -160,7 +168,7 @@ export const PLUGIN_FRAME_CSP = "default-src 'none'; script-src 'unsafe-inline';
 /** Body cap for POST /api/v2/plugins/install (manifest JSON + its text files). */
 export const PLUGIN_INSTALL_MAX_BODY = 1536 * 1024;
 
-// ---- v2.4 Opt-in Web Push (docs/V2_REMOTE_SECURITY_SPEC.md §6): OFF by default; keys + subscriptions stored locally.
+// ==== Web Push — off by default, keys and subscriptions stay on this PC (docs/V2_REMOTE_SECURITY_SPEC.md §6, RMT-02) ====
 export const WEB_PUSH_FILE = "remote_web_push.json";
 export const WEB_PUSH_MAX_SUBSCRIPTIONS = 10;
 export const WEB_PUSH_REQUIREMENTS = Object.freeze([
@@ -250,6 +258,7 @@ function createWebPushConfig(dataDir) {
   };
 }
 
+// ==== CLI names, lazy loading and run limits ====
 /**
  * v2.4 / v2.5.0: worker records -> the watched CLIs busy right now (CLI auto-update never touches a busy CLI). The ONE
  * seat -> CLI map is SEAT_TO_CLI in server/cli_lock.mjs (gclaude / gemini run on agy, claude / fable on claude).
@@ -275,6 +284,7 @@ function lazy(factory) {
 export const WORKFLOW_RUN_TRACK_MS = 5000;
 export const WORKFLOW_RUN_MAX_MS = 6 * 3600_000;
 
+// ==== The router — every module is loaded on its first use ====
 /**
  * v2.4 Wave C1: orchestrator / scheduler (objects or getters) wire real workflow runs + schedules and the Remote
  * Companion approve / deny / answer / stop handlers. activeWorkerClis() -> Set of watched CLI ids busy right now.
@@ -284,6 +294,7 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
   if (typeof send !== "function" || typeof readBody !== "function")
     throw new Error("createV2Router needs send + readBody");
 
+  // Set first thing in close(). New requests, the CLI timer and the run tracker look at it before they start anything.
   let closed = false;
   let previewsLoaded = null; // set once the preview manager exists, so close() never imports anything
 
@@ -338,6 +349,7 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
   // v2.4 Wave C2: the SAME pool instance the orchestrator picks run accounts from (server/index.mjs passes it in)
   const accounts = lazy(async () => accountStore || (await import("./account_pool.mjs")).createAccountStore({ dataDir }));
   const accountMod = lazy(() => import("./account_pool.mjs"));
+  // ==== Shared services — quota of other PCs, plugins, ad blocker, remote and peers ====
   // Multi-machine quota snapshots: loaded synchronously on first use (GET /api/state reads them too).
   let machinesStore = null;
   let machinesMod = null;
@@ -421,7 +433,7 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
   const orch = () => live(orchestrator);
   const sched = () => live(scheduler);
 
-  // ---- v2.4 permission card <-> remote approval ticket bridge (docs/V2_REMOTE_SECURITY_SPEC.md §5)
+  // ==== Desktop card and phone ticket — one decision for both (docs/V2_REMOTE_SECURITY_SPEC.md §5, RMT-01) ====
   let unsubPermissions = null;
   const permTickets = new Map(); // ticketId -> { threadId, messageId, spec }
   const ticketByCard = new Map(); // permission card messageId -> ticketId
@@ -492,6 +504,7 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
   async function applyTicketDecision(r, ticket, decision, deviceId) {
     const link = permTickets.get(ticket?.id);
     if (!link) return { ok: false, reason: "not_linked" };
+    // Unlinked before the decision runs, so a second tap finds nothing to decide.
     permTickets.delete(ticket.id);
     ticketByCard.delete(link.messageId);
     const o = orch();
@@ -535,7 +548,7 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     } catch { return { ok: false, reason: "stop_failed" }; }
   }
 
-  // ---- v2.4 saved workflow runs (orchestrator submitMessage) + schedules (the ONE scheduler.mjs engine)
+  // ==== Saved workflows — runs as normal messages, times in the one scheduler (WRK-14) ====
   let runTracker = null;
   function ensureRunTracker() {
     if (runTracker || closed) return;
@@ -633,6 +646,7 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     if (!schedule) throw httpError(400, "choose a schedule (cron, interval, daily or weekly)");
     return s.create({ ...base, schedule, enabled: on });
   }
+  // ==== Peers, and the two short answers every route uses ====
   const peers = lazy(async () => {
     const m = await import("./peer_collab.mjs");
     return { m, registry: m.createPeerProjectRegistry({ dataDir }), sync: m.createPeerSyncState({ dataDir }) };
@@ -646,6 +660,7 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
   const body = (req, limit = 64 * 1024) => readBody(req, limit);
   const ok = (res, obj, status = 200) => { send(res, status, obj); return true; };
 
+  // ==== Routes: Guided Project Creator ====
   /**
    * v2.7.0 Guided Project Creator. Every POST is one user click. Closing the dialog drops the request, which also stops
    * the AI run it started.
@@ -681,6 +696,7 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     }
   }
 
+  // ==== Routes: Studio, Honey Climb, Ever-Buzz and Council ====
   const WIZARD_PATH = /^\/api\/v2\/wizard\/([a-z-]{1,24})$/;
   const HIVE_PATH = /^\/api\/v2\/(studio|honey-climb|ever-buzz|council)\/(.+)$/;
   const HIVE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -798,6 +814,7 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     return false;
   }
 
+  // ==== Routes: production gate — what the card shows and what a click may change ====
   /** What the pivot card shows: contract, gate, both seals, the newest pictures and the exceptions in force. A legacy project has contract: null. */
   function gateView(projectId) {
     const g = productionGateOf(store);
@@ -888,6 +905,7 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     return ok(res, { ok: true, result, ...gateView(projectId) });
   }
 
+  // ==== Routes: the main table — usage, workflows, previews and claims ====
   async function route(req, res, url) {
     const m = req.method;
     const p = url.pathname;
@@ -1075,7 +1093,7 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
       return ok(res, { preview: true, executed: false, ...wave, ...(providers ? { providers } : {}) });
     }
 
-    // ---- CLI watcher
+    // ==== Routes: CLI updates, accounts and quota of other PCs ====
     if (m === "GET" && p === "/api/v2/cli-watcher/status") {
       const w = await cliWatcher();
       return ok(res, { autoUpdateEnabled: w.autoUpdateEnabled, lastAutoCheckAt: w.lastAutoCheckAt, autoCheckScheduled: w.autoTimerRunning, clis: w.status() });
@@ -1288,7 +1306,7 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
       return ok(res, { account: a.setActive(acc.provider, acc.id) });
     }
 
-    // ---- plugins (local-only registry)
+    // ==== Routes: plugins and ad blocker ====
     if (m === "GET" && p === "/api/v2/plugins") return ok(res, { localOnly: true, plugins: (await plugins()).list() });
     if (m === "POST" && p === "/api/v2/plugins/install") {
       // v2.4 Wave C2: { manifest, files } (Install Plugin in Options) or { srcDir } (a local folder) -> <dataDir>/plugins-v2
@@ -1369,7 +1387,7 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
       return ok(res, { ok: true, ...e.details() });
     }
 
-    // ---- remote gateway (disabled by default; these are local management routes only)
+    // ==== Routes: phone access — off by default, these only manage it from this PC ====
     if (m === "GET" && Object.hasOwn(COMPANION_FILES, p)) {
       const f = COMPANION_FILES[p];
       let buf;
@@ -1475,7 +1493,7 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
       if (m === "POST") return ok(res, r.webPush.update(await body(req, 8 * 1024)));
     }
 
-    // ---- peer collaboration
+    // ==== Routes: peers ====
     if (m === "GET" && p === "/api/v2/peers") {
       const pc = await peers();
       return ok(res, { peers: pc.registry.listPeers({ projectId: url.searchParams.get("projectId") ?? undefined }), sync: peerSyncView(pc) });
@@ -1553,6 +1571,7 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     return false;
   }
 
+  // ==== Entry, background work and shutdown ====
   async function handle(req, res, url) {
     if (closed || !(url.pathname.startsWith("/api/v2/") || PRODUCTION_GATE_PATH.test(url.pathname) || METHODS_UPGRADE_PATH.test(url.pathname)))
       return false;

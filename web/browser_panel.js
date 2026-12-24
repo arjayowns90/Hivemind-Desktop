@@ -11,6 +11,12 @@
 // Chrome picture-mode fallback is gone. A window without the native page (a pop-out, a plain browser tab) shows an honest
 // notice instead. Agent browsing / bee actions arrive as "agent_browser_request" and run in background agent tabs
 // (handleAgentRequest), never in a private tab and never by taking over the tab in front.
+//
+// Owns: the Browser panel: tab list, bars and their edges, menus, loading a page into the tab in front, and agent tabs.
+// Does NOT own: the web pages and their windows (native_browser.rs), saved browser data (browser_data.js, server/browser_store.mjs).
+// Data flow: click or typed address -> tab list -> native view -> shell. Shell event -> the tab it names -> redraw of the strip.
+// Partners: browser_tabs.js (pure tab rules), native_view.js (on screen or not), airspace.js (what covers the page), flex_dock.js.
+// Rules: BRW-02, BRW-03, BRW-04, BRW-05, BRW-07, BRW-08, BRW-11, GPU-12, MNU-06, MNU-07, MNU-09, AUD-05, DAT-07.
 
 import { resolveAddressInput, SEARCH_ENGINES, DEFAULT_HOMEPAGE } from "./address_bar.js";
 import { createNativeView } from "./native_view.js";
@@ -30,6 +36,7 @@ import {
   chevronSvg, pushEdgeDock, removeEdgeDock, popEdgeDock, syncEdgeDock,
 } from "./browser_bar_layout.js";
 
+// ==== Pure helpers — zoom steps, page bounds and fixed texts ====
 export { DEFAULT_HOMEPAGE };
 /** v1.3.12: the home page Local Dev strip (the general sites live in the Speed Dial). */
 export const QUICK_LAUNCH = DEV_SERVERS;
@@ -55,6 +62,7 @@ export const HOST_ONLY_NOTICE = "The built-in Browser lives in the main Hivemind
 /** v2.3: longest wait for an agent tab's first load before its snapshot is taken anyway. */
 export const AGENT_SETTLE_MS = 400;
 
+// ==== The panel — markup, movable strips and shared state ====
 /**
  * root: the #view-browser section. deps: { api, apiPatch?, apiDelete?, withToken, esc, toast, attach(file),
  * annotate(target), openExternal(url), pickFolder?, focusMainBrowser?(), native?: { invoke(cmd, args), listen(fn) },
@@ -209,6 +217,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   let vaultReqSeq = 0;
   let stripDragging = false;
   let overlayMenuCbs = null;
+  // Tabs in the next sets are in use without being looked at, so neither sleep nor the limit on live pages may take them.
   const downloadingIds = new Set(); // tab ids with active downloads (protected from LRU eviction & sleep)
   const dlTabById = new Map(); // download id -> tab id
   const beeTabIds = new Set(); // agent-opened tabs (protected from LRU eviction & sleep)
@@ -226,6 +235,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   const edgeDockStacks = { top: [], bottom: [], left: [], right: [] };
   let lastSuppressedKey = "";
 
+  // ==== Edge docks, and what is saved about the tabs ====
   function activePageDocked() {
     const cur = pageDockedByTab.get(tabs?.activeId);
     return cur || { top: false, left: false, right: false };
@@ -306,7 +316,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   }
   const isLive = (id) => usesNative() && view.live.has(id);
 
-  // ---- v1.2.34 native page
+  // ==== Native page — where it sits, its still picture, and what may cover it (MNU-07) ====
   const still = $(".br-still");
   const note = $(".br-note");
   const sub = $(".br-idle-sub");
@@ -417,7 +427,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     if (omni && !omni.hidden) positionOmnibox(omni);
   }
 
-  // ---- v1.3.0 Wave 3 Chrome data & drawers
+  // ==== Browser data — history, bookmarks, downloads and the home page ====
   const data = createBrowserData(root, {
     api, apiPatch, apiDelete, withToken, esc, toast, native, pickFolder,
     getTabs: () => tabs,
@@ -467,7 +477,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   function recordVisit(v) { data.recordVisit(v); home.recordVisit(v); }
 
 
-  // ---- v1.3.0 Wave 6: ••• Overflow Menu
+  // ==== Overflow (•••) menu, saved logins and the profile menu ====
   function updateMoreDot() {
     const dot = addrBarEl.querySelector(".br-more-dot");
     if (!dot) return;
@@ -745,6 +755,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     if (view?.loaded) airspace?.soon();
   }
 
+  // ==== Menu placement and the shared overlay menu ====
   function positionMoreMenu(anchorBtn = null) {
     const moreBtn = anchorBtn || addrBarEl.querySelector('[data-br="more"]');
     if (!moreBtn || morePop.hidden) return;
@@ -932,7 +943,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     if (view?.loaded) airspace?.soon();
   }
 
-  // ---- v1.3.0 Wave 6: Dockable 4-edge Browser Bar Layout & Auto-Hide
+  // ==== Bar layout — four edges, stacked or shared, with auto-hide (MNU-06) ====
   function teardownBarAutoHide() {
     for (const [edge, entry] of barReveals) {
       entry.reveal.destroy();
@@ -1141,7 +1152,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     return barLayout;
   }
 
-  // ---- Middle divider drag (50/50 split between Tabs and Address, or top/bottom row split when stacked; push to edge to dock half SHUT)
+  // ==== Middle divider — share between Tabs and Address; pushed to an edge, that half docks shut ====
   midSplitEl.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || barLayout.tabsEdge !== barLayout.addrEdge) return;
     const sharedEdge = barLayout.tabsEdge;
@@ -1265,7 +1276,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   wirePullOpen(tabsShutTabEl, () => tabsShutTabEl.dataset.side || "left", () => setBarLayout({ tabsDockedShut: false }));
   wirePullOpen(addrShutTabEl, () => addrShutTabEl.dataset.side || "right", () => setBarLayout({ addrDockedShut: false }));
 
-  // ---- Edge-to-stage border splitter drag (resize height/width + collapse past minimum floor)
+  // ==== Edge splitter — bar height or width, docked below its minimum ====
   for (const edge of BAR_EDGES) {
     const sp = edgeSplitters[edge];
     sp.addEventListener("pointerdown", (e) => {
@@ -1325,6 +1336,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     });
   }
 
+  // ==== Drag to dock — empty strip space moves a strip or the whole pane (MNU-09) ====
   // ---- Drag-to-dock (v2.3: no visible grip): dragging empty space on Tabs/Address inside Browser docks that strip to Top / Left / Right / Bottom (or 2-row);
   //      dragging empty bar space clearly outside Browser onto another pane hands off to flex_dock to move the whole Browser pane!
   function wireStripDockDrag(stripEl, kind) {
@@ -1426,6 +1438,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     });
   }
 
+  // ==== Loading a page, and events that come back from it ====
   /** Load an address in the tab in front. False = the native page could not open it (never any fallback, BRW-03). */
   async function nativeLoad(url) {
     const id = tabs.activeId;
@@ -1489,6 +1502,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     }
   }
 
+  // An event names its tab. One for a tab that was closed meanwhile is ignored, never applied to the tab in front.
   function onNativeEvent(ev) {
     if (!ev || !view || !usesNative()) return;
     const id = ev.tabId && T.tabById(tabs, ev.tabId) ? ev.tabId : ev.tabId ? null : tabs.activeId;
@@ -1671,7 +1685,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     }
   }
 
-  // ---- v1.3.0 tabs
+  // ==== Tabs — one list is the truth, the page follows it ====
   const strip = createTabStrip(tabsStripEl, { esc, withToken, getState: () => tabs, on: {
     activate: (id) => activateTab(id), close: (id) => setTabs(T.closeTab(tabs, id)), add: () => newTab(), mute: (id) => muteTab(id),
     toggleGroup: (id) => setTabs(T.updateGroup(tabs, id, { collapsed: !T.groupById(tabs, id)?.collapsed })), move: (id, index, targetGroupId) => setTabs(T.moveTab(tabs, id, index, { targetGroupId })),
@@ -1714,6 +1728,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     if (moved) done = showFront({ focusPage, load, focusUrlAfter, fromPage }); else render();
     return done;
   }
+  // The user may switch again while the page is shown. After every wait the tab in front is compared before going on.
   async function showFront({ focusPage = false, load = true, focusUrlAfter = false, fromPage = false } = {}) {
     const t = front();
     editingUrl = false;
@@ -1830,6 +1845,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     } catch (e) { toast(String(e?.message || e || "Could not read page source"), { error: true }); }
   }
 
+  // ==== Shortcuts and the tab, group and bar menus ====
   function runShortcut(action, { fromPage = false } = {}) {
     const toPage = { focusPage: true };
     const after = (p) => Promise.resolve(p).then(() => { if (fromPage && !st.running) focusUrl(true); });
@@ -2006,7 +2022,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     document.addEventListener("pointermove", () => { pointerGone = false; }, { passive: true, capture: true });
   }
 
-  // ---- render
+  // ==== Render — strip, address bar and the stage around the page ====
   function render() {
     const nat = usesNative();
     const tab = front();
@@ -2053,7 +2069,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     focusMainBrowser?.();
   }
 
-  // ---- native page off / on
+  // ==== Closing the native page ====
   async function closeNative() {
     airspace.stop();
     fullscreen = false;
@@ -2069,7 +2085,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     dropStill();
     render();
   }
-  // ---- toolbar
+  // ==== Toolbar — address, screenshot, ad blocker, fill-pane and every button ====
   async function go(raw, { ctrlEnter = false, focus = true } = {}) {
     const url = String(raw || "").trim();
     if (!url) {
@@ -2382,7 +2398,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     return view ? view.setObscured(reason, false) : Promise.resolve();
   }
 
-  // ---- v2.3 (BRW-03 / BRW-04) agent browsing on the ONE signed-in native Browser
+  // ==== Agent browsing — bees work in their own background tab (BRW-04, BRW-07, BRW-08) ====
   /** The background agent tab (created in the strip on first use; never private, never brought to the front). */
   function ensureAgentTab(tabId, url = "") {
     if (T.tabById(tabs, tabId)) return true;
@@ -2460,6 +2476,7 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     if (extra.length) setTabs(T.closeAgentTabs(tabs, extra), { load: false });
   }
 
+  // ==== Links from outside, first render and the public calls ====
   /** A link from outside the browser: in the tab in front, but a pinned or sleeping page is never replaced. */
   function openFromOutside(url, opts) {
     const t = front();

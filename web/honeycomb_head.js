@@ -11,8 +11,15 @@
 //
 // Rendering: one VAO per polyhedron type, one drawArraysInstanced per type = 3 draw calls for up to 80,000 cells.
 // Everything draws inside the single host canvas (no extra OS surfaces, no compositor-layer CSS hints).
+//
+// Owns: the 3D head (mold check, cell fill, shaders, frame loop) and the backdrop that switches between off, 2D and 3D.
+// Does NOT own: the head shape (baked mold), the voice level (voice_level.js), the choice of mode and colours (app.js, Settings).
+// Data flow: mold file -> validateMoldData -> fillSolidInterior -> GPU buffers -> draw. State and audio level arrive per event.
+// Partners: honeycomb_geometry.js (cell meshes), app.js (state, level, colours), v2_options_panel.js (options and preview).
+// Rules: GPU-00 (one host canvas), GPU-09, AUD-06 (the level is measured, never invented), SET-01.
 import { buildAllHoneycombMeshes, HONEYCOMB_PERIOD_FACTOR } from "./honeycomb_geometry.js";
 
+// ==== Names, limits and asset addresses ====
 export const HEAD_STATES = Object.freeze(["idle", "listening", "reading", "thinking", "working", "speaking", "waiting"]);
 export const HEAD_QUALITY = Object.freeze({ low: 24000, medium: 95000, high: 360000 });
 export const MOLD_FORMAT = "HMDHC1";
@@ -46,6 +53,7 @@ export const AI_HEAD_2D_EXPRESSIONS = Object.freeze(["neutral", "talk_1", "talk_
 export const AI_HEAD_EXPR_CHANNELS = 6; // 0 talkOpen, 1 talkRound, 2 blink, 3 wink, 4 smile, 5 lipBite
 const EXPR_TEX_WIDTH = 1024;
 
+// ==== Colours — palettes, model colour and which 2D picture matches ====
 export const hexToRgb = (hex) => { // "#rrggbb" -> [r, g, b] 0..1, or null
   const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
   if (!m) return null;
@@ -138,6 +146,7 @@ export function headExpressionUrl(paletteName, expr = "neutral", glowColor = nul
   return `assets/head_2d/${tone}/${ex}.webp`;
 }
 
+// ==== Face movement data — how far each front cell moves per expression ====
 /**
  * Parse HMDEX1 binary 3D expression delta buffer into a GPU-ready RGBA8 texture (width = 1024).
  * Never throws; returns { frontCount, maxDisp, texWidth, texHeight, data } or null.
@@ -195,6 +204,7 @@ const smoothBell = (u) => {
  * Drives live speech visemes (voice mode + incoming Queen/bee replies), natural eye blinks, and playful idle
  * expressions (wink, smile, lip-bite, looking left/right). Deterministic when given a custom `rand`.
  */
+// ==== Mood — one state from voice, reading and work, then smooth motion ====
 /**
  * v2.4 Wave C3: the AI Head state for the open thread (pure; app.js feeds it live inputs every tick).
  * Priority: speaking > listening > waiting (plan approval / question card / permission card / quota pause) >
@@ -363,6 +373,7 @@ export function createHeadAnimator({ rand = Math.random } = {}) {
 const STATE_INDEX = Object.freeze(Object.fromEntries(HEAD_STATES.map((s, i) => [s, i])));
 const FLOATS_PER_INSTANCE = 8;
 
+// ==== Mold — check the baked file, then fill the inside with cells ====
 const finite = (v) => typeof v === "number" && Number.isFinite(v);
 
 /**
@@ -660,6 +671,7 @@ export function fillSolidInterior(mold, { maxInterior = 280000 } = {}) {
   return out;
 }
 
+// ==== Shaders — head cells first, then light rays, bloom and the final mix ====
 const VS = `#version 300 es
 precision highp float;
 layout(location=0) in vec3 aPos;
@@ -1076,6 +1088,7 @@ export const HEAD_SHADER_SOURCES = Object.freeze({
   compositeFragment: COMPOSITE_FS,
 });
 
+// ==== Matrix and colour helpers for the renderer ====
 /* ---------------------------------------------------------------- small matrix helpers (column-major) */
 function perspective(fovy, aspect, near, far) {
   const f = 1 / Math.tan(fovy / 2);
@@ -1119,6 +1132,7 @@ function noopController(reason) {
   };
 }
 
+// ==== 3D renderer — GPU resources, one frame, and when it may run ====
 /**
  * Create the honeycomb head renderer on `canvas`. Never throws; returns a controller whose
  * isRunning() stays false until WebGL2 is available AND a baked mold is loaded.
@@ -1401,8 +1415,10 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
   }
 
+  // The one gate for the frame loop. Unwanted, hidden, covered or without a live context: no frame is asked for at all.
   const canRun = () => !s.destroyed && s.want && !!s.mold && !s.lost && !s.occluded && !s.hidden && !!res;
 
+  // ==== 3D renderer: one frame — scene, light rays, bloom, final mix ====
   function frame(now) {
     s.rafId = 0;
     if (!canRun()) return;
@@ -1584,6 +1600,7 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     s.drawCalls = calls;
   }
 
+  // ==== 3D renderer: loop, context loss and its public calls ====
   function startLoop() {
     if (!s.rafId && canRun()) {
       s.lastFrame = 0;
@@ -1598,6 +1615,7 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
   }
   const refresh = () => { if (canRun()) startLoop(); else stopLoop(); };
 
+  // After a loss every GPU object is already gone, so nothing is deleted here. onRestored builds all of it again.
   const onLost = (e) => {
     if (e && typeof e.preventDefault === "function") e.preventDefault();
     s.lost = true;
@@ -1782,6 +1800,7 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
 const moldCache = new Map(); // url -> Promise<mold JSON | null>, fetched once per session
 const exprCache = new Map(); // url -> Promise<parsed expr deltas | null>, fetched once per session
 
+// ==== Mold and expression files — fetched once per session, a failure is not kept ====
 const defaultFetchJson = (url) => (typeof fetch === "function"
   ? fetch(url).then((r) => (r && r.ok ? r.json() : null))
   : Promise.resolve(null));
@@ -1823,6 +1842,7 @@ export function clearHeadMoldCache() {
 // 2D mode only has four gentle CSS looks; the richer 3D states fold onto them.
 const STATE_2D = Object.freeze({ idle: "idle", waiting: "idle", listening: "thinking", reading: "thinking", thinking: "thinking", working: "working", speaking: "speaking" });
 
+// ==== Backdrop — off, 2D picture or 3D head behind the chat ====
 /**
  * Mount the AI head behind the chat (`containerEl` = #view-chat). Never throws; safe no-op without a container.
  * Mode "off" mounts nothing (zero GPU / CPU), "2d" shows one pre-rendered image (matching the preset), "3d" runs the
@@ -2033,7 +2053,7 @@ export function createAiHeadBackdrop(containerEl, opts = {}) {
     s.last2dTone = null;
   }
 
-  // ---- 3D: size + visibility observers (head stays straight face-on; never tracks mouse cursor)
+  // ==== Backdrop: 3D — size and visibility observers, and the way back to 2D (the head never follows the mouse) ====
   function resize() {
     if (!s.head || !s.canvas) return;
     const w = s.canvas.clientWidth || 0;
@@ -2071,6 +2091,7 @@ export function createAiHeadBackdrop(containerEl, opts = {}) {
   function enter3d() {
     ensureLayer();
     showImage(); // placeholder until the mold arrives, so the backdrop never blinks empty
+    // Loading takes a while. An answer that belongs to an older start is dropped by comparing this number.
     const gen = ++s.gen;
     const canvas = doc.createElement("canvas");
     canvas.className = "hc-head-canvas";

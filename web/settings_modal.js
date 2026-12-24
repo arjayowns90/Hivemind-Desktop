@@ -1,6 +1,12 @@
 // Settings modal (2-column snap layout): UI style switch + palettes, Account Safety Guards, Hardware & Anti-Lockup
 // Guards, Voice agent (mode, model, push-to-talk, encrypted BYO keys), CLI paths & local models, Review Council.
 // Style / palette apply live; API keys save immediately to the encrypted key store; everything else saves on "Save".
+//
+// Owns: the Settings dialog, its page tree and search, the draft of unsaved choices, and the wiring of each page.
+// Does NOT own: checking and storing settings (server/state_store.mjs), panels with their own module (extensions, storage, backup).
+// Data flow: app state -> draft -> page HTML -> input changes the draft -> Save -> settings route -> onSaved -> app refresh.
+// Partners: app.js (opens it, applies the look), customizer.js, keybinds.js, voice_engines.js, storage_panel.js and the other panels.
+// Rules: MNU-10 (one owner of the dialog), BRW-04, WRK-19, MOD-05, SET-04, SET-06, DAT-05.
 import { aboutUpdateHtml, wireAboutUpdate } from "./update_ui.js"; // v1.2.34
 import { api, apiDelete, apiPatch, apiPut, esc, longName, providerColor, toast, withToken } from "./api.js";
 import { SEASONS, SEASON_ICON, SEASON_LABEL } from "./seasons.js";
@@ -21,6 +27,7 @@ import { LINK_CLICK_TYPES, LINK_CLICK_OPTIONS, LINK_CLICK_TYPE_LABELS, LINK_CLIC
 import { ASPECT_BUCKETS, ASPECT_LABELS, profileNames, isBuiltinProfile, PANEL_IDS, PANEL_TITLES, listPanels, activeTree, SNAP_STEPS, PROFILE_OPT_LIMITS, DEFAULT_MIN_SIZES, panelTitle } from "./flex_tree.js";
 import { TTS_ENGINE_IDS, STT_ENGINE_IDS, TTS_ENGINE_INFO, STT_ENGINE_INFO, fmtBytes, activeVoice } from "./voice_engines.js"; // v1.2.34
 
+// ==== Pages — sections, the page tree and its helpers ====
 const PALETTES = [
   ["obsidian", "Obsidian", "#f5b942"], ["amber", "Amber", "#f59e0b"], ["emerald", "Emerald", "#34d399"], ["sakura", "Sakura", "#fb7185"],
   ["amethyst", "Amethyst", "#c084fc"], ["cyan", "Cyan", "#38bdf8"], ["light", "Light", "#c98b1e"],
@@ -160,6 +167,7 @@ function findBranch(branchId, nodes = OPTIONS_TREE, parentIds = []) {
   return null;
 }
 
+// ==== Search and page lookup ====
 /**
  * v2.4.2 (H5): visible badge when the active rules hit the cap - names every file whose tail was omitted (project rules
  * get their room first, so this normally lists only inherited global files). "" when nothing was cut.
@@ -225,6 +233,7 @@ const PROVIDER_COLOR_NAMES = { gclaude: "Google Claude", claude: "Claude", fable
 const CHAT_IMPORT_SOURCES = [["claude", "Claude Code", "~/.claude/projects"], ["codex", "Codex CLI", "~/.codex/sessions"], ["antigravity", "Antigravity", "~/.gemini/antigravity/brain"]];
 const BUCKET_HINT = { portrait_9_16: "ratio < 0.85", narrow_dock: "width < 720 px", standard_16_9: "0.85 – 1.95", ultrawide_21_9: "1.95 – 2.75", superwide_32_9: "≥ 2.75" };
 
+// ==== Model roles — Scout, Deep Queen and Coordinator choices ====
 /** v1.2.30: default Scout slot (mirrors server/router.mjs DEFAULT_SCOUT_MODEL). */
 export const DEFAULT_SCOUT_SLOT = Object.freeze({ providerId: "claude", model: "claude-sonnet-5-5", effort: "medium" });
 const SCOUT_EFFORTS = [["", "Model default"], ["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra"]];
@@ -307,6 +316,7 @@ export function coordinatorRoutingHtml(s = {}, catalog = null) {
 }
 
 /** v1.2.34: uptime as "3h 05m" / "12m" / "40s". */
+// ==== Browser permissions and About — pure HTML ====
 /**
  * v2.4.4 (BRW-04) Settings › Safety "Agent Browser Permissions": the two all-sites switches, the remembered sites with a
  * per-item × and one-click reset. Edits apply at once through POST /api/agent-browser/permissions (never the Save draft).
@@ -355,6 +365,7 @@ export function aboutHtml(info) {
     <p class="desc muted">Runs locally on 127.0.0.1. Zero telemetry: nothing goes online here unless you check for updates.</p></div>`;
 }
 
+// ==== The dialog — draft, lazy pages and unsaved changes ====
 export function createSettings({ dismissHosted = () => {}, backgrounds = null, getState, getProviders, applyStyle, onSaved, onStylePicked, customizer, layout: L, onExtensions = () => {}, keybinds = null, windowCtl = null, tour = null, setup = null, onUpdateStatus = () => {}, onInstallUpdate = () => {}, pickFolder = null, onUpdateModels = () => {}, confirmBox = null }) {
   const back = document.getElementById("modalBack");
   let section = "appearance";
@@ -373,6 +384,7 @@ export function createSettings({ dismissHosted = () => {}, backgrounds = null, g
 
   const isDirty = () => Boolean(draft) && JSON.stringify(draft) !== initialDraftJson;
 
+  // Every page is drawn at once but asks the server for nothing. ensureSection loads it when the user first looks at it.
   function renderDeferredDom(id) {
     const c = back.querySelector(`[data-content="${id}"]`);
     if (!c) return;
@@ -450,6 +462,7 @@ export function createSettings({ dismissHosted = () => {}, backgrounds = null, g
   }
 
   let openOpts = {};
+  // ==== Open — copy settings into a draft, build the dialog, wire tree and search ====
   function open(sec = "appearance", opts = {}) {
     dismissHosted(); // v2.6.1: a dialog living in the shared #modalBack ends properly before Settings takes its place
     section = sec;
@@ -709,6 +722,7 @@ export function createSettings({ dismissHosted = () => {}, backgrounds = null, g
     try { back.querySelector(".set-close")?.focus({ preventScroll: true }); } catch { /* ignore */ }
   }
 
+  // ==== Close — ask about unsaved changes, stop helpers, put the saved look back ====
   let kbEditor = null;
   let liveSyncPanel = null;
   function closeNow() {
@@ -764,6 +778,7 @@ export function createSettings({ dismissHosted = () => {}, backgrounds = null, g
     return requestClose();
   }
 
+  // ==== Render — one branch per page, look and layout first ====
   const num = (k, label, min, max, hint) => `<label class="field">${label}<input type="number" data-safety="${k}" min="${min}" max="${max}" step="1" value="${esc(draft.safety[k])}"><small>${hint}</small></label>`;
   const rerender = (id) => {
     if (!back.querySelector(`[data-content="${id}"]`)) return;
@@ -1183,6 +1198,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         if (cur && saved && typeof saved === "object") cur.settings = saved;
       } });
     } else if (section === "rules") {
+      // ==== Pages: rules, extensions, AI Head, council and model routing ====
       // v1.2.15 Global User Rules: <dataDir>/rules.md (Queen Bee + every bee follow it). Saves immediately.
       c.innerHTML = `<div class="set-sec rules-sec"><h3>User Rules</h3><p class="desc">Your global rules for Queen Bee and every bee: writing style, honesty, question gates, safety. Stored only on this PC in <code data-rules-path>rules.md</code> and sent with every fresh Queen session (and again only when they change).</p>
         <textarea class="rules-ta" data-rules-ta rows="12" spellcheck="false" aria-label="Hivemind Desktop global rules" placeholder="# My rules&#10;- Prefer short bullet points.&#10;- Explain risks before refactoring."></textarea>
@@ -1346,6 +1362,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       // v1.2.34 engine switchers + one-click offline models + v1.3.13 dynamic visibility
       const OFFLINE_DL_TTS = new Set(["kokoro", "piper"]);
       const OFFLINE_DL_STT = new Set(["parakeet", "whisper", "zipformer", "moonshine"]);
+      // ==== Page: Voice — engines, models to download, keys and the microphone test ====
       let vmodels = [];
       let vready = {};
       let vHasKey = null; // null = key status not loaded yet
@@ -1649,6 +1666,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
     }
   }
 
+  // ==== Updates, panels, and the Customizer page ====
   // v1.3.13 automatic updates + auto-install on launch ON by default (both toggleable off in Options)
   function updatesHtml(u = {}) {
     const disabled = u?.check === false;
@@ -1973,6 +1991,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
     sync();
   }
 
+  // ==== Models and saving ====
   /** v1.2.28: "Models" - the one-click Update Models button + a Default model pin per installed CLI seat. */
   function modelsSection(provs) {
     const catalog = Array.isArray(getState().modelCatalog) ? getState().modelCatalog : [];
@@ -2034,6 +2053,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
     }
   }
 
+  // The dialog may be closed while the request runs, so the draft is checked again before it is touched.
   async function save() {
     const msg = back.querySelector("[data-msg]");
     try {

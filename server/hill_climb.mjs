@@ -8,6 +8,12 @@
 //
 // The caller (Wave B) injects everything that talks to a model: worker(), critic(), review(), signOff(), runCycle().
 // This module decides, measures, charges launches, reverts and stops. It never trusts a model's own claim of success.
+//
+// Owns: the rules of both long jobs: what a valid spec is, who may arm it, what counts as better, and when it ends.
+// Does NOT own: limits, launch budget, quota and stop order (cycle_engine.mjs), the measuring (hill_verify.mjs), the bees (studio.mjs).
+// Data flow: proposed spec -> user arms it -> attempt -> checks and measurement -> keep or restore -> next attempt or end.
+// Partners: studio.mjs (gives worker and critic, saves state), cycle_engine.mjs, hill_verify.mjs, image_metrics.mjs, checkpoints.mjs.
+// Rules: HIL-01, HIL-02, HIL-03, PST-01, HST-08 (a stopped job is marked first, its processes end after).
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -30,7 +36,7 @@ const ARM_TTL_MS = 15 * 60_000;
 const fail = (code, message, extra) => { throw new CycleError(code, message, extra); };
 const isAborted = (e) => e?.code === "ERR_ABORTED";
 
-// ------------------------------------------------------------------------------------------------ spec lock
+// ==== Spec lock — complete, narrow, measurable, then frozen with a hash ====
 
 /** JSON with sorted keys, so the same spec always hashes the same. */
 export function stableStringify(v) {
@@ -217,7 +223,7 @@ export function validateClimbSpec(input, { cwd = null, resolveExe } = {}) {
   return { ok: true, errors: [], spec, specSha: specShaOf(spec) };
 }
 
-// ------------------------------------------------------------------------------------------------ arming (HIL-01)
+// ==== Arming — one click of the user, one token, one use (HIL-01) ====
 
 /**
  * Proposals and one-time arm tokens. propose() is what a Lead's DEPT_PROPOSE_CLIMB reaches: it only stores the locked
@@ -280,7 +286,7 @@ const defaultArmory = createClimbArmory();
 export const proposeClimb = (spec, opts) => defaultArmory.propose(spec, opts);
 export const armClimb = (args) => defaultArmory.arm(args);
 
-// ------------------------------------------------------------------------------------------------ workspace
+// ==== Workspace — checkpoints named by their content ====
 
 /**
  * The workspace contract: checkpoint() returns an id that depends only on the content, so the same state always has the
@@ -314,7 +320,7 @@ export function createGitWorkspace({ root, isolated = false }) {
   };
 }
 
-// ------------------------------------------------------------------------------------------------ visual honesty
+// ==== Visual honesty — generated geometry is not art (HIL-03) ====
 
 const MESH_FILE_RE = /\.(?:fbx|obj|glb|gltf|blend\d*)$/i;
 const MESH_SCRIPT_RES = Object.freeze([
@@ -347,7 +353,7 @@ export function checkVisualHonestyDiff(changed = [], diffText = "") {
   return { ok: !tripwires.length, tripwires };
 }
 
-// ------------------------------------------------------------------------------------------------ blind visual critic
+// ==== Blind critic — another maker, asked twice with the sides swapped ====
 
 const PROVIDER_FAMILY = Object.freeze({ claude: "anthropic", fable: "anthropic", gclaude: "anthropic", codex: "openai", gemini: "google" });
 /** Seats that run the same maker's model are the same author, whatever CLI they use. */
@@ -396,7 +402,7 @@ export function soundDistance(c) {
 }
 const SOUND_MIN_GAIN = 0.01;
 
-// ------------------------------------------------------------------------------------------------ shared run helpers
+// ==== Shared by both jobs — tracked commands and the status after a stop ====
 
 /** Every CLI / check of a job goes through here: job signal, tracked in the registry, project folder as cwd. */
 function boundRunner({ registry, id, cwd, runCmd }) {
@@ -413,7 +419,7 @@ async function interrupted(registry, id) {
 
 const QUOTA_OUTCOME = "quota";
 
-// ------------------------------------------------------------------------------------------------ Honey Climb
+// ==== Honey Climb — try, measure, keep only a strict gain (HIL-02) ====
 
 /**
  * Run (or resume) one armed Honey Climb.
@@ -799,7 +805,7 @@ export async function runHoneyClimb(deps) {
   return { jobId: id, ...end, status, state, signOff: signedOff };
 }
 
-// ------------------------------------------------------------------------------------------------ Ever-Buzz
+// ==== Ever-Buzz — bounded cycles with a stop condition the server can check (PST-01) ====
 
 const REFERENCE_LIMITS = Object.freeze({ minBlockStructure: 0.9, maxColorDelta: 0.1, maxEdgeDelta: 0.2 });
 const BUZZ_KEYS = Object.freeze(["title", "goal", "stopCondition", "limits"]);

@@ -3,11 +3,18 @@
 //  - admit() is asked by every automated way to start work. A project without a contract is a legacy project: always allowed.
 //  - Everything it reads comes from SQLite. The exported file is only hashed, to see whether somebody edited it.
 //  - The verdict is computed here from facts, in a fixed order, without scores. No model decides, grants or counts anything.
+//
+// Owns: the verdict, the state of every gate, grants, the proof budget, open debts, and the one answer to "may this start?".
+// Does NOT own: the contract shape (methods.mjs), taking pictures (proof_capture.mjs), judging them (visual_critic.mjs), the tables.
+// Data flow: request -> admit -> yes or a reason. Proof: facts -> recordVerdict -> the user approves -> the gate opens.
+// Partners: studio.mjs, orchestrator.mjs, v2_routes.mjs (clicks), db_store.mjs (tables), method_checks.mjs, git_worktrees.mjs.
+// Rules: MTH-02, MTH-03, MTH-04, MTH-05, MTH-06, MTH-07, MTH-08.
 import { decodePng, luminance, meanAndDeviation, sha256 } from "./image_metrics.mjs";
 import { auditObligations, isAssetFile, runDetectors } from "./method_checks.mjs";
 import { EXPIRY_EVENTS, EXPORT_FILES, PREDICATES, PROOF_LIMITS, VERDICTS, canonicalContract, checkExportDrift, hashContract, hashInputs, matchesAny, matchesGlob, productionFilesOf, renderRoleCard, serializeContract, serverWrittenFiles, validateContract, validateGlob, writeExports } from "./methods.mjs";
 import { arr, isObj } from "./shared_utils.mjs";
 
+// ==== Limits and small helpers ====
 export const MAX_FOCUSED_FIXES = 2;
 export const MAX_PIVOTS = 2;
 const OPEN = new Set(["open_proven", "open_accepted_unproven"]);
@@ -21,7 +28,7 @@ const oneLine = (s, max = 300) => {
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 };
 
-// ------------------------------------------------------------------------------------------------ verdict
+// ==== Verdict — facts in, one word out, fixed order (MTH-07) ====
 
 /** Facts of a proof picture. A picture of one tone is blank: it proves nothing. */
 export function captureFacts(buffer) {
@@ -109,7 +116,7 @@ export function computeVerdict(input = {}) {
   return { verdict, raw, basis, message, open, cappedBy };
 }
 
-// ------------------------------------------------------------------------------------------------ gate
+// ==== The gate of one store — shared by Studio, the orchestrator and the routes ====
 
 const gates = new WeakMap(); // store -> gate: Studio, the orchestrator and the routes share one
 /** The production gate of a StateStore. */
@@ -136,7 +143,7 @@ export function createProductionGate({ store, now = Date.now }) {
   const saveDetails = (projectId, pillarId, rev, patch, over = {}) => { const g = gateRow(projectId, pillarId, rev); return db().setGate({ projectId, pillarId, revision: rev.revision, state: over.state ?? g.state, verdict: over.verdict !== undefined ? over.verdict : g.verdict, details: { ...g.details, ...patch } }); };
   const contractRev = (projectId) => (projectId && db() ? db().activeRevision(projectId) : null);
 
-  // ---------------------------------------------------------------------------------------------- grants
+  // ==== Grants — asked again at every use, ended by events (MTH-02) ====
   /** Is this grant alive right now? Every use asks again; nothing about a grant is ever taken from a file or an answer. */
   const alive = (g, rev) => Boolean(rev) && rev.status === "approved" && g.revision === rev.revision && !g.revokedAt && !(g.expiresAt && g.expiresAt <= now()) && Object.hasOwn(PREDICATES, g.predicateId);
   /**
@@ -223,7 +230,7 @@ export function createProductionGate({ store, now = Date.now }) {
     }
   }
 
-  // ---------------------------------------------------------------------------------------------- contract
+  // ==== Contract — draft, the user's approval, export ====
   /** Save a contract draft. It changes nothing until the user approves it. */
   function saveDraft({ projectId, contract, inputs = null }) {
     const s = need();
@@ -277,7 +284,7 @@ export function createProductionGate({ store, now = Date.now }) {
     }
   }
 
-  // ---------------------------------------------------------------------------------------------- state
+  // ==== State — what is open, stale or still waiting ====
   const pillarOpen = (g) => OPEN.has(g.state) && (g.state === "open_accepted_unproven" ? true : !arr(g.details?.debt).length);
   /** Everything the gate knows about a project, or null for a legacy one. */
   function status(projectId) {
@@ -299,7 +306,7 @@ export function createProductionGate({ store, now = Date.now }) {
     return !s || s.open;
   };
 
-  // ---------------------------------------------------------------------------------------------- proof budget
+  // ==== Proof budget — bee starts count before they happen, new assets before they are taken over ====
   function budgetOf(pillar) {
     const cap = (v, dflt, max) => (Number.isInteger(v) && v >= 0 ? Math.min(v, max) : dflt);
     return { maxLaunches: cap(pillar?.proof?.maxLaunches, PROOF_LIMITS.defaultLaunches, PROOF_LIMITS.maxLaunches), maxNewAssets: cap(pillar?.proof?.maxNewAssets, PROOF_LIMITS.defaultNewAssets, PROOF_LIMITS.maxNewAssets) };
@@ -319,6 +326,7 @@ export function createProductionGate({ store, now = Date.now }) {
       saveDetails(projectId, pillarId, r, { proof: { ...cur, launches: Math.max(0, (cur.launches || 0) + n) } });
     };
     add(1);
+    // A launch may be given back once. A second refund for the same start would hand out a free one.
     let back = false;
     return { ok: true, refund() {
       if (!back) {
@@ -342,7 +350,7 @@ export function createProductionGate({ store, now = Date.now }) {
     return ok ? { ok, count: all.length } : { ok, count: all.length, reason: `A proof may add at most ${maxNewAssets} new asset files, and this would make ${all.length}. Prove the hardest case with fewer files.` };
   }
 
-  // ---------------------------------------------------------------------------------------------- admission
+  // ==== Admission — the one question every automated start asks (MTH-04) ====
   const readOnlyItem = (x) => x?.readOnly === true || (READ_TYPES.has(x?.taskType) && x?.readOnly !== false) || x?.role === "scout";
   /** Do these folders lie completely inside a user's path exception for unproven work? */
   function coveredByUser(projectId, paths) {
@@ -396,7 +404,7 @@ export function createProductionGate({ store, now = Date.now }) {
     return no("gate_locked", `Not proven yet: ${names}. Until then only research and the proof job itself may run.`);
   }
 
-  // ---------------------------------------------------------------------------------------------- debt + deliveries
+  // ==== Debts and deliveries — findings stay until the file is settled (MTH-05) ====
   /** Remember what the detectors found, on the pillar of the rule (or on every pillar). Checked files without a hit are cleared. */
   function noteDebt(projectId, hits, { checked = [], jobId = null } = {}) {
     const rev = contractRev(projectId);
@@ -445,7 +453,7 @@ export function createProductionGate({ store, now = Date.now }) {
     return auditObligations({ contract: rev.contract, root, delivered, pillarId });
   }
 
-  // ---------------------------------------------------------------------------------------------- proof
+  // ==== Proof — record, approve, go on without it, or change the method ====
   /** Hash of what the proof picture shows and how it was taken. Another capture recipe makes older evidence outdated. */
   const recipeHash = (pillar) => hashInputs({ capture: pillar?.proof?.capture || null, check: pillar?.proof?.check || null, persistence: pillar?.proof?.persistence || null, hasMotion: pillar?.hasMotion === true, references: arr(pillar?.references), observables: arr(pillar?.observables), methodId: pillar?.methodId || null });
 
@@ -584,7 +592,7 @@ export function createProductionGate({ store, now = Date.now }) {
     return { ...done, methodId: next, revision: fresh.revision };
   }
 
-  // ---------------------------------------------------------------------------------------------- views
+  // ==== Views — role cards, checks and files for the other modules ====
   const roleCard = (projectId, deptKey = null) => {
     const rev = contractRev(projectId);
     return rev ? renderRoleCard({ ...rev.contract, pillars: arr(rev.contract.pillars).map((p) => ({ ...p, rejectedMethods: rejectedMethods(projectId, p.id) })) }, deptKey, evaluateGrants(projectId)) : "";

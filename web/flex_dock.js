@@ -9,6 +9,12 @@
 // catching, whole pixels, Esc cancels; edge tabs (10 x 56) where docked panes went, 26 px collapsed strips,
 // Ctrl+middle-click docks a pane (closes the Browser), press-and-hold body moves (web/hold_move.js), tab reordering with a 3 px marker, a
 // 20-step undo history with an 8 s Undo chip, and chat-thread panes ("chat:<threadId>").
+//
+// Owns: drawing the layout as panes and splitters, every drag on them, docked edge tabs, undo, and the gesture actions.
+// Does NOT own: the layout rules and sizes (flex_tree.js, pure), saving a layout (app.js), what a panel shows.
+// Data flow: press -> hit test -> layout op -> applyLayoutOp in flex_tree.js -> commit saves it -> render moves the panels.
+// Partners: flex_tree.js (model), app.js (store of layouts), hold_move.js (press and hold), browser_panel.js (its own bars).
+// Rules: MNU-05, MNU-06, MNU-09, GPU-10 (no layout reads while moving), SET-03 (each screen shape keeps its own layout).
 import {
   PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ZONE_LABELS, ROOT_TARGET, COMMANDS_PANEL, activeTree, applyLayoutOp, visiblePanels, hasPanel, findTabs, attachesCommands, isMergedStage, isPanelClosed, isSidebarModule,
   isPanelId, isChatPane, panelTitle, isOpenNode, GESTURE_CLOSABLE_PANELS, isSidebarPanel, canRail, isRigidNode, railPx, closedNodes, listPanels, profileOptions, minAlong, scaleMins, planDividerDrag, catchLine,
@@ -18,6 +24,7 @@ import { canBodyDrag, onScrollbar, clearResizeCursor, cssZoom } from "./hold_mov
 import { chevronSvg } from "./browser_bar_layout.js";
 import { esc } from "./shared_utils.js";
 
+// ==== Gesture defaults and pane shapes — pure helpers ====
 const div = (cls) => { const d = document.createElement("div"); if (cls) d.className = cls; return d; };
 const DRAG_START_PX = 6;
 const ROOT_EDGE_PX = EDGE_DROP_PX; // v1.2.3: 22 px outer-edge drop zone (was 16)
@@ -81,6 +88,7 @@ const reducedMotion = () => {
   try { return matchMedia("(prefers-reduced-motion: reduce)").matches; } catch { return false; }
 };
 
+// ==== Edge tab and gesture maths — pure helpers ====
 /**
  * Pure: merge edge tabs that sit on the same kind of edge within `gap` px of each other (mergeEdgeTabs).
  * items: [{ dir: "row" | "col", pos, cross, entries: [...] }] -> merged list (entries concatenated, first item's place).
@@ -171,6 +179,7 @@ export function paneMiddleAction(panelId, combo, { gestures = null, binds = DEFA
 export const edgeTabThick = (count) => (count >= 3 ? 16 : count === 2 ? 14 : 11);
 /** "Ctrl+Shift+MiddleClick" style combo of a mouse event (same grammar as web/keybinds.js). */
 export const gestureCombo = (e, gesture) => [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Meta", gesture].filter(Boolean).join("+");
+// ==== The dock — panels, titles and the active tree ====
 export function createDock(root, { store, getLayout, commit, fixedTree = null, onVisibility, onPopout, onRedock, notify, inlineSlot = null, headExtras = {}, createPanel = null, titleOf = null, onBarReorder = null, bindings = {}, onRender = null } = {}) {
   const els = new Map();
   for (const el of store.querySelectorAll("[data-panel]")) els.set(el.dataset.panel, el);
@@ -208,6 +217,8 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   const kindOf = (id) => (elFor(id)?.classList.contains("fill") ? "fill" : "scroll");
   const titleFor = (id) => titles[id] || titleOf?.(id) || panelTitle(id);
 
+  // ==== Build — panels wait in the store, then move into fresh panes ====
+  // Panels are parked before the old panes go. They are moved, never made again, so terminals and pages keep running.
   function park() {
     for (const { el, parent, next } of extraHomes.values())
       if (el.parentElement !== parent) parent.insertBefore(el, next && next.parentElement === parent ? next : null);
@@ -413,6 +424,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     }
   }
 
+  // ==== Temporary sizes — Annotate focus, never saved into the layout ====
   // ------------------------------------------------------------------ v1.2.18 temporary root sizes (Annotate focus)
   // Live-DOM-only widths for the root row's columns: { profile, widths: [px | null per root child] } (null = takes the
   // room left). Never committed, so the saved layout on disk stays intact; dropped on a profile switch or once the user
@@ -450,6 +462,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     return had;
   }
 
+  // ==== Render — tree to panes, then scroll, edge tabs and visibility ====
   function render() {
     // v1.2.3: a re-render mid divider-drag (SSE layout push, profile switch...) ends the drag cleanly first, so no
     // stale pointer listeners, body resize classes or Escape handler outlive the splitter they belonged to.
@@ -489,7 +502,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     try { onRender?.(); } catch (e) { console.warn("[dock] onRender", e); }
   }
 
-  // ------------------------------------------------------------------ edge tabs (docked panes)
+  // ==== Edge tabs — where a docked pane went, and how it comes back ====
   const edgeLayer = div("dock-edges");
   function drawEdges() {
     edgeLayer.textContent = "";
@@ -575,7 +588,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       notify?.(`${n ? listPanels(n).map(titleFor).join(" + ") : "Panel"} re-opened`);
   }
 
-  // ------------------------------------------------------------------ apply + undo
+  // ==== Apply and undo — the one door for every layout change ====
   const CHIP_OPS = { move: "Moved", swap: "Swapped", reorder: "Reordered", dock: "Docked", remove: "Closed", collapse: "Collapsed", rail: "Rail changed", mirror: "Mirrored", resize: "Docked" };
   function apply(op, { render: rerender = true, chip, animate = null } = {}) {
     const before = getLayout();
@@ -647,7 +660,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     return true;
   }
 
-  // ------------------------------------------------------------------ clicks
+  // ==== Clicks — tabs, close buttons and edge tabs ====
   root.addEventListener("click", (e) => {
     if (suppressClick) {
       suppressClick = false;
@@ -683,7 +696,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     if (tab && !fixedTree) apply({ kind: "activate", panel: tab.dataset.panel });
   });
 
-  // ------------------------------------------------------------------ drag a panel (pointer events: works in WebView2)
+  // ==== Drag a panel — pointer events, drop zones and the ghost ====
   let drag = null;
   let suppressClick = false;
   const overlay = div("dock-drop");
@@ -1018,7 +1031,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     }
   });
 
-  // ------------------------------------------------------------------ splitters (push-through, dock at 24 px, rails, snap, catch)
+  // ==== Splitters — push through, dock at 24 px, rails, snapping and line catching ====
   function splitInfo(box) {
     const path = JSON.parse(box.dataset.path);
     const node = nodeAtPath(path);
@@ -1250,7 +1263,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     runAction(binds["divider.dblclick"], { splitter: sp });
   });
 
-  // ------------------------------------------------------------------ action dispatcher (re-mappable gestures)
+  // ==== Gesture actions — names from Settings, run in one place ====
   function runAction(name, ctx = {}) {
     switch (name) {
       case "none": return false;
@@ -1369,6 +1382,7 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       }
     }
   }
+  // ==== Public calls ====
   const paneNode = (id) => findTabs(tree, id)?.node || null;
   return {
     render,

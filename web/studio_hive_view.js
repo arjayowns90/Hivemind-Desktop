@@ -4,6 +4,12 @@
 //   Micro: one department room with its Lead bee, worker bees, the 🌼 Pollen Queue and an inspector.
 // Pure DOM + inline SVG inside the main window (GPU-00): no canvas, no WebGL, no extra surface. The *Html functions are
 // pure strings (unit-tested in Node); createStudioTab() owns state, clicks, pan / zoom and loading.
+//
+// Owns: the Studio tab bar, the hive map, the inside of a room, its inspectors, and pan and zoom of the map.
+// Does NOT own: departments and jobs (server/studio.mjs), the Kanban and Graph boards (board_graph.js), the climb and job cards (hill_card.js).
+// Data flow: app state -> render -> *Html strings -> paint. A click -> Studio route -> server event -> the next render.
+// Partners: bees_panel.js (bee pictures, status), hill_card.js (numbers, seals), studio_council_view.js, project_wizard.js (paint).
+// Rules: GPU-00, MNU-08, MNU-10, HST-05 (any number of rooms), HST-06 (details on demand), HIL-02 (measured numbers only).
 import { esc } from "./api.js";
 import { beeSprite, beeDisplayName, modelLabel, deptStatus, deptMatches, deptClimb, isDeptActive, activeDepts, isRunLive } from "./bees_panel.js";
 import { climbDelta, fmtNum, jobPhase, waxSealText, everBuzzFormHtml } from "./hill_card.js";
@@ -11,6 +17,7 @@ import { createCouncilPane } from "./studio_council_view.js";
 import { cssZoom } from "./hold_move.js";
 import { arr } from "./shared_utils.js";
 
+// ==== Small readers — counts, plurals and lists that may be missing ====
 const int = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Math.floor(Number(v))) : 0);
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 /** "7/144": the limit is the job's own (it grows with its departments), never a number the UI made up. */
@@ -23,7 +30,7 @@ export const STUDIO_SUBS = Object.freeze([["hive", "Hive View"], ["kanban", "Kan
 /** All / Active / Idle chips appear above this many departments. */
 export const FILTER_CHIPS_MIN = 8;
 
-// ------------------------------------------------------------------------------------------------ sub-bar
+// ==== Tab bar — views, search and filter chips ====
 export function studioBarHtml({ sub = "graph", enabled = false, departments = [], filter = "all", query = "", inRoom = false } = {}) {
   const list = bySort(departments);
   const act = list.filter(isDeptActive).length;
@@ -42,7 +49,7 @@ export function enablePromptHtml({ projectName = "", busy = false } = {}) {
   return `<div class="hs-prompt" data-studio-off><div class="hs-prompt-ico" aria-hidden="true">⬢</div><h2>Hive Studio is off for ${esc(projectName)}</h2><p>Split this project into departments. Each one gets its own Lead bee, folders and memory, and the Queen hands work to the right one. Your chats and bees keep working as they do now.</p><div class="hs-prompt-acts"><button type="button" class="btn primary" data-studio-enable${busy ? " disabled" : ""}>${busy ? "Turning on…" : "Enable Hive Studio"}</button><button type="button" class="btn" data-studio-setup>Look at the setup first</button><button type="button" class="btn" data-studio-wizard>✨ Guided Creator</button></div></div>`;
 }
 
-// ------------------------------------------------------------------------------------------------ macro geometry
+// ==== Hive map — equal rooms on one flat grid ====
 /** One size for every room; only the number of columns follows the department count. Pure. */
 export function hiveGeometry(count) {
   const n = int(count);
@@ -142,7 +149,7 @@ export function macroHtml({ departments = [], job = null, queen = {}, filter = "
     + `</div></div><footer class="hs-foot"><span>${plural(all.length, "Department")} (${act} active · ${all.length - act} idle)${all.length ? " · Click any room to enter" : ""}</span><span class="hs-bar-sp"></span>${run}${job?.id ? `<span>${launchesText(job)} launches used</span>` : ""}<span class="hs-zoom" role="group" aria-label="Zoom"><span data-hs-zoom-label>Zoom ${int(zoomPct)}%</span><button type="button" data-hs-zoom="-" aria-label="Zoom out">−</button><button type="button" data-hs-zoom="+" aria-label="Zoom in">+</button><button type="button" data-hs-zoom="fit">Fit</button></span></footer></div>`;
 }
 
-// ------------------------------------------------------------------------------------------------ micro view
+// ==== Inside a room — Lead, bees, waiting tasks and the inspectors ====
 const SPOTS = Object.freeze([[20, 52], [80, 52], [34, 82], [66, 82], [50, 56]]); // % of the room; every spot stands on the floor and no two name tags meet
 const DESK = `<svg class="hs-desk" viewBox="0 0 96 44" aria-hidden="true"><path d="M6 14 48 2l42 12-42 13z" fill="#4a4d55"/><path d="M6 14v14l42 14V27z" fill="#2b2e35"/><path d="M90 14v14L48 42V27z" fill="#22252b"/><path d="M34 3h22v12H34z" fill="#15171b" stroke="#5a5e67"/><path d="M37 6h12M37 9h8" stroke="#f5b942" stroke-width="1.2"/></svg>`;
 const ROOM_SVG = `<svg class="hs-roomsvg" viewBox="0 0 640 580" preserveAspectRatio="xMidYMid meet" aria-hidden="true"><defs><linearGradient id="hsGlassL" x1="0" x2="1"><stop offset="0" stop-color="#e08a16" stop-opacity=".78"/><stop offset="1" stop-color="#ffd873" stop-opacity=".5"/></linearGradient><linearGradient id="hsGlassB" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffd873" stop-opacity=".78"/><stop offset="1" stop-color="#d9851a" stop-opacity=".52"/></linearGradient><pattern id="hsFloor" width="84" height="98" patternUnits="userSpaceOnUse" patternTransform="scale(1 .62)"><path d="M42 0v17M42 81v17M42 17l42 24v0L42 17 0 41v0M0 41v16l42 24 42-24V41" fill="none" stroke="#8a6426" stroke-width="1.5" opacity=".55"/></pattern></defs>`
@@ -235,7 +242,7 @@ export function microHtml({ dept, job = null, studio = {}, detail = null, detail
     + `<aside class="hs-insp"><div class="hs-seg" role="tablist" aria-label="Inspector"><button type="button" role="tab" data-insp-tab="worker" class="${tab === "worker" ? "on" : ""}" aria-selected="${tab === "worker"}">Selected Worker</button><button type="button" role="tab" data-insp-tab="lead" class="${tab === "lead" ? "on" : ""}" aria-selected="${tab === "lead"}">Dept Lead &amp; Memory (${memN})</button></div><div class="hs-insp-b" data-keep-scroll="insp">${tab === "lead" ? leadInspectorHtml({ dept, detail, loading: detailLoading, error: detailError, memText, memKind, memoryOn: modeOn(dept.memoryMode, studio?.memoryEnabled !== false), lead }) : workerInspectorHtml(sel, { job, dept, live, color, shortName })}</div></aside></div></div>`;
 }
 
-// ------------------------------------------------------------------------------------------------ dialog + rendering helpers
+// ==== Dialog and repaint helpers — also used by the project creator ====
 /** Another dialog lies above el's own one. A dialog opened over Settings sits inside a .modal-overlay itself, which does not count. */
 export const overlayAbove = (el) => [...document.querySelectorAll(".modal-overlay")].some((o) => !o.contains(el));
 
@@ -267,7 +274,7 @@ export function paint(el, html) {
   return true;
 }
 
-// ------------------------------------------------------------------------------------------------ controller
+// ==== Controller — what is open, and one render for all of it ====
 const SUB_KEY = "hmd_studio_sub";
 /**
  * createStudioTab(root, deps): root is #view-board after createBoard() built it. deps:
@@ -296,6 +303,7 @@ export function createStudioTab(root, deps) {
   let drag = null;
   let dragged = false;
   let boardShown = false;
+  // Memory, briefs and results of a room are loaded when it is opened. They never travel with the app state (HST-06).
   const details = new Map(); // deptId -> { data, loading, error }
   try {
     const v = storage?.getItem(SUB_KEY);
@@ -366,7 +374,7 @@ export function createStudioTab(root, deps) {
       applyCam();
   }
 
-  // ---- pan / zoom of the hive (one CSS transform; crisp because it is SVG + DOM text)
+  // ==== Pan and zoom — one CSS transform, so the map stays sharp ====
   function applyCam() {
     const box = view.querySelector("[data-hive-pan]");
     const hive = view.querySelector("[data-hive]");
@@ -426,7 +434,7 @@ export function createStudioTab(root, deps) {
   });
   for (const t of ["pointerup", "pointercancel"]) view.addEventListener(t, () => { drag = null; });
 
-  // ---- data
+  // ==== Data and actions — room details, memory, switching Studio on ====
   async function loadDetail(id, { quiet = false } = {}) {
     const old = details.get(id) || {};
     if (old.loading) {
@@ -520,7 +528,7 @@ export function createStudioTab(root, deps) {
     };
   }
 
-  // ---- events
+  // ==== Events — clicks, typing, dragging and the wheel ====
   bar.addEventListener("input", (e) => {
     if (e.target.matches("[data-studio-query]")) {
       query = e.target.value;

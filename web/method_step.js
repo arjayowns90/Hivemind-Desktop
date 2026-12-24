@@ -2,9 +2,16 @@
 // Plain DOM inside the creator's own dialog (GPU-00 / GPU-01): methodStepHtml() and methodFoot() are pure strings, and
 // createMethodStep() owns the state of the step. One click starts one investigation; Cancel, Back and Close stop it.
 // An approval belongs to exactly the answers and pictures it was given for: `key` changes with them, and the server checks again.
+//
+// Owns: the state of the method step: idle, running, open questions, result, approval.
+// Does NOT own: the search for methods and the contract (server/method_architect.mjs, server/project_wizard.mjs), the dialog.
+// Data flow: answers and pictures -> one investigation -> proposal -> the user's picks -> approval with two hashes.
+// Partners: project_wizard.js (gives the inputs, draws the HTML, builds only with a valid approval).
+// Rules: DAT-11, MTH-03, GPU-00, GPU-01.
 import { esc } from "./api.js";
 import { arr } from "./shared_utils.js";
 
+// ==== Reading a proposal — which method is in force ====
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const TICK = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 export const RECOMMEND_ID = "recommend";
@@ -16,6 +23,7 @@ export function chosenMethod(proposal, picks, pillar) {
   return pillar.recommendedId;
 }
 
+// ==== The step — pure HTML ====
 function methodCard(p, c, chosen) {
   const on = c.id === chosen; const risks = arr(c.challenged); const best = c.id === p.recommendedId;
   const badge = on ? `<em class="mt-badge on">${best ? "Recommended" : "Your choice"}</em>` : risks.length ? `<em class="mt-badge risk">Challenged Risk</em>` : `<em class="mt-badge">${best ? "Recommended" : "Alternative"}</em>`;
@@ -70,6 +78,7 @@ export function methodFoot(s, pictures = 0) {
 }
 
 const PHASES = ["decisions", "approve", "unresolved"];
+// ==== State — one run at a time, late answers dropped ====
 /**
  * deps: { api, inputs() -> { typeId, name, answers, followUps, approvedConcepts }, render(), focusOn(sel), done(), fail(message) }
  * State survives in a draft through save() / restore(). scaffoldValue() is what the server takes as `method`.
@@ -94,6 +103,7 @@ export function createMethodStep({ api, inputs, render, focusOn, done, fail }) {
     if (run) return;
     const again = s.note;
     s = { ...blank(), phase: "investigating", note: again, key: keyNow() };
+    // A reset puts a new object into s. Comparing the two tells an answer for old inputs from a current one.
     const mine = s;
     const ctl = run = new AbortController();
     render();

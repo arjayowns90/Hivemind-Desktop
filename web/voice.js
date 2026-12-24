@@ -12,12 +12,19 @@
 //  - v1.2.34 Dictation Engine switcher (Parakeet / Whisper / Zipformer / Moonshine / Windows Built-in) drives the chat-box
 //    mic: offline engines capture 16 kHz PCM and POST it to /api/voice/stt (live partial words for streaming engines).
 //    An offline engine that is not downloaded falls back to the Windows engine with a clear inline notice.
+//
+// Owns: the microphone, the voice bar, both talk modes, dictation into the chat box, and what is read aloud.
+// Does NOT own: speech engines (voice_engines.js, server/voice.mjs), API keys (server), what the Queen does with the words.
+// Data flow: microphone -> live session, browser recogniser or offline engine -> text -> owning chat -> reply -> sentences -> sound.
+// Partners: voice_engines.js (which engine, sentence streamer), voice_level.js (AI Head level), audio_focus.js through app.js.
+// Rules: AUD-05, AUD-06, AUD-09, AUD-10, AUD-11, CTX-01 and CTX-02 (words stay with their own chat).
 import { api, $, toast, authToken } from "./api.js";
 import { createLocalErrorPolicy } from "./voice_errors.js";
 import { createSentenceStreamer, createWindowsSpeaker, createTtsFailurePolicy, isPermanentTtsError, planTts, planStt, activeVoice, nextTtsFallback, downsample, floatToPcm16Base64, rms, TTS_ENGINE_INFO, STT_ENGINE_INFO } from "./voice_engines.js";
 import { markdownToSpeech } from "./audio_focus.js";
 import { createOutputLevelMeter } from "./voice_level.js";
 
+// ==== Pure helpers — states, clock, echo guard and microphone options ====
 export const VOICE_STATUS = Object.freeze({
   ready: "Ready", listening: "Listening...", thinking: "Thinking...", speaking: "Speaking", muted: "Auto-Muted",
   needsKey: "No OpenAI Key -> Free Edge Online", connecting: "Connecting...", unsupported: "Voice unavailable",
@@ -76,6 +83,7 @@ export function isVoicePttBlocked({
   return false;
 }
 
+// ==== The voice controller — elements, live handles and state ====
 export function createVoice({ getState = () => ({}), getActiveThreadId = () => null, ensureThread = null, isBlocked = () => false, openSettings = () => {}, onActivity = () => {}, onSpeechState = () => {}, onReadAloudChange = () => {}, composer = null } = {}) {
   const bar = $("#voiceBar");
   const box = $("#composerBox");
@@ -136,10 +144,12 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
   let ensuringThread = false;
   let recPausedForPlayback = false;
   let echoResumeTimer = 0;
+  // Asks the live playback handles each time instead of keeping a flag, so a missed end event cannot mute the microphone for good.
   const echoGuard = createSpeakerEchoGuard({ isPlaying: () => Boolean(streamer || curAudio || curUtter || audioOut) });
   const localErrors = createLocalErrorPolicy(); // stops hands-free on fatal / 3 consecutive transient errors
   let barOpenAt = 0;
   let barTimer = 0;
+  // ==== Which chat owns the words — pinned per utterance, dropped on a switch (CTX-01) ====
   const currentThreadId = () => {
     try {
       const tid = getActiveThreadId?.();
@@ -176,6 +186,7 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
       rtThreadId = tid;
       return;
     }
+    // Answers that were asked for in the old chat compare this number and are dropped.
     voiceGen++;
     recThreadId = handsFree ? null : tid;
     rtUtteranceThreadId = null;
@@ -188,6 +199,7 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
       if (handsFree) begin();
     }
   }
+  // ==== Microphone against speaker — pause while it plays, one way back (AUD-11) ====
   /** v2.5.2: mute / pause active mic capture whenever speakers play (or Queen Bee is thinking in hands-free). */
   function pauseMicForPlayback() {
     clearTimeout(echoResumeTimer);
@@ -267,7 +279,7 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
     return { src, hp };
   }
 
-  // ------------------------------------------------------------ status + labels
+  // ==== Status and labels — what the bar says and which engine it names ====
   // v1.2.34: the idle label names the engine that will really speak / listen (GPT Voice, else the local voice engine).
   // The active voice also says WHY it differs from the Settings choice (e.g. "Edge Online (free) - no OpenAI key saved").
   const voiceNow = () => activeVoice(cfg.mode === "realtime" ? "gpt" : cfg.ttsEngine, { hasOpenAiKey: cfg.hasOpenAiKey, realtimeDown: Boolean(realtimeDown()), ready: cfg.modelsReady || {}, hasSpeechSynthesis: Boolean(window.speechSynthesis && window.SpeechSynthesisUtterance) });
@@ -336,7 +348,7 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
     renderMute();
   }
 
-  // ------------------------------------------------------------ mic level meter + auto-mute
+  // ==== Microphone — open, level bars, silence timer and release ====
   async function getMic() {
     if (stream && stream.getAudioTracks().some((t) => t.readyState === "live")) return stream;
     if (!navigator.mediaDevices?.getUserMedia) throw new Error("Microphone access is not available here");
@@ -448,7 +460,7 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
     toast(`Voice auto-muted after ${cfg.autoMuteSec} s of silence`);
   }
 
-  // ------------------------------------------------------------ OpenAI Realtime (WebRTC)
+  // ==== GPT Voice — live session with a short-lived secret; the real key stays on the server ====
   const sendEvent = (ev) => { if (dc?.readyState === "open") dc.send(JSON.stringify(ev)); };
   /** session.update for turn detection in the shape the minted session expects (GA vs legacy beta). */
   const setTurnDetection = (td) => sendEvent(rtApi === "ga"
@@ -631,7 +643,7 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
     }
   }
 
-  // ------------------------------------------------------------ free local fallback
+  // ==== Browser recogniser — the free mode without a key ====
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   function startLocal() {
     const plan = sttPlan();
@@ -735,12 +747,13 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
     }
     try { rec.stop(); } catch { /* ignore */ }
   }
-  // ------------------------------------------------------------ v1.2.34 offline / engine dictation
+  // ==== Offline engine — microphone samples to the local speech engine ====
   let dict = null; // { engine, streaming, session, src, node, bufs, len, sent, chain, heard, lastVoice, startedAt }
   const DICT_FLUSH_SAMPLES = 16000 * 0.3; // streaming engines: push every ~300 ms of audio
   const DICT_MAX_SAMPLES = 16000 * 110; // push-to-talk engines: one upload of at most ~110 s
   const HANDS_FREE_GAP_MS = 900; // hands-free: this much silence after speech ends an utterance
   const newSession = () => (crypto.randomUUID ? crypto.randomUUID() : `s${Date.now()}${Math.random().toString(36).slice(2)}`);
+  // Pushes run one after the other. Two at once could swap words or finish a sentence before its middle arrived.
   async function sttPush(d, final) {
     const take = d.bufs.splice(0);
     const n = take.reduce((a, b) => a + b.length, 0);
@@ -886,7 +899,7 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
     finishUtterance(d, false);
   }
 
-  // ------------------------------------------------------------ v1.2.34 spoken replies (sentence streaming)
+  // ==== Spoken replies — first sentence first, one stop for everything (AUD-09, AUD-10) ====
   let streamer = null;
   let curAudio = null;
   let curUtter = null;
@@ -1170,7 +1183,7 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
     return true;
   }
 
-  // ------------------------------------------------------------ push-to-talk / toggle
+  // ==== Push-to-talk and hands-free — begin, end, close, toggle ====
   async function begin() {
     rtUtteranceThreadId = currentThreadId();
     stopSpeaking({ forBargeIn: Boolean(held) }); // always stop active speech / Read Aloud before opening the mic
@@ -1309,7 +1322,7 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
     }
   });
 
-  // ------------------------------------------------------------ v1.2.34 chat-box Dictate button (#btnDictate)
+  // ==== Dictate button (#btnDictate) — speech straight into the chat box ====
   // Transcribes speech straight into #composer using the chosen Dictation Engine (Parakeet / Whisper / Zipformer /
   // Moonshine / Windows built-in) without opening the voice bar or auto-sending.
   let compDict = null;
@@ -1532,6 +1545,7 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
     }
   });
 
+  // ==== Buttons, page exit and the public calls ====
   chatMicBtn.onclick = (e) => { e.preventDefault(); if (voiceBarOpen({ state, held, handsFree })) close(); else toggle(); };
   closeBtn.onclick = (e) => { e.stopPropagation(); close(); };
   gearBtn.onclick = (e) => {

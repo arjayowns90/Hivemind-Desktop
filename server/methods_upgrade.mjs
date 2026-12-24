@@ -6,6 +6,12 @@
 //    checkpoint backup FIRST, persists the authoritative contract revision + locked Wave 0 gate in SQLite, and writes
 //    hash-checked exports (docs/production/methods.json, assets.json, PRODUCTION_METHODS.md, baseline.json).
 //  - Legacy placeholder debt recorded in baseline.json is tracked separately from newly introduced regressions.
+//
+// Owns: looking at an older project, proposing a contract for it, and applying that contract after the user's click.
+// Does NOT own: the contract rules (methods.mjs), the gate (production_gate.mjs), the detectors (method_checks.mjs).
+// Data flow: audit: files -> profile -> proposal and debt, nothing written. Apply: backup -> revision and gate -> exports -> baseline.
+// Partners: v2_routes.mjs (routes), web/methods_upgrade.js (dialog), checkpoints.mjs, godot_capture.mjs, proof_capture.mjs.
+// Rules: MTH-01, MTH-02, MTH-05, MTH-06.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -36,6 +42,7 @@ import { arr, isObj } from "./shared_utils.mjs";
 export { BASELINE_FILE };
 export const METHODS_UPGRADE_PATH = /^\/api\/projects\/([A-Za-z0-9._:-]{1,128})\/methods\/(audit|upgrade)$/;
 
+// ==== Limits and file kinds ====
 const MAX_SCAN_ENTRIES = 25_000;
 const MAX_SCAN_FILES = 4_000;
 const MAX_HASH_BYTES = 4 * 1024 * 1024;
@@ -74,6 +81,7 @@ const extOf = (p) => path.posix.extname(slash(p)).toLowerCase();
 const httpError = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
 const prettyJson = (v) => `${JSON.stringify(JSON.parse(canonicalJson(v)), null, 2)}\n`;
 
+// ==== Scan — bounded, read only, never through a link ====
 function safeSha256File(root, rel) {
   try {
     const abs = path.join(root, rel);
@@ -181,6 +189,7 @@ function detectProjectProfile(projectDir, scan) {
   return { kind: "cli", engine: "custom", engineRoot: "", frameworks: [] };
 }
 
+// ==== What the scan finds — folders, test commands and art in use ====
 /** Can a contract name this file or folder? Its paths take no "@", "#", "[" and the like (validateGlob), but real names have them. */
 const nameable = (p) => validateGlob(p).ok && !/[*?]/.test(p);
 
@@ -287,6 +296,7 @@ function proofSceneFor(projectDir, detected) {
   return { ...pick, fill: pick.ok && ["named", "match"].includes(pick.source) && nameable(pick.scene) ? pick.scene : null };
 }
 
+// ==== Proposal — a contract that fits this project, and repair of a broken one ====
 /** Build a schema-valid proposed Production Contract tailored to the detected project profile. */
 function buildProposedContract({ detected, sourceFiles, assetFiles, projectDir, files, proofScene }) {
   const srcGlobs = scopedGlobs(sourceFiles, ["src/**", "scripts/**", "web/**", "app/**", "bin/**"]);
@@ -517,6 +527,7 @@ function repairFor({ contract, detected, projectDir, files, allImages, proofScen
   return changes.length && validateContract(canonicalContract(next)).ok ? { contract: next, changes } : null;
 }
 
+// ==== What stays untouched, and old debt against new mistakes ====
 /** Extract blueprint-level grants from a proposed contract so audit simulates approved exceptions accurately. */
 function blueprintGrantsOf(contract) {
   const grants = [];
@@ -646,6 +657,7 @@ export function classifyAgainstBaseline({ hits = [], baseline = null, root = nul
   return { inheritedDebt, newRegressions };
 }
 
+// ==== Audit — writes nothing, neither files nor rows ====
 /**
  * Strictly Read-Only Existing-Project Audit.
  * Changes ZERO files on disk and ZERO rows in SQLite.
@@ -773,6 +785,7 @@ export async function auditProjectMethods({ projectDir, projectId = null, db = n
   };
 }
 
+// ==== Apply — backup first, then the database, then the files ====
 /** Create a non-destructive pre-upgrade checkpoint backup (git tree if git repo, else safe in-memory/manifest snapshot). */
 async function defaultCreateCheckpoint({ projectDir, projectId }) {
   const snap = await snapshotTree(projectDir);
@@ -991,6 +1004,7 @@ export async function applyMethodUpgrade({
   };
 }
 
+// ==== Routes — audit and upgrade ====
 /** Read a bounded JSON request body when deps.readBody is not supplied. */
 function defaultReadBody(req, maxBytes = MAX_UPGRADE_BODY_BYTES) {
   return new Promise((resolve, reject) => {

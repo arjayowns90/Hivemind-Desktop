@@ -2,10 +2,17 @@
 // every other Studio card (GPU-00 / GPU-01): no window, no overlay, no layer of its own.
 // It shows only what the server measured. A project without a production contract never gets a card.
 // pivotCardHtml() is a pure string (tested in Node); createPivotCard() owns the small UI state and the clicks.
+//
+// Owns: the proof card in the chat: its words, its buttons, and which state of it the user dismissed.
+// Does NOT own: the verdict, the gate and the exceptions (server/production_gate.mjs), merging (server/studio.mjs).
+// Data flow: gate route -> view -> card. A click -> one POST -> the answer already holds the new view -> redraw.
+// Partners: hill_card.js (phase and seal words), app.js (project, chat and picture viewer), server/v2_routes.mjs (routes).
+// Rules: MTH-04, MTH-06, MTH-07, MTH-08, GPU-00, GPU-01.
 import { esc } from "./api.js";
 import { jobPhase, waxSealText } from "./hill_card.js";
 import { arr } from "./shared_utils.js";
 
+// ==== Words — verdicts and exceptions in plain language ====
 export const PLATEAU_TEXT = "Two focused fixes did not improve this";
 const PROOF = {
   PASS: ["ok", "Passed"], POLISH: ["ok", "Passed, polish left"], IMPLEMENTATION_FIX: ["warn", "Fix needed"], METHOD_FAILURE_PIVOT: ["bad", "Method Pivot"], MISSING_ASSET: ["bad", "Asset missing"], UNVERIFIED: ["warn", "Not proven"],
@@ -16,6 +23,7 @@ const EXCEPTION = {
 };
 const CEILING = { PASS: "can still pass", UNVERIFIED: "never counts as proven", MISSING_ASSET: "still owes the asset" };
 
+// ==== Which part the card shows, and why ====
 /** The one part the card talks about: a decision that waits for the user comes first, then the worst result. */
 export function focusPillar(view) {
   const closed = arr(view?.pillars).filter((p) => !p.open);
@@ -60,6 +68,7 @@ export function diagnosis(view, p) {
 }
 
 const scopeText = (x, view) => [arr(x.scope?.paths).join(", "), view.contract.pillars.find((p) => p.id === x.scope?.pillarId)?.title, arr(x.scope?.obligationIds).join(", ")].filter(Boolean).join("; ");
+// ==== The card — pure HTML ====
 function exceptionsHtml(view, busy) {
   const list = arr(view.exceptions);
   const one = (x) => `<span class="pv-ex" title="${esc(x.about)}">${esc(EXCEPTION[x.predicateId] || x.predicateId)} <span class="muted">(${esc([scopeText(x, view), x.grantedBy === "user_click" ? "allowed by you" : "in the approved contract", CEILING[x.ceiling] || `at most ${x.ceiling}`].filter(Boolean).join("; "))})</span>${x.revocable ? ` <button type="button" class="pv-x" data-pv-revoke="${esc(x.id)}" aria-label="Take back: ${esc(EXCEPTION[x.predicateId] || x.predicateId)}"${busy ? " disabled" : ""}>×</button>` : ""}</span>`;
@@ -109,6 +118,7 @@ export function pivotCardHtml({ view = null, threadId = null, job = null, thread
     + `<footer>${review ? `<button type="button" class="btn sm" data-pv-keep${dis}>${branch ? "Keep Branch" : "Keep Changes"}</button>` : ""}${branch ? `<button type="button" class="btn sm" data-pv-merge${busy || !mergeable(view) ? " disabled" : ""}${mergeable(view) ? "" : ` title="The Wax Seal has not passed yet"`}>Merge Systems Code Only</button>` : ""}<span class="pv-gap"></span><button type="button" class="btn sm" data-pv-target${dis}>Change Target</button>${goOn}${primary}</footer></section></div>`;
 }
 
+// ==== State and clicks ====
 /**
  * UI state + clicks. deps: { api, toast, confirmBox, getContext() -> { projectId, threadId, job }, isBusy(threadId), rerender(), refresh(), urlOf(url) (adds the
  * access token), openImage(url, from), prefill(text) }.
@@ -160,6 +170,7 @@ export function createPivotCard({ api, toast, confirmBox, getContext, isBusy = (
   };
   const post = (action, body) => api(`${base()}/${action}`, body);
 
+  // Keeping or merging the code is its own decision. It never opens the gate (MTH-08).
   function accept(action) {
     const { job, waxSeal } = ui.view;
     const unverified = action === "merge" && waxSeal?.status === "unverified";

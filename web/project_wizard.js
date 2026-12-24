@@ -3,6 +3,12 @@
 // Pure DOM + inline SVG inside the shared modal (GPU-00, MNU-10): the *Html() builders below are pure, and
 // createProjectWizard() owns one session. Nothing starts by itself: every AI call is one click, and the last step only
 // opens the project.
+//
+// Owns: the dialog of the project creator, its steps and draft, and which picture or build run is in flight.
+// Does NOT own: folders, pictures and files (server/project_wizard.mjs), the method step (method_step.js), Studio setup.
+// Data flow: typed answers -> draft on this PC -> one click -> wizard route -> result into the draft -> repaint.
+// Partners: method_step.js (step 4), studio_hive_view.js (repaint that keeps the caret), image_shrink.js, tool_cooldowns.js.
+// Rules: GPU-00, MNU-10, DAT-11, MTH-03, WRK-25 and HST-12 (a paid service only after a yes).
 import { esc, withToken } from "./api.js";
 import { prepareImageAttachment } from "./image_shrink.js";
 import { createMethodStep, methodFoot, methodStepHtml } from "./method_step.js"; // v2.9.0
@@ -10,6 +16,7 @@ import { timeLeft } from "./tool_cooldowns.js"; // v2.8.4
 import { overlayAbove, paint } from "./studio_hive_view.js";
 import { arr } from "./shared_utils.js";
 
+// ==== Steps, the kept draft and icons ====
 /** Steps have names, not numbers: a draft stays valid when a step is added. The server knows the same ids (WIZARD_STEP_IDS). */
 export const WIZARD_STEPS = Object.freeze([["type", "Type"], ["design", "Design"], ["concept", "Concept"], ["method", "Method"], ["build", "Build"], ["launch", "Launch"]].map(([id, label]) => Object.freeze({ id, label })));
 const stepAt = (id) => WIZARD_STEPS.findIndex((s) => s.id === id);
@@ -31,6 +38,7 @@ const PICTURE = svg('<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx
 /** Services that cost money on the user's own key: used only when they are named on the page or after a yes. */
 const PAID_BACKENDS = Object.freeze(["gemini_image", "openai_image"]);
 const TICK = svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>');
+// ==== Picture services — names, and which one would paint now ====
 export const BACKEND_LABELS = Object.freeze({ gemini: "Gemini (your Antigravity sign-in)", local_image: "Local GPU (this PC, no limit)", gemini_image: "Gemini image API (billed to your key)", openai_image: "OpenAI image API (billed to your key)", upload: "Your picture" });
 
 /** One line that says which generator the Generate buttons use. */
@@ -58,6 +66,7 @@ function generatorChoice(image) {
   if (image.geminiAtLimit) return "Gemini is at its usage limit. Upload your own pictures, or continue without any.";
   return "No image generator is set up. Upload your own pictures, or continue without any.";
 }
+// ==== Step pages — pure HTML ====
 const stepsHtml = (step) => `<ol class="pw-steps" aria-label="Steps">${WIZARD_STEPS.map((s, i) => { const at = stepAt(step); return `<li class="${i === at ? "on" : i < at ? "done" : ""}" data-step="${s.id}"${i === at ? ' aria-current="step"' : ""}><span>${i < at ? TICK : i + 1}</span>${esc(s.label)}</li>`; }).join("")}</ol>`;
 
 const draftHtml = (d) => (d ? `<div class="pw-draft"><div><b>${esc(d.name || "Unnamed project")}</b><span>You did not finish this one. It stopped at ${esc(WIZARD_STEPS[stepAt(d.step)].label)}.</span></div><button type="button" class="btn sm" data-draft-drop data-keep="draft-drop">Delete draft</button><button type="button" class="btn sm primary" data-draft-open data-keep="draft-open">Continue</button></div>` : "");
@@ -133,6 +142,7 @@ export function wizardHtml(m) {
   return `<header class="pw-head"><h2>Guided Project Creator</h2>${stepsHtml(m.step)}<button type="button" class="hs-x" data-close data-keep="close" aria-label="Close"${m.building ? " disabled" : ""}>×</button></header><div class="pw-body" data-keep-scroll="step-${m.step}${m.step === "method" ? `-${m.method.phase}` : ""}">${body}</div>${footHtml(m)}${zoom}`;
 }
 
+// ==== One session — dialog, state and focus ====
 /**
  * deps: { modal, confirmBox, toast, api, storage (drafts), pickFolder(title) | null, onCreated(result), openProject(result, { setup }) }.
  * -> { open(), isOpen }
@@ -177,6 +187,7 @@ export function createProjectWizard({ modal, confirmBox, toast, api, storage = g
         render();
       },
     });
+    // ==== Draft and closing — nothing typed is lost ====
     // the draft: everything the user typed, picked and approved, never a running request
     let saving = null;
     const KEPT = ["url", "name", "prompt", "backend", "approved", "tweak"];
@@ -263,6 +274,7 @@ export function createProjectWizard({ modal, confirmBox, toast, api, storage = g
       focusOn(`[data-zoom="${id}"]`);
     };
 
+    // ==== Work of the steps — questions, pictures, checks and the build ====
     async function load() {
       m.loadError = "";
       render();
@@ -336,6 +348,7 @@ export function createProjectWizard({ modal, confirmBox, toast, api, storage = g
         const c = concept(id);
         const was = Boolean(c.approved);
         const ctl = new AbortController();
+        // One controller per picture: each can be stopped alone, and closing the dialog stops all of them.
         runs.set(id, ctl);
         Object.assign(c, { busy: "generate", error: "", notice: "", approved: false });
         render();
@@ -447,6 +460,7 @@ export function createProjectWizard({ modal, confirmBox, toast, api, storage = g
       await openProject(r, { setup });
     }
 
+    // ==== Typing and clicks ====
     el.addEventListener("input", (e) => {
       const t = e.target;
       m.message = "";
