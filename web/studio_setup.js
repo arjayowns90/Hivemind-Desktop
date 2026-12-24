@@ -2,12 +2,18 @@
 // workspace, the three opt-in switches and an editor for any number of departments (0 to 30+).
 // Field edits are drafts until "Save Studio". Structural actions that move saved memory (preset, split, merge, archive,
 // delete, reorder) run at once on the server, each from its own click. The *Html functions are pure strings (unit-tested).
+//
+// Does NOT own: the Studio rules. The server checks every save again (server/studio.mjs, server/studio_ownership.mjs).
+// Data flow: app.js -> createStudioSetup().open() -> local state -> studioSetupHtml() -> paint() -> clicks -> /api/v2/studio/*.
+// Partners: studio_hive_view.js (paint, overlayAbove), methods_upgrade.js (audit dialog), bees_panel.js (department search).
+// Rules: MNU-02, MNU-10 (dialog ownership), HST-05 (no department limit), HST-11 (specialty), GPU-00 (plain DOM only).
 import { esc } from "./api.js";
 import { DEPT_SEARCH_MIN, deptMatches } from "./bees_panel.js";
 import { overlayAbove, paint } from "./studio_hive_view.js";
 import "./methods_upgrade.js";
 import { arr } from "./shared_utils.js";
 
+// ==== Choices and labels — fixed option lists, hints and the icon word list ====
 const int = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Math.floor(Number(v))) : 0);
 export const PRESET_PILLS = Object.freeze([["game_dev", "Game Dev"], ["web_app", "Web App"], ["desktop_app", "Desktop App"], ["blank", "Blank"]]);
 /** Above this many departments a soft, dismissible hint appears (never a limit). */
@@ -17,12 +23,14 @@ const WORKSPACES = [["isolated_worktrees", "Isolated worktrees — each bee work
 const SWITCHES = [["memoryEnabled", "Department Memory", "Each department keeps its own rules and decisions across chats."], ["honeyClimbEnabled", "🍯 Honey Climb", "Leads may propose a measured improvement run. It only starts when you click Arm."], ["everBuzzEnabled", "🐝 Ever-Buzz (∞)", "Long runs that rest with 0 tokens between checks. Always needs a stop rule and stays under 70% of the 5h limit."]];
 const EFFORTS = [["", "Model default"], ["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra"]];
 
+// One entry per icon: the emoji, a space, then its search words. Entries are split at "|".
 const WORDS = "🐝 bee worker default|⚔️ sword combat battle fight|🏃 run movement character player|🧠 brain ai npc|🌍 world earth map level|🎒 bag inventory items|🖥️ screen ui hud desktop|🌐 web network online globe|🛠️ tools build|🎨 art design color theme|⚙️ gear settings engine system|🧱 brick build blocks|📦 package release ship|🧩 puzzle plugin module|🗄️ database storage files|☁️ cloud server|🌦️ weather rain sky|🚗 car vehicle physics|🪄 magic wand spell|🎞️ film animation|📜 scroll quest story docs|💾 save disk|🏎️ race speed performance|🐉 dragon creature monster|🏪 shop store economy|🔨 hammer craft|🔊 sound audio speaker|✨ sparkle effects vfx shader|🔄 sync refresh update|🔌 plug api integration|💽 disc data|🔑 key auth login|💳 card payment billing|🔎 search find seo|♿ accessibility|🛡️ shield security anti-cheat|🍯 honey|🧪 test lab experiment|🧰 toolbox tooling|🗺️ map navigation|🎯 target goal|🏰 castle base building|🚀 rocket launch deploy|📚 books docs library|💬 chat message social|📷 camera photo|🎬 cinema cutscene|🧬 dna science|🌱 plant growth farm|🔥 fire hot|❄️ snow ice|⚡ lightning fast power|⭐ star favorite|🎮 game controller|🎵 music|📱 phone mobile|📊 chart analytics|📧 mail email|🔔 bell notification|💡 light lighting idea|👥 people users multiplayer|🏆 trophy achievement|🌙 moon night|🐛 bug fix|📝 note writing|🤖 robot bot automation";
 const ICON_WORDS = new Map(WORDS.split("|").map((x) => {
   const i = x.indexOf(" ");
   return [x.slice(0, i), x.slice(i + 1)];
 }));
 
+// ==== Pure helpers — folder rules, overlap check and Lead suggestion ====
 /** Presets may arrive as { id: preset } or [preset]. */
 export const presetById = (presets, id) => (Array.isArray(presets) ? presets.find((p) => p?.id === id) : presets?.[id]) || null;
 
@@ -74,6 +82,8 @@ export function suggestedSlot(s) {
   return providerId && (s.suggestedLabel || m) ? { providerId, model: m || "", effort: s.suggestedEffort || s.effort || "" } : null;
 }
 
+// ==== HTML pieces — Lead, specialty and icon pickers, switches, chips ====
+// leadSlot is the API name of a department's Lead; modelPin is the same value under its database name.
 const slotOf = (d) => d?.leadSlot ?? d?.modelPin ?? null;
 export function leadOptionsHtml(catalog, slot, autoLabel = "") {
   const cur = slot?.providerId ? `${slot.providerId}::${slot.model || ""}` : "";
@@ -110,6 +120,7 @@ export function iconPickerHtml({ icons = [], query = "", current = "" } = {}) {
 const sw = (attr, on, label, hint) => `<label class="hs-switch"><span><b>${label}</b><small>${hint}</small></span><input type="checkbox" class="sw" role="switch" ${attr}${on ? " checked" : ""}></label>`;
 const chips = (list, attr) => list.map((p) => `<span class="hs-chip"><code>${esc(p)}</code><button type="button" ${attr}="${esc(p)}" aria-label="Remove ${esc(p)}">×</button></span>`).join("");
 
+// ==== Preset preview — pick departments, scan the project for folders ====
 /** What the folder scan found, in one line. */
 const scanSummary = (data) => {
   const n = arr(data.suggestions).length;
@@ -130,6 +141,7 @@ export function presetPreviewHtml({ presetId, presets, addons = [], departments 
     + `<button type="button" class="btn sm primary" data-preset-apply${n && !busy ? "" : " disabled"}>${n ? `Add ${n} ${n === 1 ? "department" : "departments"}` : "Pick at least one"}</button></div>`;
 }
 
+// ==== Department editor — the right-hand detail pane with its split / merge / delete panels ====
 export function deptEditorHtml(d, { catalog = [], icons = [], specialties = [], studio = {}, warnings = [], ui = {}, others = [], first = false, last = false } = {}) {
   if (!d)
     return `<div class="hs-empty"><b>Pick a department</b><span>Choose one on the left, or add a new one.</span></div>`;
@@ -167,6 +179,7 @@ export function deptEditorHtml(d, { catalog = [], icons = [], specialties = [], 
     + `<div class="hs-acts wrap">${isNew ? `<button type="button" class="btn sm danger" data-new-discard>Remove draft</button>` : `<button type="button" class="btn sm" data-move="-1" aria-label="Move up"${first ? " disabled" : ""}>↑</button><button type="button" class="btn sm" data-move="1" aria-label="Move down"${last ? " disabled" : ""}>↓</button><button type="button" class="btn sm" data-duplicate>Duplicate</button><button type="button" class="btn sm" data-panel="split">Split…</button><button type="button" class="btn sm" data-panel="merge"${others.length ? "" : " disabled"}>Merge…</button><button type="button" class="btn sm" data-archive>${archived ? "Bring back" : "Archive"}</button><button type="button" class="btn sm danger" data-panel="delete">Delete…</button>`}</div>${sub}</div>`;
 }
 
+// ==== Whole dialog — header, settings, department list, detail pane, footer ====
 /** v2.7.2: the server's STUDIO_LAUNCHES_PER_DEPT / STUDIO_MIN_LAUNCHES / STUDIO_MAX_LAUNCHES_CEILING in words (a test keeps them equal). */
 export const LAUNCH_LIMIT_TEXT = "16 AI launches per department, 24 to 240 per job";
 
@@ -197,6 +210,7 @@ export function studioSetupHtml(m = {}) {
     + `<footer class="hs-sfoot"><span class="muted">Hard limits: ${LAUNCH_LIMIT_TEXT} · 85% Lead cap · ${ws ? "1 writer per project" : "1 writer per worktree"}</span><span class="hs-bar-sp"></span>${ui.message ? `<span class="hs-bad" role="alert">${esc(ui.message)}</span>` : ""}<button type="button" class="btn sm" data-methods-upgrade>Audit &amp; Upgrade Methods</button><button type="button" class="btn" data-setup-close>Cancel</button><button type="button" class="btn primary" data-setup-save${ui.busy ? " disabled" : ""}>${ui.busy ? "Working…" : `Save Studio${nums ? ` (${nums})` : ""}`}</button></footer>`;
 }
 
+// ==== Server answers — readable errors and the running-job question ====
 /** Server error -> one readable sentence (ownership conflicts carry their own messages). */
 export function studioError(e) {
   const d = e?.data || {};
@@ -221,6 +235,8 @@ export function askMidJob(modal, { overlay = false, what = "Studio" } = {}) {
   });
 }
 
+// ==== Controller — one open dialog, its unsaved edits and every server call ====
+// The only fields a save sends. Everything else on a department (counts, suggestions, flags) belongs to the server.
 const EDITABLE = ["name", "icon", "scope", "owns", "specialty", "leadSlot", "memoryMode", "climbMode", "pinned"];
 /**
  * deps: { modal, confirmBox, toast, api, apiPatch, apiDelete, storage, getCatalog(), getContext() -> { projectId, projectName,
@@ -241,6 +257,8 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
     const P = encodeURIComponent(pid);
     let server = arr(c.summary?.departments);
     let base = { ...(c.studio || {}) };
+    // server and base mirror the last server answer. cfg, drafts and news hold only unsaved settings, edited and new
+    // departments. merged() is the one place that joins them, so a re-read never overwrites what the user typed.
     const cfg = {};
     const drafts = new Map();
     let news = [];
@@ -249,15 +267,18 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
     const m = { projectName: c.projectName, presets: {}, addons: [], icons: [], specialties: [], catalog: getCatalog(), selected: deptId, query: "", presetKeys: new Set(), previewOpen: false, presetId: null, scan: null, loading: true, showArchived: false, ui: { errors: {} }, hintDismissed: false };
     try { m.hintDismissed = storage?.getItem(HINT_KEY) === "1"; } catch { /* show it */ }
     const { back, close } = modal(`<div class="modal hs-setup" aria-label="Hive Studio Setup"></div>`, { onDismiss: () => end() }); const el = back.querySelector(".hs-setup");
+    // ---- View and drafts ----
     const merged = () => [...server.map((d) => (drafts.has(d.id) ? { ...d, leadSlot: slotOf(d), ...drafts.get(d.id), draft: true, leadStale: "specialty" in drafts.get(d.id) && (drafts.get(d.id).specialty || null) !== (d.specialty || null) } : d)), ...news];
     const find = (id) => merged().find((d) => d.id === id) || null;
     const dirty = () => Object.keys(cfg).length + drafts.size + news.length;
+    // Draws everything from state. paint() keeps focus, caret and scroll through data-keep keys, so a new input needs one too.
     const render = () => {
       if (closed) return;
       const list = merged();
       if (!list.some((d) => d.id === m.selected)) m.selected = list.find((d) => !d.archivedAt)?.id || null;
       paint(el, studioSetupHtml({ ...m, studio: { ...base, ...cfg }, departments: list, dirtyCount: dirty() }));
     };
+    // Another department starts with closed panels; marked errors and the busy lock must survive the switch.
     const select = (id) => {
       m.selected = id;
       m.ui = { errors: m.ui.errors, busy: m.ui.busy };
@@ -276,6 +297,9 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
       render();
       el.querySelector('[data-keep="name"]')?.focus();
     };
+    // ---- Closing: ownership goes first ----
+    // end() lets go of the session and the key listener. close() alone would leak both, because modal() reports only a
+    // dismissal, never a plain close. A replaced dialog reaches end() through its dismissal (MNU-10).
     function end() {
       closed = true;
       session = null;
@@ -304,14 +328,18 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
         render();
       } else tryClose();
     }
+    // On window in the capture phase, so it runs before modal()'s own Escape handler on document, which would close at once.
+    // The backdrop click is taken over for the same reason: both ways out must ask about unsaved edits.
     window.addEventListener("keydown", onEsc, true);
     back.onmousedown = (e) => { if (e.target === back) tryClose(); };
     session = { live: () => el.isConnected && !back.hidden, end, focus(id, wantNew) { if (wantNew) addDraft(); else if (id) { select(id); render(); } } };
 
+    // ---- Server sync ----
+    // Three independent reads: one that fails shows a Retry line and never hides what the other two brought.
     async function reload() {
       m.loadError = "";
       const [d, s, p] = await Promise.allSettled([api(`/api/v2/studio/departments?projectId=${P}&includeArchived=1`), api(`/api/v2/studio/summary?projectId=${P}`), Object.keys(m.presets).length ? Promise.resolve(null) : api("/api/v2/studio/presets")]);
-      if (closed) return;
+      if (closed) return; // the user may have left while the answers were on their way
       if (s.status === "fulfilled" && s.value?.studio) base = { ...s.value.studio };
       const extra = new Map(arr(s.value?.summary?.departments || getContext().summary?.departments).map((x) => [x.id, x]));
       if (d.status === "fulfilled")
@@ -324,6 +352,7 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
       }
       const failed = [d, s, p].find((x) => x.status === "rejected"); if (failed) m.loadError = `Some of the setup could not be loaded: ${failed.reason?.message || "server error"}`;
       m.loading = false;
+      // A department that was deleted elsewhere takes its draft with it, else every later save would fail on it.
       for (const id of [...drafts.keys()]) if (!server.some((x) => x.id === id)) drafts.delete(id);
       render();
     }
@@ -344,12 +373,14 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
       m.ui.busy = false;
       if (ok) {
         m.ui = { errors: m.ui.errors };
+        // Before the re-read: then() may choose which department the fresh list should select.
         then?.(r);
         toast(okText, { ms: 1800 });
         onSaved(pid);
         await reload();
       } else render();
     }
+    /** Settings first, then departments. What was saved leaves the drafts at once, so a retry only sends the rest. */
     async function save() {
       if (m.ui.busy) return;
       const all = merged();
@@ -357,6 +388,7 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
       m.ui.message = "";
       for (const d of all)
         if (d.draft && !String(d.name || "").trim()) m.ui.errors[d.id] = "Give the department a name.";
+      // Only conflicts the user touched now can block. An old one elsewhere must not stop an unrelated save.
       const clash = overlapWarnings(all, cfg.sharedPaths ?? base.sharedPaths).filter((w) => w.level === "error" && w.ids.some((id) => Array.isArray(drafts.get(id)?.owns) || id.startsWith("new:")));
       for (const w of clash) for (const id of w.ids) m.ui.errors[id] ||= w.text;
       if (Object.keys(m.ui.errors).length) {
@@ -365,6 +397,7 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
         render();
         return;
       }
+      // Asked before anything is sent: Cancel leaves every edit unsaved and the job untouched.
       let midJobAction;
       if (isJobLive() && ("workspace" in cfg || cfg.enabled === false)) {
         midJobAction = await askMidJob(modal, { overlay: true, what: "enabled" in cfg ? "Hive Studio" : "The workspace" });
@@ -374,11 +407,13 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
       render();
       let cfgError = "";
       let pending = false;
+      // A switch the user flips again while the request runs differs from the patch, so it stays unsaved.
       if (Object.keys(cfg).length) { const patch = { ...cfg }; try { pending = (await api("/api/v2/studio/config", { projectId: pid, patch, ...(midJobAction ? { midJobAction } : {}) }))?.pending === true; if (!pending) base = { ...base, ...patch }; for (const k of Object.keys(patch)) if (cfg[k] === patch[k]) delete cfg[k]; } catch (e) { cfgError = studioError(e); } }
       const pick = (d) => Object.fromEntries(EDITABLE.filter((k) => k in d).map((k) => [k, typeof d[k] === "string" ? d[k].trim() : d[k]]));
       // folders that are given up go first, so moving one between two departments never trips the overlap check
       const gives = (id) => (Array.isArray(drafts.get(id)?.owns) && arr(server.find((d) => d.id === id)?.owns).some((p) => !drafts.get(id).owns.includes(p)) ? 0 : 1);
       let work = [...[...drafts.keys()].sort((a, b) => gives(a) - gives(b)).map((id) => ({ id })), ...news.map((d) => ({ id: d.id, fresh: d }))];
+      // The second pass is for folders that move: a refused department may fit once the other one gave its folder up.
       for (let pass = 0; pass < 2 && work.length; pass++) {
         const left = [];
         for (const w of work) {
@@ -408,11 +443,14 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
       }
       m.ui.message = cfgError || `${work.length} ${work.length === 1 ? "department was" : "departments were"} not saved.`;
       if (work.length) m.selected = work[0].id;
+      // A click during the re-read may clear the message, so it is put back afterwards.
       const keep = { ...m.ui };
       await reload();
       m.ui = { ...m.ui, ...keep };
       render();
     }
+    // ---- Panels and folder edits ----
+    /** x doubles as a ticket: a late answer is only drawn while its own split panel is still open. */
     async function openSplit(id) {
       const x = { name: "", owns: new Set(), memIds: new Set(), memory: [], loading: true };
       m.ui.panel = "split";
@@ -454,6 +492,8 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
       render();
     };
 
+    // ---- Events: one delegated listener per type ----
+    // paint() replaces the markup, so a handler on a single button would be lost with the next render.
     const onText = (t) => {
       const f = t.dataset.deptField;
       const val = t.value;
@@ -471,6 +511,7 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
       else return false;
       return true;
     };
+    // Never redraw in the middle of an IME composition: it would drop the half-typed character. compositionend catches up.
     el.addEventListener("input", (e) => {
       if (e.target.matches("select, [type=checkbox]")) return;
       if (onText(e.target) && !e.isComposing) render();
@@ -492,6 +533,7 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
       if (t.dataset.cfg) {
         const k = t.dataset.cfg;
         const v = t.type === "checkbox" ? t.checked : t.value;
+        // A switch set back to its saved value is no edit any more. Memory counts as on until it is switched off.
         const was = k === "memoryEnabled" ? base[k] !== false : k === "workspace" ? base[k] || "isolated_worktrees" : Boolean(base[k]);
         if (v === was) delete cfg[k]; else cfg[k] = v;
       } else if (t.dataset.presetKey) {
@@ -508,6 +550,7 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
       else if (t.dataset.splitOwn) {
         const x = m.ui.split;
         if (t.checked) x.owns.add(t.dataset.splitOwn); else x.owns.delete(t.dataset.splitOwn);
+        // Memory follows its folders: ticking a folder ticks what was learned there. Single entries can still be changed.
         x.memIds = new Set(x.memory.filter((e2) => arr(e2.paths).some((p) => [...x.owns].some((o) => inside(p, o)))).map((e2) => e2.id));
       } else if (t.dataset.splitMem) {
         if (t.checked) m.ui.split.memIds.add(t.dataset.splitMem); else m.ui.split.memIds.delete(t.dataset.splitMem);
@@ -548,6 +591,7 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
         m.previewOpen = !(m.previewOpen && m.presetId === id);
         m.presetId = id;
         m.presetKeys = new Set(arr(presetById(m.presets, id)?.departments).map((x) => x.id));
+        // Blank adds no department, so there is nothing to apply: it is the only preset saved with the settings.
         if (id === "blank" && base.presetId !== "blank") cfg.presetId = "blank"; else delete cfg.presetId;
         render();
         return;
@@ -610,7 +654,7 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
         addShared();
         return;
       }
-      if (!d) return;
+      if (!d) return; // everything below acts on the selected department
       if (at("[data-icon-toggle]")) {
         m.ui.iconOpen = !m.ui.iconOpen;
         m.ui.iconQuery = "";
@@ -647,9 +691,10 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
         return;
       }
       if (at("[data-duplicate]")) {
+        // folders stay with the original: one owner per folder
         addDraft({ name: `${d.name} copy`.slice(0, 80), icon: d.icon, scope: d.scope, specialty: d.specialty || null, leadSlot: slotOf(d), memoryMode: d.memoryMode, climbMode: d.climbMode, pinned: d.pinned });
         return;
-      } // folders stay with the original: one owner per folder
+      }
       const mv = at("[data-move]");
       if (mv) {
         const ids = server.filter((x) => !x.archivedAt).map((x) => x.id);
@@ -663,6 +708,7 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
       const pn = at("[data-panel]");
       if (pn) {
         const p = pn.dataset.panel || null;
+        // A split runs on the saved department, so unsaved edits would be left behind.
         if (p === "split" && drafts.has(d.id)) {
           m.ui.message = "Save your edits to this department first.";
           render();

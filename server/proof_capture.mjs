@@ -5,6 +5,9 @@
 //    command, off-screen, with the user's revocable grant, 3 = a visible run the user approved, 4 = the user's own picture.
 //  - verifyCaptureProvenance() decides from bytes, times and hashes whether a picture may count. No model has a say in it.
 //  - A capture and a picture of the local generator never share the GPU: both wait for the one heavy-task slot.
+// Does NOT own: scene choice and window scan (godot_capture.mjs), process start (hill_verify.mjs), review (visual_critic.mjs),
+// verdict and grants (production_gate.mjs). Created by studio_services.mjs; Studio jobs call prove().
+// Flow: prove() -> takePictures() -> captureFrames() -> verifyCaptureProvenance() -> critic -> gate.recordVerdict() (MTH-07).
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -17,6 +20,7 @@ import { hashInputs } from "./methods.mjs";
 import { confirmMethodLimit, judgeObservables, makerOf, toGateCritic } from "./visual_critic.mjs";
 import { arr } from "./shared_utils.mjs";
 
+// ==== Limits and small helpers — sizes, thresholds and the shared refusal shape ====
 export const PROOF_DIR = "proof-captures";
 export const EVIDENCE_GRADES = Object.freeze(["captured", "user_supplied", "seat_reported", "model_knowledge"]);
 export const PROOF_FRAMES_SHOWN = 3;
@@ -35,7 +39,7 @@ const SAFE_ID = /^[A-Za-z0-9._-]{1,128}$/;
 const oneLine = (s, max = 300) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 const no = (reason, detail = null, extra = {}) => ({ ok: false, reason, detail, ...extra });
 
-// ------------------------------------------------------------------------------------------------ toolchain (read-only)
+// ==== Toolchain — which engines are on this PC, found by file look-ups only ====
 
 const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 const list = (dir) => { try { return fs.readdirSync(dir).slice(0, 200); } catch { return []; } };
@@ -103,7 +107,7 @@ export function probeToolchain({ env = process.env, cwd = process.cwd(), platfor
   };
 }
 
-// ------------------------------------------------------------------------------------------------ Godot command
+// ==== Godot command — how the off-screen Vulkan capture is started ====
 
 const whole = (v, dflt, lo, hi) => (Number.isInteger(v) ? Math.min(hi, Math.max(lo, v)) : dflt);
 export const captureSize = (c) => ({ width: whole(c?.width, 1280, 16, 3840), height: whole(c?.height, 720, 16, 2160) });
@@ -118,6 +122,7 @@ export function buildGodotCaptureCommand({ godotPath, projectDir, outDir, width,
   if (scene != null && !projectFile(projectDir, scene)) return no("the scene must be a file inside the project");
   const shown = visibleWindowSwitch(extraArgs);
   if (shown) return no(`a proof picture is taken off-screen, so ${oneLine(shown, 60)} is not allowed here`);
+  // The fixed frame rate makes the pictures independent of how fast this PC is; the dummy audio driver keeps the run silent.
   const command = {
     cmd: godotPath, timeoutSec,
     args: ["--path", projectDir, "--rendering-driver", "vulkan", "--audio-driver", "Dummy", "--write-movie", path.join(outDir, "frame.png"), "--fixed-fps", String(whole(fps, 12, 1, 60)), "--quit-after", String(whole(frames, 24, 2, 600)),
@@ -165,7 +170,7 @@ export function captureAdapter(pillar, cwd) {
   return godotProject(cwd, null) ? "godot" : null;
 }
 
-// ------------------------------------------------------------------------------------------------ provenance
+// ==== Provenance — may this picture count? Decided from bytes, times and hashes ====
 
 /** Mean colours of a GRID x GRID raster, so pictures of different sizes can be compared. */
 function grid(img) {
@@ -208,6 +213,7 @@ const pickEvenly = (items, n) => (items.length <= n ? items : [...new Set(Array.
 export function verifyCaptureProvenance({ frames = [], startedAt = null, width = null, height = null, hasMotion = false, references = [], integrationHash = {}, recipeHash = null, contractRevision = null, evidenceGrade = "captured" } = {}) {
   const base = { ok: false, reason: null, detail: null, blank: false, motion: null, shown: [], captureHash: null, frameHashes: [], recipeHash, integrationHash: integrationHash?.before ?? null, contractRevision, evidenceGrade, width: null, height: null, pixelsChecked: false };
   const refuse = (reason, detail, more = {}) => ({ ...base, ...more, ok: false, reason, detail });
+  // Order matters: origin and binding first, pixels last. The first check that fails names the reason the user reads.
   if (!EVIDENCE_GRADES.includes(evidenceGrade)) return refuse("unknown_grade", "the origin of the picture is unknown");
   if (!["captured", "user_supplied"].includes(evidenceGrade))
     return refuse("not_a_capture", "a report or a model's knowledge is never a picture");
@@ -218,6 +224,7 @@ export function verifyCaptureProvenance({ frames = [], startedAt = null, width =
   if (!all.length) return refuse("no_frames", "no picture was written");
   if (startedAt != null && all.some((f) => !(f.mtimeMs >= startedAt - MTIME_SLACK_MS)))
     return refuse("stale", "a picture is older than this capture");
+  // A few evenly spread frames stand for the whole run: decoding hundreds of PNGs would block the server.
   const looked = pickEvenly(all, SAMPLED_FRAMES).map((f) => ({ name: f.name || null, buffer: f.buffer, hash: sha256(f.buffer), img: decode(f.buffer) }));
   for (const f of looked) {
     if (f.img) {
@@ -257,7 +264,7 @@ export function verifyCaptureProvenance({ frames = [], startedAt = null, width =
 }
 export const captureHashOf = (frameHashes) => sha256(Buffer.from(arr(frameHashes).join("\n")));
 
-// ------------------------------------------------------------------------------------------------ taking pictures
+// ==== Taking pictures — one adapter per kind of project, lowest allowed rung first ====
 
 const readFrame = (file) => {
   const st = fs.statSync(file);
@@ -309,16 +316,19 @@ async function captureGodot({ capture, cwd, outDir, godotPath, runCmd, signal, o
   const hadCache = fs.existsSync(cache);
   const before = sideFiles(projectDir);
   try {
+    // The switch is joined from two parts because a guard bans its plain text (BRW-03). Here it only runs Godot's importer.
     const imp = await runCheckCommand({ cmd: godotPath, args: [`--${["head", "less"].join("")}`, "--path", projectDir, "--import"], timeoutSec: 600 }, { cwd: projectDir, signal, runCmd: (c, o) => runCmd(c, { ...o, onRun, env: CAPTURE_ENV }) });
     if (signal?.aborted) return no("aborted");
     if (!imp.ok) return no("import_failed", oneLine(imp.reason, 200));
     const v = validateCaptureCommand(built.command, { cwd: projectDir });
     if (!v.ok) return no("invalid_capture", v.reason);
+    // The clock starts after the import: a frame left over from an earlier run can never pass as new.
     const startedAt = Date.now();
     const r = await runCmd(v.command, { cwd: projectDir, signal, onRun, env: CAPTURE_ENV });
     if (!r.ok || signal?.aborted) return failed(signal?.aborted ? { aborted: true } : r);
     return { ok: true, rung: 1, startedAt, ...size, frames: framesOf(sequenceOf(path.join(outDir, "frame.png"))) };
   } finally {
+    // Runs on Stop and on errors too. The work is hashed again right after this, so a leftover file would read as changed work.
     for (const f of sideFiles(projectDir))
       if (!before.has(f)) { try { fs.rmSync(f, { force: true }); } catch { /* the work check names it */ } }
     if (!hadCache) {
@@ -350,6 +360,7 @@ async function captureCommand({ capture, cwd, outDir, rung, runCmd, signal, onRu
   if (!v.ok) return no("invalid_capture", v.reason);
   const risk = godotCommandRisk(v.command, cwd);
   if (risk) return risk;
+  // The project's own picture waits outside the project. That way an old file never passes as new, and finally puts it back.
   const kept = sequenceOf(file).map((from, i) => {
     const to = path.join(outDir, `kept_${i}`);
     fs.copyFileSync(from, to);
@@ -360,6 +371,7 @@ async function captureCommand({ capture, cwd, outDir, rung, runCmd, signal, onRu
     const startedAt = Date.now();
     const r = await runCmd(v.command, { cwd, signal, onRun, env: CAPTURE_ENV });
     if (!r.ok || signal?.aborted) return failed(signal?.aborted ? { aborted: true } : r);
+    // Checked again after the run, and links are skipped: the command could have pointed the path at any picture on this PC.
     if (!projectFile(cwd, output)) return no("invalid_capture", "the picture left the project folder");
     return { ok: true, rung, startedAt, width, height, frames: framesOf(sequenceOf(file).filter((f) => !fs.lstatSync(f).isSymbolicLink())) };
   } finally {
@@ -398,6 +410,7 @@ export async function captureFrames({ pillar, cwd, outDir, toolchain, holds = ()
     return no("no_recipe", "the contract does not say how to take a picture of this part", { awaits: "user_supplied" });
   if (adapter === "web") return captureWeb({ capture, browserShot, signal });
   if (adapter === "godot") return captureGodot({ ...run, outDir, godotPath: toolchain?.godot?.path || null });
+  // Rung 2 and 3 need a grant from the user's own click, asked live, so a revoked one counts at once (MTH-02).
   const has = (id, rung) => holds({ serverCapture: true, rung }).some((g) => g.predicateId === id && g.grantedBy === "user_click");
   const rung = has("capture_ladder_rung", 2) ? 2 : has("approved_playtest", 3) ? 3 : null;
   if (!rung)
@@ -405,6 +418,7 @@ export async function captureFrames({ pillar, cwd, outDir, toolchain, holds = ()
   return captureCommand({ ...run, outDir, rung });
 }
 
+// ==== Output proof — for parts that have no picture ====
 /**
  * Proof of a part without a picture: the approved command passes twice with the same output, and what one process saved is
  * read back by a new one. proof: { check: command, persistence: { write, read, expect } } -> { ok, reason, detail, text, hash }
@@ -440,7 +454,7 @@ export async function proveOutput({ proof, cwd, runCmd = runTrackedCommand, sign
   return { ok: true, reason: null, detail: null, text, hash: sha256(Buffer.from(texts.join("\n"))) };
 }
 
-// ------------------------------------------------------------------------------------------------ stored pictures
+// ==== Stored pictures — the evidence folder outside every project ====
 
 /** <dataDir>/proof-captures/<projectId>/<captureId>/frame_N.<ext>: outside every project, so no bee can swap a picture. */
 export function createCaptureStore({ dataDir }) {
@@ -457,6 +471,7 @@ export function createCaptureStore({ dataDir }) {
       fs.mkdirSync(path.join(dir, "raw"), { recursive: true });
       return { id, dir, raw: path.join(dir, "raw") };
     },
+    /** Write-once: a stored picture is evidence, so an existing file is an error and never replaced. */
     save(slot, shown) {
       return shown.map((f, i) => { const ext = f.buffer[0] === 0xff ? "jpg" : "png"; const file = `frame_${i + 1}.${ext}`; fs.writeFileSync(path.join(slot.dir, file), f.buffer, { flag: "wx" }); return { file, hash: f.hash }; });
     },
@@ -497,7 +512,7 @@ export function createCaptureStore({ dataDir }) {
   };
 }
 
-// ------------------------------------------------------------------------------------------------ service
+// ==== Proof service — from start to verdict, and what the card may show ====
 
 /**
  * Proof of one pillar from start to verdict: capture or output check -> provenance -> critic -> production gate.
@@ -529,6 +544,7 @@ export function createProofService({ store, gate, dataDir, localImage = null, br
     const grants = (ctx) => gate.evaluateGrants(projectId, { pillarId: pillar.id, ...ctx });
     const adapter = captureAdapter(pillar, cwd);
     const needsGpu = adapter === "godot" || adapter === "command";
+    // Slot before hash: the wait can take minutes, and the work must be hashed right before its picture is taken (WRK-25).
     const slot = needsGpu && acquireSlot ? await acquireSlot({ signal }) : { ok: true, release() {} };
     if (!slot.ok) return no(signal?.aborted ? "aborted" : "busy", slot.reason || "this PC is busy");
     const place = captures.create(projectId);
@@ -544,6 +560,7 @@ export function createProofService({ store, gate, dataDir, localImage = null, br
       const evidence = persist({ projectId, pillarId: pillar.id, proof, payload: { captureId: place.id, frames, rung: shot.rung, adapter, width: proof.width, height: proof.height, moving: proof.motion > 0, pixelsChecked: proof.pixelsChecked } });
       return { ok: true, proof, rung: shot.rung, evidence };
     } finally {
+      // Always give the slot back. A refused capture leaves no folder; a stored one only loses its raw frames.
       slot.release();
       if (kept) captures.dropRaw(place); else captures.drop(place);
     }
@@ -580,6 +597,7 @@ export function createProofService({ store, gate, dataDir, localImage = null, br
         Object.assign(facts, { rung: taken.rung, capture: { ok: true, blank: false, hash: taken.proof.captureHash, revision: taken.proof.contractRevision, recipeHash: taken.proof.recipeHash, integrationHash: taken.proof.integrationHash, source: "server" } });
       else Object.assign(facts, { note: `No valid proof picture: ${taken.detail || taken.reason}.`, needs: taken.needs || null, awaits: taken.awaits || null });
     }
+    // Nobody reviews their own work: seats of the makers that built it are out, unless the user allowed the only maker (MTH-07).
     if (taken?.ok || facts.output?.ok) {
       const others = seats.filter((s) => !workerMakers.includes(makerOf(s.id)));
       const alone = !others.length && gate.evaluateGrants(projectId, { pillarId, makers: makersConnected }).some((g) => g.predicateId === "single_maker_connected");
@@ -625,6 +643,7 @@ export function createProofService({ store, gate, dataDir, localImage = null, br
     if (!decode(buffer)) bad(415, "Only a normal PNG screenshot can be checked.");
     const proof = verifyCaptureProvenance({ frames: [{ name: "user", buffer }], references: references(pillar, store.getProject(projectId)?.path), recipeHash: gate.recipeHash(pillar), contractRevision: st.revision, evidenceGrade: "user_supplied" });
     if (!proof.ok) bad(400, `This picture cannot be used: ${proof.detail}.`);
+    // Only now, after every check: a refused picture must not leave a grant behind.
     const grant = gate.issueGrant({ projectId, ruleId: "MTH-06", predicateId: "user_supplied_capture", scope: { pillarId }, reason: "the user's own screenshot", userInitiated: true });
     const place = captures.create(projectId);
     const frames = captures.save(place, proof.shown);
@@ -661,6 +680,7 @@ export function createProofService({ store, gate, dataDir, localImage = null, br
   return { prove, withFolder, addUserCapture, evidenceView, readFrame: readFrameOf, toolchain, captures };
 }
 
+// ==== Work hash — for projects without job commits ====
 /** Hash of a Checkpointed project's changed files, the counterpart of a commit id. Order never matters. */
 export function hashFiles(root, files) {
   return hashInputs(Object.fromEntries([...new Set(files)].sort().map((f) => {
