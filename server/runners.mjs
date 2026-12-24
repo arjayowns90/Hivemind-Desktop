@@ -105,7 +105,11 @@ export function permissionRevalidator(checkPermission, readOnly) {
   if (readOnly || typeof checkPermission !== "function") return null;
   return () => {
     let v;
-    try { v = checkPermission({ readOnly: false }); } catch (e) { return String(e?.message || e) || PERMISSION_DOWNGRADED_ERROR; }
+    try {
+      v = checkPermission({ readOnly: false });
+    } catch (e) {
+      return String(e?.message || e) || PERMISSION_DOWNGRADED_ERROR;
+    }
     if (v === true || v?.ok === true) return null;
     return (v && typeof v === "object" && v.error) ? String(v.error) : PERMISSION_DOWNGRADED_ERROR;
   };
@@ -114,7 +118,10 @@ export function permissionRevalidator(checkPermission, readOnly) {
 /** v1.2.15: is this run still tracked (its process tree not yet closed)? */
 export function isRunActive(runId) { return activeRuns.has(runId); }
 
-const sleepMs = (ms) => new Promise((r) => { const t = setTimeout(r, ms); t.unref?.(); });
+const sleepMs = (ms) => new Promise((r) => {
+  const t = setTimeout(r, ms);
+  t.unref?.();
+});
 /** Wait until a run leaves the tracked set (its process closed). true = gone within ms. */
 async function waitRunGone(runId, ms) {
   const until = Date.now() + Math.max(0, ms);
@@ -141,7 +148,10 @@ export async function stopRun(runId, { confirm = false, confirmMs = 4000 } = {})
     // tick as spawn(), so once this returns no queued launch of this run can still start a process.
     r.abort.abort();
     // claude-queued: the record is replaced by the spawned child under the same runId, so only drop the queued one
-    if (activeRuns.get(runId) === r) { activeRuns.delete(runId); changed(); }
+    if (activeRuns.get(runId) === r) {
+      activeRuns.delete(runId);
+      changed();
+    }
     return { runId, ok: true, kind: "local", confirmed: true };
   }
   const res = await killProcessTree(r.pid);
@@ -280,9 +290,15 @@ function pumpClaude() {
     const wait = claudeGate.lastStartAt ? claudeGate.lastStartAt + cooldownMs - clock.now() : 0;
     if (wait > 0) { claudeGate.timer = clock.setTimer(pumpClaude, wait); claudeGate.timer?.unref?.(); return; }
     const w = claudeGate.waiters.shift();
-    claudeGate.active++; claudeGate.lastStartAt = clock.now();
+    claudeGate.active++;
+    claudeGate.lastStartAt = clock.now();
     let released = false;
-    w.resolve(() => { if (released) return; released = true; claudeGate.active--; pumpClaude(); });
+    w.resolve(() => {
+      if (released) return;
+      released = true;
+      claudeGate.active--;
+      pumpClaude();
+    });
   }
 }
 
@@ -294,7 +310,10 @@ export function acquireClaudeSlot({ signal } = {}) {
       if (signal.aborted) return reject(new Error("cancelled"));
       signal.addEventListener("abort", () => {
         const i = claudeGate.waiters.indexOf(w);
-        if (i >= 0) { claudeGate.waiters.splice(i, 1); reject(new Error("cancelled")); }
+        if (i >= 0) {
+          claudeGate.waiters.splice(i, 1);
+          reject(new Error("cancelled"));
+        }
       }, { once: true });
     }
     claudeGate.waiters.push(w);
@@ -305,7 +324,10 @@ export function acquireClaudeSlot({ signal } = {}) {
 /** Test helper: forget cooldown/active history. */
 export function resetClaudeGate() {
   if (claudeGate.timer != null) clock.clearTimer(claudeGate.timer);
-  claudeGate.active = 0; claudeGate.lastStartAt = 0; claudeGate.waiters.length = 0; claudeGate.timer = null;
+  claudeGate.active = 0;
+  claudeGate.lastStartAt = 0;
+  claudeGate.waiters.length = 0;
+  claudeGate.timer = null;
 }
 
 /**
@@ -345,7 +367,12 @@ function pumpLocal() {
     const w = localGate.waiters.shift();
     localGate.active++;
     let released = false;
-    w.resolve(() => { if (released) return; released = true; localGate.active--; pumpLocal(); });
+    w.resolve(() => {
+      if (released) return;
+      released = true;
+      localGate.active--;
+      pumpLocal();
+    });
   }
 }
 
@@ -357,7 +384,10 @@ export function acquireLocalSlot({ signal } = {}) {
       if (signal.aborted) return reject(new Error("cancelled"));
       signal.addEventListener("abort", () => {
         const i = localGate.waiters.indexOf(w);
-        if (i >= 0) { localGate.waiters.splice(i, 1); reject(new Error("cancelled")); }
+        if (i >= 0) {
+          localGate.waiters.splice(i, 1);
+          reject(new Error("cancelled"));
+        }
       }, { once: true });
     }
     localGate.waiters.push(w);
@@ -366,7 +396,10 @@ export function acquireLocalSlot({ signal } = {}) {
 }
 
 /** Test helper. */
-export function resetLocalGate() { localGate.active = 0; localGate.waiters.length = 0; }
+export function resetLocalGate() {
+  localGate.active = 0;
+  localGate.waiters.length = 0;
+}
 
 /** v1.2.34: a watchdog that fires this much later than planned means the PC slept: the run gets a fresh window instead. */
 const STALL_SLEEP_GRACE_MS = 30_000;
@@ -401,7 +434,11 @@ export function treeKiller(child, { killTree = killProcessTree, waitMs = KILL_EX
   const exited = new Promise((r) => { child.once("exit", () => r(true)); child.once("error", () => { if (!child.pid) r(true); }); });
   const within = async (p, ms) => {
     let timer;
-    try { return await Promise.race([p, new Promise((r) => { timer = setTimeout(() => r(false), ms); })]); } finally { clearTimeout(timer); }
+    try {
+      return await Promise.race([p, new Promise((r) => { timer = setTimeout(() => r(false), ms); })]);
+    } finally {
+      clearTimeout(timer);
+    }
   };
   return async () => {
     for (let n = 0; n < 2; n++) {
@@ -466,11 +503,18 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
   const rec = { runId, pid: child.pid, providerId, kind, label, startedAt: Date.now(), child, stopped: false, ...(workerId ? { workerId } : {}) };
   activeRuns.set(runId, rec);
   changed();
-  let buf = ""; let settled = false; let killing = false;
+  let buf = "";
+  let settled = false;
+  let killing = false;
   const stallMs = Number.isFinite(stallTimeoutMs) && stallTimeoutMs > 0 ? stallTimeoutMs : 0;
   const maxExt = Number.isInteger(maxStallExtensions) && maxStallExtensions >= 0 ? maxStallExtensions : STALL_MAX_EXTENSIONS;
-  let stallTimer = null; let stallDueAt = 0; let onStall = null; let stallExtensions = 0;
-  let exitTimer = null; let resultTimer = null; let childExited = false;
+  let stallTimer = null;
+  let stallDueAt = 0;
+  let onStall = null;
+  let stallExtensions = 0;
+  let exitTimer = null;
+  let resultTimer = null;
+  let childExited = false;
   const drainMs = Number.isFinite(exitDrainMs) && exitDrainMs >= 0 ? exitDrainMs : 1500;
   const resGraceMs = Number.isFinite(resultGraceMs) && resultGraceMs >= 0 ? resultGraceMs : 4000;
   // v2.8.3 (WRK-24): passive-poll streak + hard run ceiling, both in awake time that starts now, at the real spawn
@@ -478,14 +522,24 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
   const pollMs = Number.isFinite(pollStallMs) && pollStallMs >= 0 ? pollStallMs : (stallMs ? Math.max(2 * stallMs, POLL_STALL_MIN_MS) : 0);
   const tick = watchTick(Math.min(maxMs || Infinity, pollMs || Infinity), watchTickMs);
   const awake = createAwakeClock({ now, sleepGapMs: sleepGap(tick) });
-  let watchTimer = null; let pollStreak = 0; let pollSince = 0; let pollDue = 0; let inChunk = false;
+  let watchTimer = null;
+  let pollStreak = 0;
+  let pollSince = 0;
+  let pollDue = 0;
+  let inChunk = false;
   /** Is this run already over, being ended, or owned by someone else? Checked before a watchdog kills and after every await. */
   const finished = () => settled || killing || childExited || Boolean(resultTimer) || rec.stopped;
-  const cancelWatchdogs = () => { clearTimeout(stallTimer); clearInterval(watchTimer); };
+  const cancelWatchdogs = () => {
+    clearTimeout(stallTimer);
+    clearInterval(watchTimer);
+  };
   rec.cancelWatchdogs = cancelWatchdogs;
   let terminateRun = async () => false;
   const killIfPolling = () => { if (pollDue) void terminateRun("poll", pollError(pollDue)); };
-  const markProgress = () => { pollStreak = 0; pollDue = 0; };
+  const markProgress = () => {
+    pollStreak = 0;
+    pollDue = 0;
+  };
   const markPoll = () => {
     if (!pollMs || finished()) return;
     const at = awake.read();
@@ -500,32 +554,50 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
     stallDueAt = Date.now() + stallMs;
     if (stallTimer) stallTimer.refresh(); else stallTimer = setTimeout(() => onStall?.(), stallMs);
   };
-  rec.keepAlive = () => { if (finished()) return; markProgress(); alive({ resetExtensions: true }); };
+  rec.keepAlive = () => {
+    if (finished()) return;
+    markProgress();
+    alive({ resetExtensions: true });
+  };
   child.stdout.setEncoding("utf8");
   child.stderr.setEncoding("utf8");
   child.stdout.on("data", (chunk) => {
-    if (settled || killing) return; // a stalled run is already being killed: drop anything its dying process still prints
+    if (settled || killing)
+      return; // a stalled run is already being killed: drop anything its dying process still prints
     alive({ resetExtensions: true });
     buf += chunk;
     let i;
     inChunk = true;
     try {
-      while ((i = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, i).replace(/\r$/, ""); buf = buf.slice(i + 1); onLine?.(line); }
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, i).replace(/\r$/, "");
+        buf = buf.slice(i + 1);
+        onLine?.(line);
+      }
     } finally { inChunk = false; }
     killIfPolling();
   });
-  child.stderr.on("data", (c) => { if (settled || killing) return; alive({ resetExtensions: true }); onStderr?.(c); });
+  child.stderr.on("data", (c) => {
+    if (settled || killing) return;
+    alive({ resetExtensions: true });
+    onStderr?.(c);
+  });
   child.stdin.on("error", () => { /* child exited before reading stdin */ });
   if (stdinText != null) child.stdin.end(stdinText, "utf8"); else child.stdin.end();
   let markResult = () => {};
   const done = new Promise((resolve) => {
     const fin = (code, signal, error, stallKind = null, killConfirmed = true) => {
-      if (settled) return; settled = true;
+      if (settled) return;
+      settled = true;
       cancelWatchdogs();
       clearTimeout(exitTimer);
       clearTimeout(resultTimer);
-      if (buf) { onLine?.(buf); buf = ""; }
-      activeRuns.delete(runId); changed();
+      if (buf) {
+        onLine?.(buf);
+        buf = "";
+      }
+      activeRuns.delete(runId);
+      changed();
       const kind = rec.stopped ? null : stallKind; // a Stop that arrives while a watchdog already kills is still the user's Stop
       resolve({ code, signal, stopped: rec.stopped, error: stallKind && !kind ? undefined : error, ...(kind ? { stalled: true, killConfirmed } : {}), timedOut: kind === "poll" || kind === "deadline", stallKind: kind });
     };
@@ -548,7 +620,10 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
     };
     onStall = async () => {
       if (finished()) return;
-      if (Date.now() - stallDueAt > STALL_SLEEP_GRACE_MS) { alive(); return; }
+      if (Date.now() - stallDueAt > STALL_SLEEP_GRACE_MS) {
+        alive();
+        return;
+      }
       // v1.3.33: before killing a silent CLI, check whether its process tree is actually doing CPU/disk I/O
       // (e.g. a quiet multi-drive scan or long build). Only runs for real timeouts (>= 10s) or injected checkActivity.
       const probe = typeof checkActivity === "function" ? checkActivity : (stallMs >= STALL_ACTIVITY_MIN_MS ? sampleProcessTreeActivity : null);
@@ -559,7 +634,9 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
         if (finished() || stallDueAt !== dueBeforeProbe) return;
         if (busy) {
           stallExtensions++;
-          try { onStallExtend?.({ extensions: stallExtensions, elapsedSec: Math.round((Date.now() - rec.startedAt) / 1000) }); } catch { /* ignore */ }
+          try {
+            onStallExtend?.({ extensions: stallExtensions, elapsedSec: Math.round((Date.now() - rec.startedAt) / 1000) });
+          } catch { /* ignore */ }
           alive();
           return;
         }
@@ -646,7 +723,10 @@ export function configureMcp({ mcpConfig = null, disallow = [], dataDir = undefi
 // BG-02) before a CLI bee starts and revokes it as soon as that run ends, however it ends.
 let agentBrowserHook = null;
 /** hook: { mint({ scope, label, tabKey }) -> { env: { HIVEMIND_BROWSER_TOKEN, HIVEMIND_BROWSER_URL, ... }, revoke() } } | null. */
-export function configureAgentBrowser(hook = null) { agentBrowserHook = hook && typeof hook.mint === "function" ? hook : null; return Boolean(agentBrowserHook); }
+export function configureAgentBrowser(hook = null) {
+  agentBrowserHook = hook && typeof hook.mint === "function" ? hook : null;
+  return Boolean(agentBrowserHook);
+}
 /** Mint the run's browser env (never HIVEMIND_ACCESS_TOKEN). Returns { env, revoke } where revoke() is idempotent. */
 export function mintRunBrowserEnv({ scope = null, label = "", tabKey = null } = {}) {
   if (!agentBrowserHook) return { env: {}, revoke: () => {} };
@@ -655,13 +735,20 @@ export function mintRunBrowserEnv({ scope = null, label = "", tabKey = null } = 
   const env = {};
   for (const [k, v] of Object.entries(minted?.env || {})) if (/^HIVEMIND_BROWSER_[A-Z_]+$/.test(k) && typeof v === "string") env[k] = v;
   let done = false;
-  return { env, revoke: () => { if (done) return; done = true; try { minted?.revoke?.(); } catch { /* already gone */ } } };
+  return { env, revoke: () => {
+    if (done) return;
+    done = true;
+    try { minted?.revoke?.(); } catch { /* already gone */ }
+  } };
 }
 // v2.8.4 (WRK-25): the same pattern for the local image generator (server/local_image.mjs): a short-lived token that opens
 // POST /api/tools/local-image only. Never minted for a read-only run; revoking it also ends the picture the bee waits for.
 let localImageHook = null;
 /** hook: { mint({ workerId }) -> { env: { HIVEMIND_IMAGE_TOKEN, HIVEMIND_IMAGE_URL, ... }, revoke() } | null } | null. */
-export function configureLocalImage(hook = null) { localImageHook = hook && typeof hook.mint === "function" ? hook : null; return Boolean(localImageHook); }
+export function configureLocalImage(hook = null) {
+  localImageHook = hook && typeof hook.mint === "function" ? hook : null;
+  return Boolean(localImageHook);
+}
 /** Mint the run's image env (never HIVEMIND_ACCESS_TOKEN). Returns { env, revoke } where revoke() is idempotent. */
 export function mintRunImageEnv({ workerId = null } = {}) {
   if (!localImageHook || !workerId) return { env: {}, revoke: () => {} };
@@ -680,7 +767,10 @@ export function mintRunImageEnv({ workerId = null } = {}) {
  */
 export function noteRunProgress(workerId) {
   let n = 0;
-  if (workerId) for (const rec of activeRuns.values()) if (rec.workerId === workerId && rec.keepAlive) { rec.keepAlive(); n++; }
+  if (workerId) for (const rec of activeRuns.values()) if (rec.workerId === workerId && rec.keepAlive) {
+    rec.keepAlive();
+    n++;
+  }
   return n;
 }
 export function mcpLaunchOptions() { return { ...mcpLaunch, disallow: [...mcpLaunch.disallow] }; }
@@ -730,7 +820,12 @@ export function buildClaudeArgs({ model, effort, readOnly, resume, addDirs = [],
   if (readOnly) {
     // No MCP servers at all: strict mode + an explicit empty config (verified on disk, else the inline JSON form).
     const f = typeof emptyMcpConfig === "function" ? emptyMcpConfig() : emptyMcpConfig;
-    let ok = false; try { ok = Boolean(f) && JSON.stringify(JSON.parse(fs.readFileSync(f, "utf8"))) === JSON.stringify(EMPTY_MCP_CONFIG); } catch { ok = false; }
+    let ok = false;
+    try {
+      ok = Boolean(f) && JSON.stringify(JSON.parse(fs.readFileSync(f, "utf8"))) === JSON.stringify(EMPTY_MCP_CONFIG);
+    } catch {
+      ok = false;
+    }
     a.push("--strict-mcp-config", "--mcp-config", ok ? f : JSON.stringify(EMPTY_MCP_CONFIG));
     a.push("--tools", web === true ? `${CLAUDE_READONLY_TOOLS},${CLAUDE_WEB_TOOLS}` : CLAUDE_READONLY_TOOLS, "--permission-mode", "bypassPermissions");
     // v2.5.0 (PLG-03): no plugin / user hook may fire inside a read-only run (fresh or resumed). Never `--bare`, which
@@ -843,7 +938,8 @@ export async function probeCodexSubagentFeatures(binPath, { execImpl = execHidde
 export function buildCodexArgs({ model, effort, readOnly, resume, cwd, disableFeatures = [] }) {
   const common = [...disableFeatures.filter((n) => CODEX_SUBAGENT_FEATURES.includes(n)).flatMap((n) => ["--disable", n]), "--json", "--skip-git-repo-check", "-m", model || "gpt-6.3-astra", "-c", `model_reasoning_effort="${codexEffort(model || "gpt-6.3-astra", effort)}"`];
   // v1.2.5: `exec resume` keeps the sandbox through a config override (read-only Queen stays read-only).
-  if (resume) return ["exec", "resume", resume, ...common, "-c", `sandbox_mode="${readOnly ? "read-only" : "workspace-write"}"`, "-"];
+  if (resume)
+    return ["exec", "resume", resume, ...common, "-c", `sandbox_mode="${readOnly ? "read-only" : "workspace-write"}"`, "-"];
   return ["exec", ...common, "-s", readOnly ? "read-only" : "workspace-write", ...(cwd ? ["-C", cwd] : []), "-"];
 }
 
@@ -872,7 +968,11 @@ export function writePromptFile(text, { tmpDir = os.tmpdir() } = {}) {
   const file = path.join(dir, "task.md");
   fs.writeFileSync(file, String(text || ""), { encoding: "utf8", mode: 0o600 });
   let gone = false;
-  return { file, dir, cleanup() { if (gone) return; gone = true; try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ } } };
+  return { file, dir, cleanup() {
+    if (gone) return;
+    gone = true;
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
+  } };
 }
 
 /**
@@ -913,26 +1013,42 @@ export function argvLength(file, args = []) { return [file, ...args].reduce((n, 
 export function buildRunInvocation({ provider, fullPrompt = "", model = "", effort = "medium", readOnly = false, resume = null, addDirs = [], cwd, web = false, tmpDir, noSubagents = false, readOnlyDirs = [], disableFeatures = [] } = {}) {
   const text = String(fullPrompt || "");
   const long = text.length > ARGV_PROMPT_MAX;
-  let args; let stdinText = text; let parserKind = "text"; let promptFile = null;
+  let args;
+  let stdinText = text;
+  let parserKind = "text";
+  let promptFile = null;
   const fileIfLong = () => (long ? (promptFile = writePromptFile(text, tmpDir ? { tmpDir } : {})) : null);
   switch (provider?.runner) {
     case "claude": args = buildClaudeArgs({ model, effort, readOnly, resume, addDirs, web: web === true }); parserKind = "claude"; // v1.2.14: web = WebSearch + WebFetch for a read-only run
-      if (noSubagents || readOnlyDirs.length) args = buildClaudeArgs({ model, effort, readOnly, resume, addDirs, web: true === web, noSubagents, readOnlyDirs }); // v2.6.0 Studio seats only
+      if (noSubagents || readOnlyDirs.length)
+        args = buildClaudeArgs({ model, effort, readOnly, resume, addDirs, web: true === web, noSubagents, readOnlyDirs }); // v2.6.0 Studio seats only
       break;
     case "agy": args = buildAgyArgs({ model, effort, readOnly, resume, addDirs, planMode: provider.agyPlanMode }); stdinText = agyStdinLine(text); parserKind = "agy"; break; // v2.4.1: prompt over stdin as one stream-json user event
-    case "codex": args = buildCodexArgs({ model, effort, readOnly, resume, cwd, disableFeatures }); parserKind = "codex"; break;
-    case "qwen": args = buildQwenArgs({ model, readOnly }); break;
-    case "copilot": args = buildCopilotArgs({ prompt: text, model, readOnly, promptFile: fileIfLong() }); stdinText = null; break;
+    case "codex":
+      args = buildCodexArgs({ model, effort, readOnly, resume, cwd, disableFeatures });
+      parserKind = "codex";
+      break;
+    case "qwen":
+      args = buildQwenArgs({ model, readOnly });
+      break;
+    case "copilot":
+      args = buildCopilotArgs({ prompt: text, model, readOnly, promptFile: fileIfLong() });
+      stdinText = null;
+      break;
     case "extra": { // v2.4 Wave C2: Cursor CLI / Grok Build — prompt over stdin only (WRK-01), never a shell
       const spec = getExtraCliSpec(provider.cli);
       if (!spec || provider.cli === "opencode") throw new Error(`unknown extra CLI '${provider?.cli}'`);
       const inv = spec.buildRunArgs(text, { readOnly, model, cwd, binPath: provider.binPath });
-      args = [...inv.args]; stdinText = inv.stdin; parserKind = spec.parser;
+      args = [...inv.args];
+      stdinText = inv.stdin;
+      parserKind = spec.parser;
       break;
     }
     case "generic": {
-      if (provider.cli === "aider" || provider.cli === "opencode") { args = buildGenericArgs(provider.cli, { prompt: text, readOnly, model, promptFile: fileIfLong() }); stdinText = null; }
-      else args = buildGenericArgs(provider.cli, { prompt: text, readOnly, model });
+      if (provider.cli === "aider" || provider.cli === "opencode") {
+        args = buildGenericArgs(provider.cli, { prompt: text, readOnly, model, promptFile: fileIfLong() });
+        stdinText = null;
+      } else args = buildGenericArgs(provider.cli, { prompt: text, readOnly, model });
       break;
     }
     default: throw new Error(`unknown runner '${provider?.runner}'`);
@@ -982,15 +1098,26 @@ export function usageFromEvent(ev) {
  * several model calls and the CLI's result usage is the SUM over all of them (9 calls x 40K cached = "360K"), so the
  * last call's own window (usage.contextTokens, when the stream carried it) wins over the turn totals.
  */
-export function usageContextTokens(u) { return u ? (num(u.contextTokens) || num(u.inputTokens) + num(u.cacheReadTokens) + num(u.cacheWriteTokens)) : 0; }
+export function usageContextTokens(u) {
+  return u ? (num(u.contextTokens) || num(u.inputTokens) + num(u.cacheReadTokens) + num(u.cacheWriteTokens)) : 0;
+}
 
 /** v2.6.2: at most one "alive" event per run in this time while a CLI streams lines that carry no event of their own. */
 export const ALIVE_EVENT_MS = 5_000;
 
 /** Tolerant JSON-lines parser for claude / agy / codex streams. Collects steps + full text. */
 export function createStreamParser(kind) {
-  const polls = createPollClassifier(); let signal = null; // v2.8.3 (WRK-24): what the last line means for the passive-poll streak
-  const steps = []; const texts = []; let result = null; let sessionId = null; let isError = false; let error = null; let deniedActions = []; const rateLimits = []; let usage = null;
+  const polls = createPollClassifier();
+  let signal = null; // v2.8.3 (WRK-24): what the last line means for the passive-poll streak
+  const steps = [];
+  const texts = [];
+  let result = null;
+  let sessionId = null;
+  let isError = false;
+  let error = null;
+  let deniedActions = [];
+  const rateLimits = [];
+  let usage = null;
   let lastCallWindow = 0; // v1.2.13 / v2.1.7: context window of the newest top-level model call (Claude assistant / Codex last_token_usage)
   let codexToolCalls = 0; // v2.1.7: Codex turn.completed usage sums across all tool steps; track steps to flag cumulative totals
   const agySegs = new Map(); const agyTools = new Set(); const agyThoughtSteps = new Map(); // chronological thinking step refs per step_index
@@ -999,13 +1126,18 @@ export function createStreamParser(kind) {
     if (su && su.step_type === "agent_response" && typeof su.text_delta === "string" && su.text_delta) {
       const k = String(su.step_index ?? "");
       agySegs.set(k, (agySegs.get(k) || "") + su.text_delta);
-      texts.push(su.text_delta); out.push({ type: "text", text: su.text_delta });
+      texts.push(su.text_delta);
+      out.push({ type: "text", text: su.text_delta });
     } else if (su && /thought|think|reason/i.test(String(su.step_type || ""))) {
       const chunk = typeof su.text_delta === "string" ? su.text_delta : (typeof su.text === "string" ? su.text : "");
       if (chunk) {
         const k = String(su.step_index ?? "0");
         let stepObj = agyThoughtSteps.get(k);
-        if (!stepObj) { stepObj = { type: "thinking", text: "" }; agyThoughtSteps.set(k, stepObj); out.push(stepObj); }
+        if (!stepObj) {
+          stepObj = { type: "thinking", text: "" };
+          agyThoughtSteps.set(k, stepObj);
+          out.push(stepObj);
+        }
         stepObj.text = (stepObj.text + chunk).slice(0, 400);
       }
     } else if (su && su.step_type === "tool") {
@@ -1043,7 +1175,8 @@ export function createStreamParser(kind) {
   // Final report: the CLI's own result text; for agy, when it is missing or blank, fall back to the streamed
   // agent_response segments (a killed / timed-out run never emits `result`, but its report text was streamed).
   const finalText = () => {
-    if (kind === "agy" && !String(result ?? "").trim() && agySegs.size) return [...agySegs.values()].map((s) => s.trim()).filter(Boolean).join("\n\n");
+    if (kind === "agy" && !String(result ?? "").trim() && agySegs.size)
+      return [...agySegs.values()].map((s) => s.trim()).filter(Boolean).join("\n\n");
     return result != null ? result : texts.join(kind === "agy" ? "" : "\n\n");
   };
   const push = (line) => {
@@ -1051,15 +1184,27 @@ export function createStreamParser(kind) {
     const s = String(line).trim();
     if (!s) return [];
     let ev;
-    try { ev = JSON.parse(s); } catch { steps.push({ type: "raw", text: s }); texts.push(s); return [{ type: "raw", text: s }]; }
+    try {
+      ev = JSON.parse(s);
+    } catch {
+      steps.push({ type: "raw", text: s });
+      texts.push(s);
+      return [{ type: "raw", text: s }];
+    }
     if (!ev || typeof ev !== "object" || Array.isArray(ev)) return [];
     signal = polls.classify(ev); // on the raw event: agyTools below drops repeated updates of one step
     const out = [];
     const sid = ev.session_id || ev.conversation_id || ev.thread_id || ev.sessionId;
-    if (sid && !sessionId) { sessionId = sid; out.push({ type: "session", id: sid }); }
+    if (sid && !sessionId) {
+      sessionId = sid;
+      out.push({ type: "session", id: sid });
+    }
     // v1.2.13: every Claude assistant message carries the usage of ITS model call (sub-agent calls are skipped)
     const mu = ev.type === "assistant" && !ev.parent_tool_use_id ? ev.message?.usage : null;
-    if (mu && typeof mu === "object") { const w = num(mu.input_tokens) + num(mu.cache_read_input_tokens) + num(mu.cache_creation_input_tokens) + num(mu.output_tokens); if (w) lastCallWindow = w; }
+    if (mu && typeof mu === "object") {
+      const w = num(mu.input_tokens) + num(mu.cache_read_input_tokens) + num(mu.cache_creation_input_tokens) + num(mu.output_tokens);
+      if (w) lastCallWindow = w;
+    }
     const u = usageFromEvent(ev);
     if (u) {
       if (num(u.contextTokens) > 0) lastCallWindow = num(u.contextTokens);
@@ -1078,39 +1223,55 @@ export function createStreamParser(kind) {
       usage = u;
       out.push({ type: "usage", usage: u });
     }
-    if (ev.type === "rate_limit_event" && ev.rate_limit_info) { rateLimits.push(ev.rate_limit_info); out.push({ type: "rate_limit", info: ev.rate_limit_info }); }
+    if (ev.type === "rate_limit_event" && ev.rate_limit_info) {
+      rateLimits.push(ev.rate_limit_info);
+      out.push({ type: "rate_limit", info: ev.rate_limit_info });
+    }
     // Claude-style assistant message blocks
     const content = ev.message?.content;
     if (ev.type === "assistant" && Array.isArray(content)) {
       for (const b of content) {
-        if (b.type === "text" && b.text) { texts.push(b.text); out.push({ type: "text", text: b.text }); }
-        else if (b.type === "thinking" && typeof b.thinking === "string" && b.thinking.trim()) out.push({ type: "thinking", text: b.thinking.trim().slice(0, 400) });
+        if (b.type === "text" && b.text) {
+          texts.push(b.text);
+          out.push({ type: "text", text: b.text });
+        } else if (b.type === "thinking" && typeof b.thinking === "string" && b.thinking.trim())
+          out.push({ type: "thinking", text: b.thinking.trim().slice(0, 400) });
         else if (b.type === "tool_use") out.push({ type: "tool", name: b.name, detail: b.input?.command || b.input?.file_path || b.input?.pattern || b.input?.description || "" });
       }
     }
     // Codex exec --json (new + legacy shapes)
     const item = ev.item;
     if (item && (ev.type === "item.completed")) {
-      if (item.type === "agent_message" && item.text) { texts.push(item.text); out.push({ type: "text", text: item.text }); }
-      else if (item.type === "reasoning") {
+      if (item.type === "agent_message" && item.text) {
+        texts.push(item.text);
+        out.push({ type: "text", text: item.text });
+      } else if (item.type === "reasoning") {
         const rt = typeof item.text === "string" ? item.text : (Array.isArray(item.summary) ? item.summary.map((x) => (typeof x === "string" ? x : x?.text || "")).join(" ") : "");
         if (rt.trim()) out.push({ type: "thinking", text: rt.trim().slice(0, 400) });
       }
       else if (item.type === "command_execution") { codexToolCalls++; out.push({ type: "tool", name: "shell", detail: item.command || "" }); }
-      else if (item.type === "file_change") { codexToolCalls++; out.push({ type: "tool", name: "edit", detail: (item.changes || []).map((c) => c.path).join(", ") }); }
-      else if (item.type) { codexToolCalls++; }
+      else if (item.type === "file_change") {
+        codexToolCalls++;
+        out.push({ type: "tool", name: "edit", detail: (item.changes || []).map((c) => c.path).join(", ") });
+      } else if (item.type) { codexToolCalls++; }
     }
     if (ev.msg?.type === "agent_reasoning" && typeof ev.msg.text === "string" && ev.msg.text.trim()) {
       out.push({ type: "thinking", text: ev.msg.text.trim().slice(0, 400) });
     }
-    if (ev.msg?.type === "agent_message" && ev.msg.message) { texts.push(ev.msg.message); out.push({ type: "text", text: ev.msg.message }); }
+    if (ev.msg?.type === "agent_message" && ev.msg.message) {
+      texts.push(ev.msg.message);
+      out.push({ type: "text", text: ev.msg.message });
+    }
     // agy >= 1.5 stream-json uses an `event` envelope (no `type`): text arrives as step_update.text_delta on
     // agent_response steps and the final report as result.response. Without this branch every agy run returned "".
     if (kind === "agy" && typeof ev.event === "string") agyEnvelope(ev, out);
     // agy (legacy flat shape) / generic text events
     if (kind === "agy" && ev.type !== "result" && typeof ev.event !== "string") {
       const t = typeof ev.text === "string" ? ev.text : (typeof ev.delta === "string" ? ev.delta : (typeof ev.content === "string" ? ev.content : null));
-      if (t) { texts.push(t); out.push({ type: "text", text: t }); }
+      if (t) {
+        texts.push(t);
+        out.push({ type: "text", text: t });
+      }
     }
     if (ev.type === "result" || (kind === "agy" && typeof ev.response === "string" && ev.status)) {
       const t = typeof ev.result === "string" ? ev.result : (typeof ev.response === "string" ? ev.response : null);
@@ -1118,7 +1279,10 @@ export function createStreamParser(kind) {
       isError = Boolean(ev.is_error) || (ev.status && ev.status !== "SUCCESS");
       out.push({ type: "result", text: t, isError });
     }
-    if (ev.type === "turn.failed" || ev.type === "error") { isError = true; out.push({ type: "error", text: ev.error?.message || ev.message || "error" }); }
+    if (ev.type === "turn.failed" || ev.type === "error") {
+      isError = true;
+      out.push({ type: "error", text: ev.error?.message || ev.message || "error" });
+    }
     steps.push(...out.filter((x) => x.type !== "usage"));
     return out;
   };
@@ -1148,7 +1312,10 @@ export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, s
     if (signal.aborted) inner.abort(signal.reason);
     else signal.addEventListener("abort", onParentAbort, { once: true });
   }
-  let stallTimer = null; let stalled = false; let stalledWaitMs = 0; let gotFirstChunk = false;
+  let stallTimer = null;
+  let stalled = false;
+  let stalledWaitMs = 0;
+  let gotFirstChunk = false;
   const arm = (ms) => {
     clearTimeout(stallTimer);
     if (!ms || stalled) return;
@@ -1163,9 +1330,11 @@ export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, s
   // v2.8.3 (WRK-24): hard ceiling in awake time from this request on (never the wait for a slot). Only this request is
   // aborted; the shared Ollama / LM Studio server keeps running. The cold-start grace above counts toward it.
   const maxMs = Number.isFinite(maxRunMs) && maxRunMs > 0 ? maxRunMs : 0;
-  let watchTimer = null; let timedOut = false;
+  let watchTimer = null;
+  let timedOut = false;
   if (maxMs) {
-    const tick = watchTick(maxMs, watchTickMs); const awake = createAwakeClock({ now, sleepGapMs: sleepGap(tick) });
+    const tick = watchTick(maxMs, watchTickMs);
+    const awake = createAwakeClock({ now, sleepGapMs: sleepGap(tick) });
     watchTimer = setInterval(() => {
       if (awake.read() < maxMs || inner.signal.aborted) return;
       timedOut = true;
@@ -1182,7 +1351,11 @@ export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, s
       onAbort = () => rej(inner.signal.reason || new Error("aborted"));
       inner.signal.addEventListener("abort", onAbort, { once: true });
     });
-    try { return await Promise.race([p, aborted]); } finally { if (onAbort) inner.signal.removeEventListener("abort", onAbort); }
+    try {
+      return await Promise.race([p, aborted]);
+    } finally {
+      if (onAbort) inner.signal.removeEventListener("abort", onAbort);
+    }
   };
   try {
     const res = await orAborted(fetchImpl(url, {
@@ -1190,14 +1363,25 @@ export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, s
       body: JSON.stringify({ model, messages, stream: true }),
     }));
     if (!res.ok || !res.body) throw new Error(`local model HTTP ${res.status}`);
-    const dec = new TextDecoder(); let buf = ""; let text = ""; const steps = [];
+    const dec = new TextDecoder();
+    let buf = "";
+    let text = "";
+    const steps = [];
     const handle = (line) => {
       let s = line.trim();
       if (!s) return;
-      if (!isOllama) { if (!s.startsWith("data:")) return; s = s.slice(5).trim(); if (s === "[DONE]") return; }
-      let j; try { j = JSON.parse(s); } catch { return; }
+      if (!isOllama) {
+        if (!s.startsWith("data:")) return;
+        s = s.slice(5).trim();
+        if (s === "[DONE]") return;
+      }
+      let j;
+      try { j = JSON.parse(s); } catch { return; }
       const t = isOllama ? j.message?.content : j.choices?.[0]?.delta?.content;
-      if (t) { text += t; onEvent?.({ type: "text", text: t }); }
+      if (t) {
+        text += t;
+        onEvent?.({ type: "text", text: t });
+      }
     };
     const iter = res.body[Symbol.asyncIterator]();
     for (;;) {
@@ -1207,13 +1391,17 @@ export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, s
       if (stallMs) arm(stallMs);
       buf += dec.decode(next.value, { stream: true });
       let i;
-      while ((i = buf.indexOf("\n")) >= 0) { handle(buf.slice(0, i)); buf = buf.slice(i + 1); }
+      while ((i = buf.indexOf("\n")) >= 0) {
+        handle(buf.slice(0, i));
+        buf = buf.slice(i + 1);
+      }
     }
     if (buf) handle(buf);
     steps.push({ type: "result", text });
     return { text, steps };
   } catch (e) {
-    if (timedOut && !signal?.aborted) throw Object.assign(new Error(deadlineError(maxMs)), { stalled: true, timedOut: true, stallKind: "deadline" });
+    if (timedOut && !signal?.aborted)
+      throw Object.assign(new Error(deadlineError(maxMs)), { stalled: true, timedOut: true, stallKind: "deadline" });
     if (stalled && !signal?.aborted) {
       throw Object.assign(new Error(`stalled: no output for ${Math.round(stalledWaitMs / 100) / 10}s`), { stalled: true, stallKind: "silence" });
     }
@@ -1272,11 +1460,13 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
     activeRuns.set(runId, rec);
     changed();
     const ls = localStatus();
-    if (ls.active >= ls.maxConcurrent) onEvent?.({ type: "queued", reason: "local model gate: localMaxConcurrent reached", ...ls });
+    if (ls.active >= ls.maxConcurrent)
+      onEvent?.({ type: "queued", reason: "local model gate: localMaxConcurrent reached", ...ls });
     const promise = acquireLocalSlot({ signal: abort.signal }).then(
       async (release) => {
         try {
-          rec.kind = "local"; changed();
+          rec.kind = "local";
+          changed();
           const r = await runLocal({ baseUrl: provider.baseUrl, localKind: provider.localKind, model: m, prompt, system, signal: abort.signal, onEvent, fetchImpl, stallTimeoutMs, firstTokenGraceMs, maxRunMs, watchTickMs });
           return { ok: true, code: 0, stopped: false, timedOut: false, stallKind: null, ...r, sessionId: null, stderr: "", providerId: provider.id, model: m };
         } catch (e) {
@@ -1295,7 +1485,8 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   const { args, stdinText, parserKind, promptFile } = buildRunInvocation({ provider, fullPrompt, model: m, effort: eff, readOnly: ro, resume, addDirs, cwd, web, noSubagents, readOnlyDirs, disableFeatures });
   const cleanupPrompt = () => promptFile?.cleanup();
   const parser = createStreamParser(parserKind);
-  const rawLines = []; let stderr = "";
+  const rawLines = [];
+  let stderr = "";
   // Claude CLI children: opt out of non-essential traffic (official env switch); this app sends no analytics itself.
   // Without API-key mode, ANTHROPIC_API_KEY is stripped so consumer claude.exe never bills the API by accident.
   // v2.3 (BRW-04): a scoped browser token for this run only (revoked in finish() / on a failed spawn)
@@ -1308,12 +1499,17 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   // token from the merged env (BG-02 stripAccessToken) before the child starts.
   const env = { ...withoutImageEnv(provider.runner === "claude" ? claudeChildEnv(process.env) : process.env), ...image.env, ...sanitizeAccountEnv(accountEnv), ...browser.env };
   const spawnNow = (runId) => {
-    let handle = null; let lastEventAt = Date.now();
+    let handle = null;
+    let lastEventAt = Date.now();
     handle = spawnTracked(provider.binPath, args, {
       cwd, env, stdinText, providerId: provider.id, kind: provider.runner, label: provider.label, runId, stallTimeoutMs, maxRunMs, pollStallMs, pollStreakMin, watchTickMs, workerId: imageWorkerId,
       onStallExtend: ({ elapsedSec }) => onEvent?.({ type: "status", text: `Running long command (${Math.max(1, Math.round(elapsedSec / 60))}m)` }),
       onLine: (line) => {
-        if (parserKind === "text") { rawLines.push(line); onEvent?.({ type: "text", text: line + "\n" }); return; }
+        if (parserKind === "text") {
+          rawLines.push(line);
+          onEvent?.({ type: "text", text: line + "\n" });
+          return;
+        }
         const evs = parser.push(line);
         const signal = parser.signal(); // v2.8.3 (WRK-24): a poll repeats without an event of its own, so this never looks at evs
         if (signal === "poll") handle?.markPoll?.(); else if (signal === "progress") handle?.markProgress?.();
@@ -1326,7 +1522,10 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
           if (ev.type === "result") handle?.markResult?.();
         }
       },
-      onStderr: (c) => { stderr += c; onEvent?.({ type: "stderr", text: c }); },
+      onStderr: (c) => {
+        stderr += c;
+        onEvent?.({ type: "stderr", text: c });
+      },
     });
     return handle;
   };
@@ -1352,10 +1551,18 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
     const waitRec = { runId, pid: null, providerId: provider.id, kind: "cli-wait", label: provider.label, startedAt: Date.now(), abort, stopped: false };
     activeRuns.set(runId, waitRec);
     changed();
-    const dropWait = () => { if (activeRuns.get(runId)?.kind === "cli-wait") { activeRuns.delete(runId); changed(); } };
+    const dropWait = () => {
+      if (activeRuns.get(runId)?.kind === "cli-wait") {
+        activeRuns.delete(runId);
+        changed();
+      }
+    };
     const promise = spawnWhenCliFree(runCli, () => spawnNow(runId), { signal: abort.signal, onEvent, isCancelled: () => waitRec.stopped, revalidate }).then(
       async (r) => {
-        if (!r.ok) { dropWait(); return waitFailed(r); }
+        if (!r.ok) {
+          dropWait();
+          return waitFailed(r);
+        }
         onEvent?.({ type: "started", pid: r.handle.pid });
         return finish(await r.handle.done);
       },
@@ -1371,10 +1578,14 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   activeRuns.set(runId, queuedRec);
   changed();
   const status = claudeStatus();
-  if (!status.canStartNow) onEvent?.({ type: "queued", reason: `claude safety gate: ${status.waitReason || "queue"}`, waitMs: status.cooldownRemainingMs, ...status });
+  if (!status.canStartNow)
+    onEvent?.({ type: "queued", reason: `claude safety gate: ${status.waitReason || "queue"}`, waitMs: status.cooldownRemainingMs, ...status });
   const promise = acquireClaudeSlot({ signal: abort.signal }).then(
     async (release) => {
-      if (abort.signal.aborted || queuedRec.stopped) { release(); return finish({ code: null, stopped: true }); }
+      if (abort.signal.aborted || queuedRec.stopped) {
+        release();
+        return finish({ code: null, stopped: true });
+      }
       let h;
       try {
         // v2.5.0: a Claude Code update holding the lock makes this run wait visibly; spawn happens in the same tick as
@@ -1382,7 +1593,10 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
         const r = await spawnWhenCliFree(runCli, () => spawnNow(runId), { signal: abort.signal, onEvent, isCancelled: () => queuedRec.stopped, revalidate });
         if (!r.ok) {
           release();
-          if (activeRuns.get(runId)?.kind === "claude-queued") { activeRuns.delete(runId); changed(); }
+          if (activeRuns.get(runId)?.kind === "claude-queued") {
+            activeRuns.delete(runId);
+            changed();
+          }
           return waitFailed(r);
         }
         h = r.handle;
@@ -1390,7 +1604,10 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
         release(); browser.revoke(); image.revoke();
         // v1.2.26 audit: a synchronous spawn failure (e.g. an unsafe .cmd argument) must not leave a phantom
         // "claude-queued" run tracked forever (END NOW counted it, the runs list showed a ghost entry).
-        if (activeRuns.get(runId)?.kind === "claude-queued") { activeRuns.delete(runId); changed(); }
+        if (activeRuns.get(runId)?.kind === "claude-queued") {
+          activeRuns.delete(runId);
+          changed();
+        }
         throw e;
       }
       onEvent?.({ type: "started", pid: h.pid });

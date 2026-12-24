@@ -71,9 +71,11 @@ export const MESSAGE_QUEUE_MAX = 20;
  */
 export const RESUME_FAILURE_RE = /no conversation found|session[^\n]{0,40}not found|not found[^\n]{0,40}session|could not (?:find|resume|load)[^\n]{0,40}(?:session|conversation|thread)|unknown (?:session|thread)|no such (?:session|thread)|thread[^\n]{0,20}not found|invalid session/i;
 export function looksLikeResumeFailure(res) {
-  if (!res || res.ok || res.stopped || res.stalled || res.timedOut || res.blocked) return false; // v1.2.34: a stalled run is not a bad session id; a blocked one never started
+  if (!res || res.ok || res.stopped || res.stalled || res.timedOut || res.blocked)
+    return false; // v1.2.34: a stalled run is not a bad session id; a blocked one never started
   // v2.5.0 (#11): a CLI that rejected the MODEL is never "retried fresh" — the same rejected model would run again
-  if (res.unsupportedModel || looksLikeUnsupportedModel(`${res.error || ""}\n${String(res.stderr || "").slice(-4000)}\n${String(res.text || "").slice(-2000)}`)) return false;
+  if (res.unsupportedModel || looksLikeUnsupportedModel(`${res.error || ""}\n${String(res.stderr || "").slice(-4000)}\n${String(res.text || "").slice(-2000)}`))
+    return false;
   return !String(res.text || "").trim() || RESUME_FAILURE_RE.test(`${res.stderr || ""}\n${res.error || ""}\n${res.text || ""}`);
 }
 
@@ -146,7 +148,8 @@ export function quotaCooldownMs(res, nowMs = Date.now()) {
   const m = WAIT_RE.exec(hay);
   if (m) {
     let ms = 0;
-    for (const [, n, unit] of m[1].matchAll(new RegExp(WAIT_PART, "gi"))) ms += Number(n) * (/^m(?:s|illi)/i.test(unit) ? 1 : { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 }[unit[0].toLowerCase()]);
+    for (const [, n, unit] of m[1].matchAll(new RegExp(WAIT_PART, "gi")))
+      ms += Number(n) * (/^m(?:s|illi)/i.test(unit) ? 1 : { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 }[unit[0].toLowerCase()]);
     if (ms > 0) return clamp(ms);
   }
   const header = RETRY_AFTER_RE.exec(hay);
@@ -211,9 +214,22 @@ function createPersistedQuotaMap(store) {
   const origSet = map.set.bind(map);
   const origDel = map.delete.bind(map);
   const origClr = map.clear.bind(map);
-  map.set = (k, v) => { const r = origSet(k, v); sync(); return r; };
-  map.delete = (k) => { const had = origDel(k); if (had) sync(); return had; };
-  map.clear = () => { if (map.size) { origClr(); sync(); } };
+  map.set = (k, v) => {
+    const r = origSet(k, v);
+    sync();
+    return r;
+  };
+  map.delete = (k) => {
+    const had = origDel(k);
+    if (had) sync();
+    return had;
+  };
+  map.clear = () => {
+    if (map.size) {
+      origClr();
+      sync();
+    }
+  };
   return map;
 }
 
@@ -255,7 +271,8 @@ export function isUnusableQueenReply(res) {
 /** v1.2.34: plain-English reason, e.g. "returned an empty reply (tool permission denied: Bash)". */
 export function queenFailureReason(res) {
   const what = String(res?.text || "").trim() ? "did not finish its reply" : "returned an empty reply";
-  if (wasDenied(res)) return `${what} (tool permission denied: ${[...new Set(res.deniedActions.map((d) => oneLine((typeof d === "string" ? d : d?.display_name || d?.action) || "tool", 40)))].join(", ")})`;
+  if (wasDenied(res))
+    return `${what} (tool permission denied: ${[...new Set(res.deniedActions.map((d) => oneLine((typeof d === "string" ? d : d?.display_name || d?.action) || "tool", 40)))].join(", ")})`;
   if (res?.stalled || res?.timedOut) return `${what} (${res.error || "stalled: no output"})`;
   const err = res?.ok ? "" : oneLine(res?.error || String(res?.stderr || "").trim().slice(-300), 200);
   return err ? `failed (${err})` : what;
@@ -454,7 +471,8 @@ export function chooseQueenTier({ kind = "turn", text = "", enabled = true, slas
   }
   if (research) return { tier: "deep", reason: "deep research" };
   if (slash?.effort === "xhigh") return { tier: "deep", reason: "extra effort requested" };
-  if (isCorrectionTurn(t)) return { tier: "deep", reason: "user flagged mistake / regression — proper root-cause fix & guard" };
+  if (isCorrectionTurn(t))
+    return { tier: "deep", reason: "user flagged mistake / regression — proper root-cause fix & guard" };
   if (DEEP_QUEEN_RE.test(t)) return { tier: "deep", reason: "complex planning / debugging / sign-off" };
   const listLines = t.split(/\r?\n/).filter((l) => /^\s*(?:[-*•]|\d+[.)])\s+/.test(l)).length;
   if (t.length > 700 || listLines >= 6) return { tier: "deep", reason: "long multi-part request" };
@@ -482,7 +500,8 @@ export function queenSessionCompatible({ sessionTier = null, tier = null, sessio
 
 export function preferWarmQueenTier(tier, { fastProviderId = null, fastRunner = null, deepProviderId = null, deepRunner = null, lastQueenProviderId = null, sessionFor = () => null, directTurnsSinceQueen = false } = {}) {
   if (!tier || tier.tier !== "fast" || directTurnsSinceQueen) return tier;
-  if (!deepProviderId || !deepRunner || (fastProviderId === deepProviderId && fastRunner === deepRunner) || (fastRunner === "claude" && deepRunner === "claude")) return tier;
+  if (!deepProviderId || !deepRunner || (fastProviderId === deepProviderId && fastRunner === deepRunner) || (fastRunner === "claude" && deepRunner === "claude"))
+    return tier;
   const warm = (providerId, runner) => Boolean(runner) && lastQueenProviderId === providerId && Boolean(sessionFor(runner));
   if (warm(fastProviderId, fastRunner) || !warm(deepProviderId, deepRunner)) return tier;
   return { tier: "deep", reason: `${tier.reason || "routine turn"} -> staying on the warm Deep Queen session (no cold switch)`, warmSession: true };
@@ -631,7 +650,8 @@ export function buildThreadIndex({ threads = [], messageCount = () => 0, activeT
     const src = t.importedFrom ? (SOURCE_LABELS[t.importedFrom] || oneLine(t.importedFrom, 24)) : "Hivemind";
     const updated = Number(t.updatedAt) ? new Date(Number(t.updatedAt)).toISOString().slice(0, 10) : "—";
     const proj = t.projectId && byProject.get(t.projectId) ? ` · project ${oneLine(byProject.get(t.projectId), 60)}` : "";
-    let n = 0; try { n = Number(messageCount(t.id)) || 0; } catch { n = 0; }
+    let n = 0;
+    try { n = Number(messageCount(t.id)) || 0; } catch { n = 0; }
     lines.push(`- "${scrub(oneLine(t.title, 80) || "Untitled")}" · ${src} · ${n} msg · updated ${updated}${proj} · id ${t.id}${t.id === activeThreadId ? " (this thread)" : ""}`);
   }
   lines.push(
@@ -643,14 +663,17 @@ export function buildThreadIndex({ threads = [], messageCount = () => 0, activeT
 }
 
 /** sha256 (hex, 16 chars) of a string: cheap change detection for rules / skills between resumed turns. */
-export function shortHash(text) { return createHash("sha256").update(String(text ?? ""), "utf8").digest("hex").slice(0, 16); }
+export function shortHash(text) {
+  return createHash("sha256").update(String(text ?? ""), "utf8").digest("hex").slice(0, 16);
+}
 
 /** One compact line of live provider usage for a resumed turn (available providers only, priority order). */
 function liveUsageLine(routerState, telemetry, max = 8) {
   const provs = routerState?.providers || {};
   const out = [];
   for (const id of routerState?.order || Object.keys(provs)) {
-    const p = provs[id]; if (!p || p.available === false) continue;
+    const p = provs[id];
+    if (!p || p.available === false) continue;
     const t = telemetry?.providers?.[id] || {};
     out.push(`${id}${p.prio ? ` ${String(p.prio).toUpperCase()}` : ""} 7d ${fmtPct(t.weeklyPct)} 5h ${fmtPct(t.fiveHPct)}`);
     if (out.length >= max) break;
@@ -698,11 +721,13 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
     if (Array.isArray(unmergedWorktrees) && unmergedWorktrees.length) {
       lines.push(`Unmerged worktrees (NOT in main folder yet): ${unmergedWorktrees.slice(0, 8).map((w) => (typeof w === "string" ? w : `${w.branch}${w.name ? ` (${w.name})` : ""}`)).join(", ")}`);
     }
-    if (autoDelegateReads !== false) lines.push(SCOUT_REMINDER); // v1.2.30: compact (the full SCOUT FIRST rule is in the session already)
+    if (autoDelegateReads !== false)
+      lines.push(SCOUT_REMINDER); // v1.2.30: compact (the full SCOUT FIRST rule is in the session already)
     lines.push(BROWSER_REMINDER); // v2.5.3 (BRW-10): resumed Queen always remembers the built-in signed-in Browser
     if (rulesText && rulesChanged) lines.push("", "## User rules (updated - follow strictly, they override Hivemind defaults)", rulesText);
     if (ext.length && skillsChanged) lines.push("", "## Skills & rules (updated)", ...ext);
-    if (skill?.body) lines.push("", `## Active skill: /${skill.slug} (${skill.source})`, "Follow these skill instructions for this request:", "", skill.body);
+    if (skill?.body)
+      lines.push("", `## Active skill: /${skill.slug} (${skill.source})`, "Follow these skill instructions for this request:", "", skill.body);
     lines.push("", "## Session", "This turn continues your own native CLI session for this thread: earlier turns, delegation and user rules are in your history. Same structured format. Warm, direct teammate voice; answer questions first. REPLY_TO_USER stays short plain-English bullets plus the delivery items that apply (URL, filepath, .png/.jpg proof, test tally, UNVERIFIED — needs <step>, next step); no padding or essays. End finished work with a next-step question.");
     return lines.join("\n");
   }
@@ -720,7 +745,8 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
   lines.push("", "## Providers (priority order, live usage)");
   const provs = routerState?.providers || {};
   (routerState?.order || Object.keys(provs)).forEach((id, i) => {
-    const p = provs[id]; if (!p) return;
+    const p = provs[id];
+    if (!p) return;
     const t = telemetry?.providers?.[id] || {};
     lines.push(`#${i + 1} ${id} [${p.tier}] ${String(p.prio || "").toUpperCase()} ${p.available ? "available" : "missing"} · 7d ${fmtPct(t.weeklyPct)} (pace ${fmtPct(t.weeklyPacePct)}) · 5h ${fmtPct(t.fiveHPct)} · caps: ${(p.capabilities || []).join(",")}`);
   });
@@ -737,7 +763,8 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
     lines.push("", "## Skills & rules", ...ext);
     trimmable.push({ start: at, count: lines.length - at, rank: 2, stub: ["", "## Skills & rules", `(${ext.length} skill / rule summar${ext.length === 1 ? "y" : "ies"} left out to fit this CLI's prompt size; ask for one by name if needed.)`] });
   }
-  if (skill?.body) lines.push("", `## Active skill: /${skill.slug} (${skill.source})`, "Follow these skill instructions for this request:", "", skill.body);
+  if (skill?.body)
+    lines.push("", `## Active skill: /${skill.slug} (${skill.source})`, "Follow these skill instructions for this request:", "", skill.body);
   if (board || beeSummary || latestCheckpointId) {
     lines.push("", "## Board", `Active workers: ${board?.active?.length ?? beeList.filter((b) => b.status === "working").length}${board?.title ? ` · ${board.title}` : ""}`);
     if (beeSummary) lines.push(beeSummary);
@@ -776,7 +803,8 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
     const packed = packHistory(hist, { budgetTokens: historyBudgetTokens(historyLimitTokens, frame), maxBytes, render: queenHistoryLine });
     if (packed.lines.length) {
       lines.push("", "## Recent thread history");
-      if (packed.trimmed) lines.push(`(${packed.trimmed} older message${packed.trimmed === 1 ? "" : "s"} left out to fit the Context budget.)`);
+      if (packed.trimmed)
+        lines.push(`(${packed.trimmed} older message${packed.trimmed === 1 ? "" : "s"} left out to fit the Context budget.)`);
       lines.push(...packed.lines);
     }
   }
@@ -961,7 +989,8 @@ export function formatQuestionAnswers(items, answers) {
  */
 export function cleanPermissionRequests(raw, { dataDir = null } = {}) {
   const list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.requests) ? raw.requests : []);
-  const out = []; const seen = new Set();
+  const out = [];
+  const seen = new Set();
   for (const r of list) {
     if (!r || typeof r !== "object" || !PERMISSION_KINDS.includes(r.kind)) continue;
     const item = { kind: r.kind, label: oneLine(r.label || PERMISSION_DEFAULT_LABEL[r.kind], 100) || PERMISSION_DEFAULT_LABEL[r.kind], detail: oneLine(r.detail, 400) };
@@ -977,7 +1006,8 @@ export function cleanPermissionRequests(raw, { dataDir = null } = {}) {
     }
     const key = permissionKey(item);
     if (seen.has(key)) continue;
-    seen.add(key); out.push(item);
+    seen.add(key);
+    out.push(item);
     if (out.length >= PERMISSION_MAX_PER_TURN) break;
   }
   return out;
@@ -1032,8 +1062,12 @@ export function cleanPermissionPath(v, { dataDir = null, home = os.homedir() } =
 /** Is `p` the folder `root` or inside it (case-insensitive on Windows)? */
 export function insideFolder(p, root) {
   if (!p || !root) return false;
-  const norm = (x) => { const r = path.resolve(String(x)).replace(/[\\/]+$/, ""); return process.platform === "win32" ? r.toLowerCase() : r; };
-  const a = norm(p); const b = norm(root);
+  const norm = (x) => {
+    const r = path.resolve(String(x)).replace(/[\\/]+$/, "");
+    return process.platform === "win32" ? r.toLowerCase() : r;
+  };
+  const a = norm(p);
+  const b = norm(root);
   return a === b || a.startsWith(`${b}${path.sep}`);
 }
 
@@ -1045,7 +1079,11 @@ export const WEB_BLOCKED_REPLY_RE = /\b(?:(?:web ?search|web access|internet acc
 const ABS_PATH_RE = /(?:^|[\s"'`(])([A-Za-z]:[\\/][^\s"'`<>|?*\n]{1,400}|\/(?:home|Users|mnt|srv|opt|var|data)\/[^\s"'`<>|?*\n]{1,400})/g;
 export function absolutePathsIn(text) {
   const out = [];
-  for (const m of String(text || "").matchAll(ABS_PATH_RE)) { const p = cleanPermissionPath(m[1].replace(/[.,;:)\]]+$/, "")); if (p && !out.includes(p)) out.push(p); if (out.length >= 4) break; }
+  for (const m of String(text || "").matchAll(ABS_PATH_RE)) {
+    const p = cleanPermissionPath(m[1].replace(/[.,;:)\]]+$/, ""));
+    if (p && !out.includes(p)) out.push(p);
+    if (out.length >= 4) break;
+  }
   return out;
 }
 
@@ -1154,7 +1192,8 @@ export class Orchestrator {
     this.localImage = localImage;
     this.imageAborts = new Map(); // threadId -> AbortControllers of routed pictures (chat Stop and END NOW end them)
     // v2.6.0: studio = createStudio() (or a getter; null = no Studio), jobRegistry = the one Studio / Climb / Ever-Buzz registry
-    this.studioSource = studio; this.jobRegistry = jobRegistry;
+    this.studioSource = studio;
+    this.jobRegistry = jobRegistry;
     // v2.4 Wave C2: the multi-account pool (server/account_pool.mjs store or a getter). With 2+ accounts for a CLI the
     // run gets that account's config-dir env (selectRunAccount); 0-1 accounts change nothing.
     this.accountPool = accountPool;
@@ -1178,8 +1217,13 @@ export class Orchestrator {
     this.generateImage = generateImage;
     // v1.2.22: onAuthError({ cli, providerId }) - a worker / Direct / Queen run failed with a "not signed in" error
     this.onAuthError = typeof onAuthError === "function" ? onAuthError : null;
-    this.store = store; this.getRouterState = getRouterState; this.getTelemetry = getTelemetry;
-    this.runners = runners; this.emit = emit; this.reviewCharLimit = reviewCharLimit; this.reviewTotalChars = reviewTotalChars;
+    this.store = store;
+    this.getRouterState = getRouterState;
+    this.getTelemetry = getTelemetry;
+    this.runners = runners;
+    this.emit = emit;
+    this.reviewCharLimit = reviewCharLimit;
+    this.reviewTotalChars = reviewTotalChars;
     // v1.2.15: getRules({ project }) -> { text, hash, files } (the user's global + project rule files, capped) | null
     this.getRules = getRules;
     // v1.2.15 inline permissions: read-only folders granted for this app session (threadId -> Set of folders)
@@ -1188,12 +1232,17 @@ export class Orchestrator {
     // v2.4 Wave C1: listeners told when an inline permission card is offered / resolved (Remote Companion approval tickets)
     this.permissionListeners = new Set();
     // v1.2: getExtensions({ project }) -> { summary: string[] }; resolveSkill(name, { project }) -> { slug, source, body } | null
-    this.getExtensions = getExtensions; this.resolveSkill = resolveSkill;
-    this.checkGuards = checkGuards; this.getHardware = getHardware; this.guardRetryMs = guardRetryMs; this.guardMaxWaitMs = guardMaxWaitMs;
+    this.getExtensions = getExtensions;
+    this.resolveSkill = resolveSkill;
+    this.checkGuards = checkGuards;
+    this.getHardware = getHardware;
+    this.guardRetryMs = guardRetryMs;
+    this.guardMaxWaitMs = guardMaxWaitMs;
     // Sequential launch lock: workers start one by one, at least launchStaggerMs apart, each with a fresh guard
     // (free RAM) read taken AFTER the previous worker had time to allocate its memory.
     this.launchStaggerMs = Number.isFinite(launchStaggerMs) && launchStaggerMs >= 0 ? launchStaggerMs : DEFAULT_LAUNCH_STAGGER_MS;
-    this.launchChain = Promise.resolve(); this.lastLaunchAt = 0;
+    this.launchChain = Promise.resolve();
+    this.lastLaunchAt = 0;
     // Secret scrubber for everything a worker prints (SSE events + saved output / logs).
     this.scrub = typeof scrub === "function" ? scrub : (s) => (typeof this.runners?.scrubSecrets === "function" ? this.runners.scrubSecrets(s) : s);
     this.activeWorkers = new Set();
@@ -1208,22 +1257,30 @@ export class Orchestrator {
     // v1.2.2 Context meter inputs: getContextInputs({ project }) -> { skills, rules, mcpServers } (enabled lists).
     this.getContextInputs = getContextInputs;
     // v1.2.2 Direct Bee Steering: notes appended to queued bees, follow-ups / interrupts for buzzing bees.
-    this.queuedIds = new Set(); this.cancelledIds = new Set();
-    this.steerNotes = new Map(); this.followups = new Map(); this.interrupts = new Map();
+    this.queuedIds = new Set();
+    this.cancelledIds = new Set();
+    this.steerNotes = new Map();
+    this.followups = new Map();
+    this.interrupts = new Map();
     // v1.2.5 one Queen turn per thread: threadId -> { count, startedAt }; messages sent meanwhile wait in a FIFO queue.
     this.activeQueenByThread = new Map();
     this.messageQueues = new Map(); // threadId -> [{ id, text, prompt, meta, options, at }]
     // v1.2.5 Wave 3 (injected by the server; null = off): worktrees = git_worktrees manager (isolated hmd/* worktree per
     // parallel writable bee), checkpoints = per-turn tree snapshots (What Changed This Turn / Undo). Git runs there,
     // never in this module.
-    this.worktrees = worktrees; this.checkpoints = checkpoints;
+    this.worktrees = worktrees;
+    this.checkpoints = checkpoints;
     this.undoCheckpoint = typeof undoCheckpoint === "function" ? undoCheckpoint : null;
     // v1.2.15 Stop must stop: user-stopped workers (sticky: never launched / relaunched again), the run each worker
     // currently owns (stops always hit the live run, never a stale runId), the Queen / Direct runs per thread, every
     // running turn per thread (a thread Stop marks them stopped), threads whose message queue is held after a Stop,
     // and the per-thread Queen lock (one Queen / Direct process per thread, so a CLI session is never resumed twice).
-    this.userStopped = new Set(); this.runIdOf = new Map(); this.threadQueens = new Map();
-    this.turns = new Map(); this.heldQueues = new Set(); this.queenLocks = new Map();
+    this.userStopped = new Set();
+    this.runIdOf = new Map();
+    this.threadQueens = new Map();
+    this.turns = new Map();
+    this.heldQueues = new Set();
+    this.queenLocks = new Map();
     this.protocolHeldQueues = new Set(); // v1.2.29: thread queues held by END NOW (released by a Start Work timer)
     this.inFlight = new Set(); // bees launched and not yet finished (incl. the gap between a run and its steer relaunch)
     // v2.1.4 pause-for-update: { since } while a top-bar Update waits for working bees (in memory only; the protocol is
@@ -1252,7 +1309,9 @@ export class Orchestrator {
   }
 
   /** v1.2.15: is this thread's queue held after an explicit Stop (chips stay until Send now / a new message)? */
-  isQueueHeld(threadId) { return this.heldQueues.has(threadId) && Boolean(this.messageQueues.get(threadId)?.length) && !this.messageQueues.get(threadId)[0]?.bypassHold; }
+  isQueueHeld(threadId) {
+    return this.heldQueues.has(threadId) && Boolean(this.messageQueues.get(threadId)?.length) && !this.messageQueues.get(threadId)[0]?.bypassHold;
+  }
 
   /**
    * v1.2.26 audit R2: WHY this thread's queued messages are not being sent right now ("plan" | "choice" | "permission" |
@@ -1293,7 +1352,8 @@ export class Orchestrator {
     if (options.draftToNotes !== true && meta?.quotaAutoResume !== true) this.quotaPaused.delete(threadId);
     if (options.draftToNotes !== true && (this.updateHold || this.isThreadBusy(threadId) || this.messageQueues.get(threadId)?.length)) {
       const list = this.messageQueues.get(threadId) || [];
-      if (list.length >= MESSAGE_QUEUE_MAX) throw Object.assign(new Error(`at most ${MESSAGE_QUEUE_MAX} queued messages per thread`), { status: 429 });
+      if (list.length >= MESSAGE_QUEUE_MAX)
+        throw Object.assign(new Error(`at most ${MESSAGE_QUEUE_MAX} queued messages per thread`), { status: 429 });
       // v1.2.34: "switch to full tilt" / "end now" typed while the thread is busy takes effect now, not after the queue
       const change = this.typedProtocolChange(options);
       if (change?.protocol === "end_now") {
@@ -1302,7 +1362,10 @@ export class Orchestrator {
         if (sw?.pendingConfirm) this.offerEndNowConfirm(threadId);
         return { queued: false, messageId: msg.id, ...(sw?.pendingConfirm ? { pendingConfirm: true } : {}) };
       }
-      if (change) { this.chatProtocolSwitch(threadId, options); options = { ...options, protocolApplied: true }; }
+      if (change) {
+        this.chatProtocolSwitch(threadId, options);
+        options = { ...options, protocolApplied: true };
+      }
       const item = this.newQueueItem({ text, prompt, meta, options });
       list.push(item);
       this.messageQueues.set(threadId, list);
@@ -1328,12 +1391,16 @@ export class Orchestrator {
   drainQueue(threadId, { overrideCards = false } = {}) {
     const list = this.messageQueues.get(threadId);
     if (!list?.length || this.isThreadBusy(threadId)) return null;
-    if (this.updateHold) return null; // v2.1.4: an update is waiting - the queue resumes after the restart (or a Cancel)
+    if (this.updateHold)
+      return null; // v2.1.4: an update is waiting - the queue resumes after the restart (or a Cancel)
     // v1.2.26 audit R3: a card answer / permission retry queued at the front (bypassHold) goes out; the older
     // messages behind it stay held by the user's Stop
     if (this.heldQueues.has(threadId) && !list[0]?.bypassHold) return null;
     const thread = this.store.getThread(threadId);
-    if (!thread) { this.messageQueues.delete(threadId); return null; }
+    if (!thread) {
+      this.messageQueues.delete(threadId);
+      return null;
+    }
     if (thread.pendingApproval) return null;
     // overrideCards: an explicit "Send now" click beats a choice / permission card pause (the card stays answerable)
     if (!overrideCards && (this.hasPendingQuestions(threadId) || this.hasPendingPermissions(threadId))) return null;
@@ -1372,7 +1439,11 @@ export class Orchestrator {
   trackQueen(threadId, workerId, on) {
     if (!threadId) return;
     const set = this.threadQueens.get(threadId) || new Set();
-    if (on) { set.add(workerId); this.threadQueens.set(threadId, set); return; }
+    if (on) {
+      set.add(workerId);
+      this.threadQueens.set(threadId, set);
+      return;
+    }
     set.delete(workerId);
     if (!set.size) this.threadQueens.delete(threadId);
   }
@@ -1389,7 +1460,10 @@ export class Orchestrator {
     const list = this.messageQueues.get(threadId) || [];
     const i = list.findIndex((q) => q.id === queueId);
     if (i < 0) throw Object.assign(new Error("queued message not found"), { status: 404 });
-    if (this.updateHold) { this.emitQueue(threadId); return { ok: true, queueId, stopped: 0, dispatched: false, mode: "idle", waitingOn: "update" }; } // v2.1.4
+    if (this.updateHold) {
+      this.emitQueue(threadId);
+      return { ok: true, queueId, stopped: 0, dispatched: false, mode: "idle", waitingOn: "update" };
+    } // v2.1.4
     this.heldQueues.delete(threadId);
     if (!this.isThreadBusy(threadId)) {
       list.unshift(...list.splice(i, 1));
@@ -1403,7 +1477,9 @@ export class Orchestrator {
     if (!list.length) this.messageQueues.delete(threadId);
     // Placeholder busy count: while the stopped run unwinds, its turn ending must not drain the NEXT queued message.
     this.markBusy(threadId, 1);
-    let stopped = 0; let mode = "bees"; const errors = [];
+    let stopped = 0;
+    let mode = "bees";
+    const errors = [];
     try {
       const queens = this.queenRunsOf(threadId);
       if (queens.length) {
@@ -1457,17 +1533,27 @@ export class Orchestrator {
     const turns = [...(this.turns.get(threadId) || [])];
     for (const t of turns) t.stopped = true;
     this.abortImages(threadId);
-    if (this.messageQueues.get(threadId)?.length) { this.heldQueues.add(threadId); this.protocolHeldQueues.delete(threadId); } // v1.2.29: a user Stop hold outlives a Start timer
+    if (this.messageQueues.get(threadId)?.length) {
+      this.heldQueues.add(threadId);
+      this.protocolHeldQueues.delete(threadId);
+    } // v1.2.29: a user Stop hold outlives a Start timer
     this.quotaPaused.delete(threadId); // v1.2.26 audit: a stopped thread must never be auto-resumed at the next quota reset
     this.clearPlanRunForThread(threadId); // v2.3 WRK-12: an explicit chat Stop ends the whole-plan run completely
     // v2.6.0: the Studio job this chat started stops with it: Leads on their hidden threads, workers, queued tasks
     const studioJob = this.studio?.liveJobOf?.(threadId) || null;
     let studioError = null;
-    if (studioJob) { try { await this.studio.stopJob(studioJob, "now"); } catch (e) { studioError = `${studioJob}: ${String(e?.message || e)}`; } }
+    if (studioJob) {
+      try {
+        await this.studio.stopJob(studioJob, "now");
+      } catch (e) {
+        studioError = `${studioJob}: ${String(e?.message || e)}`;
+      }
+    }
     const ids = new Set(this.queenRunsOf(threadId));
     for (const w of this.store.state?.workers || []) {
       if (w?.threadId !== threadId) continue;
-      if ([...QUEUED_STATUSES, "working"].includes(w.status) || this.queuedIds.has(w.id) || this.runIdOf.has(w.id)) ids.add(w.id);
+      if ([...QUEUED_STATUSES, "working"].includes(w.status) || this.queuedIds.has(w.id) || this.runIdOf.has(w.id))
+        ids.add(w.id);
     }
     const res = await Promise.all([...ids].map((id) => this.stopWorker(id, { reason: "thread" }).then((r) => ({ id, ...r }), (e) => ({ id, ok: false, error: String(e?.message || e) }))));
     const errors = [...(studioError ? [studioError] : []), ...res.filter((r) => !r.ok).map((r) => `${r.id}: ${r.error || "stop failed"}`)];
@@ -1481,7 +1567,9 @@ export class Orchestrator {
         : pausedBy === "plan" ? " Your queued messages wait until you approve or reject the plan above."
           : " Your queued messages wait until you click Send now or send a new message.";
     if (wasWorking) {
-      try { this.store.addMessage(threadId, { role: "system", text: `Stopped by you.${why}`, meta: { stoppedByUser: true } }); } catch { /* the stop itself already happened */ }
+      try {
+        this.store.addMessage(threadId, { role: "system", text: `Stopped by you.${why}`, meta: { stoppedByUser: true } });
+      } catch { /* the stop itself already happened */ }
     }
     this.emit("orchestrator", { threadId, phase: "done", ok: false, reason: "stopped" });
     this.emitQueue(threadId);
@@ -1490,7 +1578,8 @@ export class Orchestrator {
 
   /** v2.8.4: end the routed pictures of one chat (null = every chat); a local render's process is killed at once. */
   abortImages(threadId = null) {
-    for (const [tid, set] of this.imageAborts) if (threadId === null || tid === threadId) for (const c of set) c.abort();
+    for (const [tid, set] of this.imageAborts)
+      if (threadId === null || tid === threadId) for (const c of set) c.abort();
   }
   localImageHint(o) { return localImageHintFor(this.localImage, o); }
   /**
@@ -1499,7 +1588,11 @@ export class Orchestrator {
    */
   noteImageRun({ provider, res, cwd, startedAt, workerId }) {
     if (provider?.id !== "gemini" || typeof this.localImage?.noteRun !== "function") return false;
-    try { return this.localImage.noteRun({ providerId: provider.id, res, runId: `${workerId}:${startedAt}`, workerId, startedAt, imageProduced: replyHasFreshImage(res?.text, { cwd, sinceMs: startedAt }) }) === true; } catch { return false; }
+    try {
+      return this.localImage.noteRun({ providerId: provider.id, res, runId: `${workerId}:${startedAt}`, workerId, startedAt, imageProduced: replyHasFreshImage(res?.text, { cwd, sinceMs: startedAt }) }) === true;
+    } catch {
+      return false;
+    }
   }
 
   // ------------------------------------------------ v1.2.15 one-click Stop (sticky per-worker flag)
@@ -1522,7 +1615,8 @@ export class Orchestrator {
     const runId = this.runIdOf.get(workerId);
     const tracked = Boolean(runId) || this.queuedIds.has(workerId) || this.activeWorkers.has(workerId) || this.inFlight.has(workerId) || [...this.threadQueens.values()].some((s) => s.has(workerId));
     if (!w && !tracked) return { ok: false, notFound: true, error: "not running", workerId };
-    if (w && FINISHED_STATUSES.includes(w.status) && !tracked) return { ok: true, alreadyFinished: true, status: w.status, workerId };
+    if (w && FINISHED_STATUSES.includes(w.status) && !tracked)
+      return { ok: true, alreadyFinished: true, status: w.status, workerId };
     this.markUserStopped(workerId);
     this.dropSteer(workerId);
     const now = Date.now();
@@ -1535,7 +1629,8 @@ export class Orchestrator {
       // Between two runs (steer relaunch / resume fallback / Direct chat before its process) or a stale record from an
       // earlier session: nothing to kill; the sticky flag stops the next launch.
       // A run that already finished (e.g. a Direct reply being saved) keeps its status; the flag still blocks relaunches.
-      if (!w || !FINISHED_STATUSES.includes(w.status)) this.safeUpsertWorker({ id: workerId, status: "stopped", stopping: false, stoppedByUser: true, endedAt: now });
+      if (!w || !FINISHED_STATUSES.includes(w.status))
+        this.safeUpsertWorker({ id: workerId, status: "stopped", stopping: false, stoppedByUser: true, endedAt: now });
       return { ok: true, stopped: true, notRunning: true, workerId };
     }
     this.safeUpsertWorker({ id: workerId, stopping: true, stoppedByUser: true, stopRequestedAt: now });
@@ -1543,7 +1638,8 @@ export class Orchestrator {
     let r;
     try { r = (await this.runners.stopRun?.(runId, { confirm: true })) || { ok: false, error: "stop unavailable" }; } catch (e) { r = { ok: false, error: String(e?.message || e) }; }
     // "not running": the process closed on its own between the click and the kill - it is gone, which is the goal.
-    if (r.ok || r.error === "not running") return { ok: true, stopped: true, workerId, runId, retried: Boolean(r.retried) };
+    if (r.ok || r.error === "not running")
+      return { ok: true, stopped: true, workerId, runId, retried: Boolean(r.retried) };
     this.safeUpsertWorker({ id: workerId, stopping: false });
     return { ok: false, workerId, runId, error: `Could not stop ${w?.name || "this bee"}: ${r.error || "the process did not exit"}` };
   }
@@ -1571,7 +1667,8 @@ export class Orchestrator {
     for (const [k, v] of this.quotaCooldowns) if (v.until <= at) this.quotaCooldowns.delete(k);
     if (!this.quotaCooldowns.size) return [];
     const ids = [...this.quotaCooldowns.keys()].filter((k) => k.startsWith("seat:")).map((k) => k.slice(5));
-    for (const p of Object.values(this.lastProviders || {})) if (p?.quotaGroup && p.tier !== "local" && this.quotaCooldowns.has(`pool:${p.quotaGroup}`)) ids.push(p.id);
+    for (const p of Object.values(this.lastProviders || {}))
+      if (p?.quotaGroup && p.tier !== "local" && this.quotaCooldowns.has(`pool:${p.quotaGroup}`)) ids.push(p.id);
     return [...new Set(ids)];
   }
   /** One plain sentence for a Studio job that has no seat left, or null when no seat is resting. */
@@ -1584,7 +1681,11 @@ export class Orchestrator {
   }
   clearQuotaCooldowns() { this.quotaCooldowns.clear(); }
   /** v2.9.0: when Nano Banana may draw again, as the provider said it (or the marked estimate). null = nobody knows. */
-  imageReset() { let r = null; try { r = this.localImage?.reset?.() || null; } catch { /* unknown */ } return { resetsAt: Number(r?.resetsAt) > 0 ? Number(r.resetsAt) : null, resetEstimated: r?.estimated === true }; }
+  imageReset() {
+    let r = null;
+    try { r = this.localImage?.reset?.() || null; } catch { /* unknown */ }
+    return { resetsAt: Number(r?.resetsAt) > 0 ? Number(r.resetsAt) : null, resetEstimated: r?.estimated === true };
+  }
 
   get studio() { return typeof this.studioSource === "function" ? this.studioSource() : this.studioSource; }
 
@@ -1622,8 +1723,14 @@ export class Orchestrator {
     const key = projectWriteKey(project);
     if (!key) return () => {};
     if (this.writersIn(key) > 0) return null;
-    const set = this.activeProjectWrites.get(key) || new Set(); set.add(id); this.activeProjectWrites.set(key, set);
-    return () => { set.delete(id); if (!set.size && this.activeProjectWrites.get(key) === set) this.activeProjectWrites.delete(key); this.wakeGuardWaiters(); };
+    const set = this.activeProjectWrites.get(key) || new Set();
+    set.add(id);
+    this.activeProjectWrites.set(key, set);
+    return () => {
+      set.delete(id);
+      if (!set.size && this.activeProjectWrites.get(key) === set) this.activeProjectWrites.delete(key);
+      this.wakeGuardWaiters();
+    };
   }
 
   /** v2.6.0: the copies a writer needs before it may edit a Checkpointed project. { ok: false } = it must not start. */
@@ -1632,7 +1739,9 @@ export class Orchestrator {
     return this.studio.takeSnapshot(project, { owns: Array.isArray(owns) && owns.length ? owns : null, runId });
   }
 
-  workerSlots() { return { inUse: this.slotsInUse, queued: this.slotWaiters.length + this.guardWaiters.size, max: this.maxWorkers(), active: this.activeWorkers.size }; }
+  workerSlots() {
+    return { inUse: this.slotsInUse, queued: this.slotWaiters.length + this.guardWaiters.size, max: this.maxWorkers(), active: this.activeWorkers.size };
+  }
 
   /** Number of heavy workers currently running (singleHeavyTask guard); a picture rendering on this PC's GPU is one. */
   heavyActive() { return this.heavyWorkers.size + (Number(this.localImage?.running?.()) || 0); }
@@ -1700,17 +1809,27 @@ export class Orchestrator {
   async executeWorkerActions(threadId, actions = [], { readOnly = false } = {}) {
     const results = [];
     // v1.3.29 thread isolation: every action is bound to the emitting Queen's own thread. No thread -> nothing runs.
-    if (!threadId) return (Array.isArray(actions) ? actions : []).map((a) => ({ action: a?.action, ok: false, error: "no thread" }));
+    if (!threadId)
+      return (Array.isArray(actions) ? actions : []).map((a) => ({ action: a?.action, ok: false, error: "no thread" }));
     for (const a of Array.isArray(actions) ? actions : []) {
       if (a.action === "stop") {
         const id = this.resolveLiveBeeId(a.workerId, { threadId });
-        if (!id) { results.push({ action: "stop", target: a.workerId, ok: false, error: "no matching active or queued bee in this thread" }); continue; }
+        if (!id) {
+          results.push({ action: "stop", target: a.workerId, ok: false, error: "no matching active or queued bee in this thread" });
+          continue;
+        }
         const r = await this.stopWorker(id, { reason: "chat" });
         results.push({ action: "stop", workerId: id, ok: Boolean(r?.ok !== false), ...r });
       } else if (a.action === "steer") {
-        if (readOnly) { results.push({ action: "steer", target: a.workerId, ok: false, error: "read-only mode" }); continue; }
+        if (readOnly) {
+          results.push({ action: "steer", target: a.workerId, ok: false, error: "read-only mode" });
+          continue;
+        }
         const id = this.resolveLiveBeeId(a.workerId, { runningOnly: a.kind !== "append", threadId });
-        if (!id) { results.push({ action: "steer", target: a.workerId, ok: false, error: "no matching live bee in this thread" }); continue; }
+        if (!id) {
+          results.push({ action: "steer", target: a.workerId, ok: false, error: "no matching live bee in this thread" });
+          continue;
+        }
         try {
           const r = await this.steer(id, { mode: a.kind, text: a.text });
           results.push({ action: "steer", workerId: id, ok: true, ...r });
@@ -1728,12 +1847,19 @@ export class Orchestrator {
           results.push({ action: "cancel_queued", queueId: a.queueId, ok: Boolean(ok) });
         }
       } else if (a.action === "undo_checkpoint") {
-        if (readOnly) { results.push({ action: "undo_checkpoint", ok: false, error: "read-only mode" }); continue; }
-        if (!this.undoCheckpoint) { results.push({ action: "undo_checkpoint", ok: false, error: "checkpoint undo unavailable" }); continue; }
+        if (readOnly) {
+          results.push({ action: "undo_checkpoint", ok: false, error: "read-only mode" });
+          continue;
+        }
+        if (!this.undoCheckpoint) {
+          results.push({ action: "undo_checkpoint", ok: false, error: "checkpoint undo unavailable" });
+          continue;
+        }
         // v1.3.29: an explicit checkpoint id must belong to THIS thread (never another chat's turn)
         const cid = a.checkpointId || "latest";
         if (cid !== "latest" && !(this.store.getThread?.(threadId)?.checkpoints || []).some((c) => c?.checkpointId === cid)) {
-          results.push({ action: "undo_checkpoint", checkpointId: cid, ok: false, error: "checkpoint not in this thread" }); continue;
+          results.push({ action: "undo_checkpoint", checkpointId: cid, ok: false, error: "checkpoint not in this thread" });
+          continue;
         }
         try {
           const r = await this.undoCheckpoint({ threadId, checkpointId: a.checkpointId });
@@ -1749,10 +1875,19 @@ export class Orchestrator {
   /** Wait until a worker finishes, retryMs passes, or cancelQueued() runs (rejects). */
   waitForGuard(info) {
     return new Promise((resolve, reject) => {
-      const w = { ...info, resolve: () => { cleanup(); resolve(); }, reject: (e) => { cleanup(); reject(e); } };
+      const w = { ...info, resolve: () => {
+        cleanup();
+        resolve();
+      }, reject: (e) => {
+        cleanup();
+        reject(e);
+      } };
       const t = setTimeout(() => w.resolve(), this.guardRetryMs);
       t.unref?.();
-      const cleanup = () => { clearTimeout(t); this.guardWaiters.delete(w); };
+      const cleanup = () => {
+        clearTimeout(t);
+        this.guardWaiters.delete(w);
+      };
       this.guardWaiters.add(w);
     });
   }
@@ -1765,13 +1900,24 @@ export class Orchestrator {
     const mine = new Promise((r) => { unlock = r; });
     const prev = this.launchChain;
     this.launchChain = prev.then(() => mine);
-    return prev.then(() => { let done = false; return () => { if (!done) { done = true; unlock(); } }; });
+    return prev.then(() => {
+      let done = false;
+      return () => {
+        if (!done) {
+          done = true;
+          unlock();
+        }
+      };
+    });
   }
 
   /** Inside the launch lock: wait until launchStaggerMs have passed since the previous worker launch. */
   async waitLaunchStagger() {
     const wait = this.lastLaunchAt + this.launchStaggerMs - Date.now();
-    if (this.lastLaunchAt && wait > 0) await new Promise((r) => { const t = setTimeout(r, wait); t.unref?.(); });
+    if (this.lastLaunchAt && wait > 0) await new Promise((r) => {
+      const t = setTimeout(r, wait);
+      t.unref?.();
+    });
   }
 
   pumpSlots() {
@@ -1779,13 +1925,21 @@ export class Orchestrator {
       const w = this.slotWaiters.shift();
       this.slotsInUse++;
       let released = false;
-      w.resolve(() => { if (released) return; released = true; this.slotsInUse--; this.pumpSlots(); });
+      w.resolve(() => {
+        if (released) return;
+        released = true;
+        this.slotsInUse--;
+        this.pumpSlots();
+      });
     }
   }
 
   /** Wait for a worker slot. Resolves to release(); rejects if cancelQueued() runs first. */
   acquireWorkerSlot(workerId = null) {
-    return new Promise((resolve, reject) => { this.slotWaiters.push({ resolve, reject, workerId }); this.pumpSlots(); });
+    return new Promise((resolve, reject) => {
+      this.slotWaiters.push({ resolve, reject, workerId });
+      this.pumpSlots();
+    });
   }
 
   /** Cancel ONE queued bee (Bees panel ×): it never starts. Returns true when it was still queued here. */
@@ -1806,25 +1960,30 @@ export class Orchestrator {
    * process tree now and immediately relaunch it (resuming its session when the CLI supports it) with the note.
    */
   async steer(workerId, { mode, text } = {}) {
-    if (!STEER_MODES.includes(mode)) throw Object.assign(new Error(`mode must be one of ${STEER_MODES.join(", ")}`), { status: 400 });
+    if (!STEER_MODES.includes(mode))
+      throw Object.assign(new Error(`mode must be one of ${STEER_MODES.join(", ")}`), { status: 400 });
     if (typeof text !== "string" || !text.trim()) throw Object.assign(new Error("text required"), { status: 400 });
-    if (Number.isFinite(STEER_TEXT_MAX) && text.length > STEER_TEXT_MAX) throw Object.assign(new Error(`text must be at most ${STEER_TEXT_MAX} characters`), { status: 400 });
+    if (Number.isFinite(STEER_TEXT_MAX) && text.length > STEER_TEXT_MAX)
+      throw Object.assign(new Error(`text must be at most ${STEER_TEXT_MAX} characters`), { status: 400 });
     const w = this.store.getWorker(workerId);
     if (!w || w.role === "queen") throw Object.assign(new Error("unknown bee"), { status: 404 });
     if (w.role === "direct") throw Object.assign(new Error("Direct model chat: send your next message in its thread instead (it queues until this reply finishes)"), { status: 409 });
-    if (this.userStopped.has(workerId)) throw Object.assign(new Error("this bee was stopped - it is never relaunched"), { status: 409 }); // v1.2.15
+    if (this.userStopped.has(workerId))
+      throw Object.assign(new Error("this bee was stopped - it is never relaunched"), { status: 409 }); // v1.2.15
     const note = text.trim();
     const queued = this.queuedIds.has(workerId) && QUEUED_STATUSES.includes(w.status);
     const active = this.activeWorkers.has(workerId) && w.status === "working";
     if (mode === "append") {
-      if (!queued) throw Object.assign(new Error("append only works on a queued bee (use followup or interrupt for a buzzing bee)"), { status: 409 });
+      if (!queued)
+        throw Object.assign(new Error("append only works on a queued bee (use followup or interrupt for a buzzing bee)"), { status: 409 });
       const list = [...(this.steerNotes.get(workerId) || []), note];
       this.steerNotes.set(workerId, list);
       this.safeUpsertWorker({ id: workerId, steering: list });
       this.emit("orchestrator", { threadId: w.threadId, phase: "steer", mode, workerId });
       return { ok: true, mode, workerId, status: w.status, notes: list.length };
     }
-    if (!active) throw Object.assign(new Error(`${mode} only works on a buzzing bee${queued ? " (use append for a queued bee)" : ""}`), { status: 409 });
+    if (!active)
+      throw Object.assign(new Error(`${mode} only works on a buzzing bee${queued ? " (use append for a queued bee)" : ""}`), { status: 409 });
     if (mode === "followup") {
       const list = [...(this.followups.get(workerId) || []), note];
       this.followups.set(workerId, list);
@@ -1835,12 +1994,19 @@ export class Orchestrator {
     this.interrupts.set(workerId, [...(this.interrupts.get(workerId) || []), note]);
     this.emit("orchestrator", { threadId: w.threadId, phase: "steer", mode, workerId });
     let stopped = { ok: false };
-    try { stopped = (await this.runners.stopRun?.(this.runIdOf.get(workerId) || w.runId || workerId)) || { ok: false }; } catch (e) { stopped = { ok: false, error: String(e?.message || e) }; }
+    try {
+      stopped = (await this.runners.stopRun?.(this.runIdOf.get(workerId) || w.runId || workerId)) || { ok: false };
+    } catch (e) {
+      stopped = { ok: false, error: String(e?.message || e) };
+    }
     return { ok: true, mode, workerId, status: "relaunching", stopped: Boolean(stopped.ok) };
   }
 
   /** Drop pending follow-ups / interrupts (the user pressed Stop on that bee). */
-  dropSteer(workerId) { this.followups.delete(workerId); this.interrupts.delete(workerId); }
+  dropSteer(workerId) {
+    this.followups.delete(workerId);
+    this.interrupts.delete(workerId);
+  }
 
   /** Next steering note for a finished run: interrupts first, then queued follow-ups. */
   takeSteer(workerId) {
@@ -1920,7 +2086,9 @@ export class Orchestrator {
     if (typeof text !== "string") return text;
     const { cleanText, suggestion } = extractNextSuggestion(text);
     if (threadId && this.suggestionsOn() && typeof this.store.setThreadSuggestion === "function") {
-      try { this.store.setThreadSuggestion(threadId, suggestion || null); } catch { /* a missing / deleted thread: nothing to store */ }
+      try {
+        this.store.setThreadSuggestion(threadId, suggestion || null);
+      } catch { /* a missing / deleted thread: nothing to store */ }
     }
     return cleanText;
   }
@@ -1934,7 +2102,12 @@ export class Orchestrator {
     const before = this.store.getMessages(threadId);
     const next = compactMessages(before);
     if (next === before || next.length >= before.length) return null;
-    try { this.store.setMessages(threadId, next); } catch (e) { this.emit("error", { threadId, error: `auto-compact not saved: ${String(e?.message || e)}` }); return null; }
+    try {
+      this.store.setMessages(threadId, next);
+    } catch (e) {
+      this.emit("error", { threadId, error: `auto-compact not saved: ${String(e?.message || e)}` });
+      return null;
+    }
     const after = await this.threadContext(threadId, { project });
     const notice = { threadId, phase: "auto_compact", compactedCount: next[0]?.meta?.compactedCount || 0, beforeTokens: ctx.usedTokens, afterTokens: after.usedTokens, limitTokens: ctx.limitTokens };
     this.emit("orchestrator", notice);
@@ -1953,12 +2126,18 @@ export class Orchestrator {
     const thread = this.store.getThread(threadId);
     if (!thread) throw Object.assign(new Error("unknown thread"), { status: 404 });
     const project = this.projectFor(thread);
-    if (!project?.path) throw Object.assign(new Error("Draft to notes.md needs a project (select one first)"), { status: 400 });
+    if (!project?.path)
+      throw Object.assign(new Error("Draft to notes.md needs a project (select one first)"), { status: 400 });
     const slash = parseSlash(text);
     // v1.2.6: no one-shot slash -> the thread's pinned Direct model drafts the note (exact CLI + model + effort)
     const dm = !slash.provider ? thread.directModel : null;
-    if (dm?.providerId) { slash.provider = dm.providerId; slash.model = dm.model || ""; slash.effort = slash.effort || dm.effort || null; }
-    if (!slash.provider || slash.queen) throw Object.assign(new Error("Draft to notes.md needs a worker model (Local, Qwen, G-Opus, Opus, Astra...), not Queen Bee"), { status: 400 });
+    if (dm?.providerId) {
+      slash.provider = dm.providerId;
+      slash.model = dm.model || "";
+      slash.effort = slash.effort || dm.effort || null;
+    }
+    if (!slash.provider || slash.queen)
+      throw Object.assign(new Error("Draft to notes.md needs a worker model (Local, Qwen, G-Opus, Opus, Astra...), not Queen Bee"), { status: 400 });
     if (this.mode(threadId) === "readonly") throw Object.assign(new Error("Read-Only conversation: notes.md is not written"), { status: 409 });
     const note = slash.text.trim();
     if (!note) throw Object.assign(new Error("text required"), { status: 400 });
@@ -1990,12 +2169,15 @@ export class Orchestrator {
     const answer = r.ok ? String(r.text || "").trim() : "";
     const providerId = r.providerId || slash.provider;
     let saved;
-    try { saved = appendNote(project.path, formatNoteEntry({ note, answer: answer || (r.blocked ? `(worker not started: ${r.reason})` : `(worker unavailable: ${r.error || "no answer"})`), providerId })); } catch (e) {
+    try {
+      saved = appendNote(project.path, formatNoteEntry({ note, answer: answer || (r.blocked ? `(worker not started: ${r.reason})` : `(worker unavailable: ${r.error || "no answer"})`), providerId }));
+    } catch (e) {
       this.store.addMessage(threadId, { role: "system", text: `notes.md not written: ${String(e?.message || e)}` });
       this.emit("orchestrator", { threadId, phase: "done", ok: false });
       return { ok: false, error: String(e?.message || e) };
     }
-    if (answer) this.store.addMessage(threadId, { role: "worker", text: answer, meta: { workerId: r.workerId || null, providerId, ok: true, draftToNotes: true } });
+    if (answer)
+      this.store.addMessage(threadId, { role: "worker", text: answer, meta: { workerId: r.workerId || null, providerId, ok: true, draftToNotes: true } });
     this.store.addMessage(threadId, { role: "system", text: `📝 Added to notes.md (${saved.pending} pending for Queen Bee)`, meta: { draftToNotes: true, notesPath: saved.path, pending: saved.pending } });
     this.emit("notes", { projectId: project.id, ...notesStatus(project.path) });
     this.emit("orchestrator", { threadId, phase: "done", ok: true });
@@ -2029,7 +2211,8 @@ export class Orchestrator {
    */
   noteAuthFailure(provider, res) {
     try {
-      if (!this.onAuthError || !provider?.cli || !res || res.ok || res.stopped || res.timedOut) return false; // v2.8.3: a hung script is no sign-in problem
+      if (!this.onAuthError || !provider?.cli || !res || res.ok || res.stopped || res.timedOut)
+        return false; // v2.8.3: a hung script is no sign-in problem
       const text = `${res.error || ""}\n${res.stderr || ""}`;
       if (!looksLikeAuthError(text)) return false;
       this.onAuthError({ cli: provider.cli, providerId: provider.id });
@@ -2069,7 +2252,8 @@ export class Orchestrator {
       const actualModel = hasModel ? (model || provider.model || "") : (provider.model || "");
       const runStartedAt = Date.now();
       this.safeUpsertWorker({ id: workerId, threadId, providerId: provider.id, model: actualModel, role, task, readOnly: Boolean(readOnly), effort: effort && effort !== NO_EFFORT ? effort : null, status: "working", startedAt: runStartedAt, ...(record || {}) });
-      let handle; let streamFilter = null;
+      let handle;
+      let streamFilter = null;
       // v1.2.26 audit R2: one streaming scrubber per run - a key split across two text deltas is caught (sliding tail),
       // and the held tail is flushed before any non-text event and when the run ends.
       // v1.2.26 audit R3: the stored secrets let softFlush() recognise a held half of one (never stored by the scrubber)
@@ -2084,13 +2268,19 @@ export class Orchestrator {
           const now = Date.now();
           noteActivity(act, ev, now);
           activity = { startedAt: act.startedAt, lastActivityAt: act.lastActivityAt, lastActivityText: act.lastActivityText, stallAfterSec: WORKER_STALL_SEC };
-          if (shouldPersistActivity(act, now)) { act.persistedAt = now; this.safeUpsertWorker({ id: workerId, lastActivityAt: act.lastActivityAt, lastActivityText: act.lastActivityText }); }
+          if (shouldPersistActivity(act, now)) {
+            act.persistedAt = now;
+            this.safeUpsertWorker({ id: workerId, lastActivityAt: act.lastActivityAt, lastActivityText: act.lastActivityText });
+          }
         }
         this.emit("worker_event", { workerId, threadId, providerId: provider.id, model: actualModel, role, event: ev, ...(activity ? { activity } : {}) });
       };
       let streamEnded = false;
       let runAccount = null;
-      const flushText = () => { const rest = textScrub.flush(); if (rest) emitEv({ type: "text", text: rest }); };
+      const flushText = () => {
+        const rest = textScrub.flush();
+        if (rest) emitEv({ type: "text", text: rest });
+      };
       try {
         // v1.3.8: agy.exe (Gemini 4 Neon / Google Claude) strictly gates ReadFile to cwd + --add-dir in headless
         // read-only mode. Whenever the prompt or thread has attached images saved under <dataDir>/attachments,
@@ -2144,7 +2334,14 @@ export class Orchestrator {
         return restIfEmpty({ ok: false, text: "", steps: [], error: String(e?.message || e), providerId: provider.id });
       }
       this.runIdOf.set(workerId, handle.runId); // v1.2.15: Stop always targets the live run
-      if (typeof onHandle === "function") { try { onHandle(handle); } catch (e) { void Promise.resolve(this.runners.stopRun?.(handle.runId, { confirm: true })).catch(() => {}); this.emit("error", { threadId, error: `untracked run stopped: ${String(e?.message || e)}` }); } }
+      if (typeof onHandle === "function") {
+        try {
+          onHandle(handle);
+        } catch (e) {
+          void Promise.resolve(this.runners.stopRun?.(handle.runId, { confirm: true })).catch(() => {});
+          this.emit("error", { threadId, error: `untracked run stopped: ${String(e?.message || e)}` });
+        }
+      }
       this.safeUpsertWorker({ id: workerId, runId: handle.runId, pid: handle.pid });
       let res;
       try { res = await handle.promise; } catch (e) {
@@ -2153,7 +2350,8 @@ export class Orchestrator {
       streamEnded = true; flushText(); // v1.2.26 audit R2: release the scrubber's held tail at stream end
       // Never persist / review a secret a worker happened to print (e.g. a stored Anthropic API key).
       res = { ...res };
-      for (const k of ["text", "error", "stderr", "lastTool"]) if (typeof res[k] === "string") res[k] = this.scrub(res[k]);
+      for (const k of ["text", "error", "stderr", "lastTool"])
+        if (typeof res[k] === "string") res[k] = this.scrub(res[k]);
       if (Array.isArray(res.steps)) res.steps = scrubDeep(res.steps, this.scrub);
       if (this.userStopped.has(workerId)) res = { ...res, ok: false, stopped: true, userStopped: true };
       this.noteAuthFailure(provider, res);
@@ -2181,7 +2379,8 @@ export class Orchestrator {
       if (role === "queen" || role === "direct") this.trackQueen(threadId, workerId, false);
       this.activeWorkers.delete(workerId);
       this.heavyWorkers.delete(workerId);
-      if (role !== "queen") this.wakeGuardWaiters(); // a finished worker / direct chat may free RAM / GPU / the heavy slot
+      if (role !== "queen")
+        this.wakeGuardWaiters(); // a finished worker / direct chat may free RAM / GPU / the heavy slot
     }
   }
 
@@ -2193,23 +2392,35 @@ export class Orchestrator {
    * v2.8.0: a bee or Lead writes about code, so its answer text (`prose`) never counts: only the CLI's error and stderr do.
    */
   noteUnsupportedModel({ provider, model, explicit = false, tiered = false, prose = !tiered, res, threadId = null } = {}) {
-    if (!res || res.ok || res.stopped || res.timedOut || !provider?.id || typeof model !== "string" || !model || explicit) return null;
+    if (!res || res.ok || res.stopped || res.timedOut || !provider?.id || typeof model !== "string" || !model || explicit)
+      return null;
     const source = provider.modelSource || provider.modelResolution?.source || null;
-    if (!tiered && (source !== "latest" || (provider.model || "") !== model)) return null; // v2.8.0: tiered = the model Hivemind chose for the task
+    if (!tiered && (source !== "latest" || (provider.model || "") !== model))
+      return null; // v2.8.0: tiered = the model Hivemind chose for the task
     if (!looksLikeUnsupportedModel(`${res.error || ""}\n${String(res.stderr || "").slice(-4000)}\n${prose ? String(res.text || "").slice(-2000) : ""}`)) return null;
     const seat = String(provider.id).split(":")[0];
     let mu = null;
     try { mu = typeof this.modelUpdates === "function" ? this.modelUpdates() : this.modelUpdates; } catch { mu = null; }
     let suppressed = false;
-    try { suppressed = mu?.suppress?.(seat, model) !== false && typeof mu?.suppress === "function"; } catch { suppressed = false; }
+    try {
+      suppressed = mu?.suppress?.(seat, model) !== false && typeof mu?.suppress === "function";
+    } catch {
+      suppressed = false;
+    }
     let next = null;
-    try { next = (this.getCachedProviders ? this.getCachedProviders() : null)?.[provider.id] || null; } catch { next = null; }
+    try {
+      next = (this.getCachedProviders ? this.getCachedProviders() : null)?.[provider.id] || null;
+    } catch {
+      next = null;
+    }
     const retryModel = next && typeof next.model === "string" && next.model && next.model !== model ? next.model : null;
     const retryLabel = retryModel ? String(next.label || retryModel).split(" · ").pop() : null;
     const suggestion = retryLabel ? `Retry with ${retryLabel}` : "Retry with another model";
     const info = { seat, providerId: provider.id, model, suppressed, retryModel, suggestion };
     if (threadId) {
-      try { this.store.addMessage(threadId, { role: "system", text: `${provider.label || seat} rejected ${model} (the installed CLI does not support it yet). It is skipped for this session — ${suggestion}.`, meta: { unsupportedModel: info } }); } catch { /* notice only */ }
+      try {
+        this.store.addMessage(threadId, { role: "system", text: `${provider.label || seat} rejected ${model} (the installed CLI does not support it yet). It is skipped for this session — ${suggestion}.`, meta: { unsupportedModel: info } });
+      } catch { /* notice only */ }
     }
     this.emit("orchestrator", { threadId, phase: "model_unsupported", providerId: provider.id, ...info });
     return info;
@@ -2218,14 +2429,21 @@ export class Orchestrator {
   /** v2.4 Wave C2: the pooled account for this run (null = the CLI's default login; always null with 0-1 accounts). */
   pickRunAccount(providerId, threadId, resuming = false) {
     let pool = null;
-    try { pool = typeof this.accountPool === "function" ? this.accountPool() : this.accountPool; } catch { pool = null; }
+    try {
+      pool = typeof this.accountPool === "function" ? this.accountPool() : this.accountPool;
+    } catch {
+      pool = null;
+    }
     if (!pool) return null;
     const probe = selectRunAccount(providerId, pool, {});
     if (!probe) return null;
     const key = threadId ? `${threadId}:${probe.provider}` : null;
     const sticky = resuming && key ? this.runAccounts.get(key) : null;
     const pick = sticky ? (selectRunAccount(providerId, pool, { stickyAccountId: sticky }) || probe) : probe;
-    if (key) { this.runAccounts.set(key, pick.account.id); if (this.runAccounts.size > 2000) this.runAccounts.delete(this.runAccounts.keys().next().value); }
+    if (key) {
+      this.runAccounts.set(key, pick.account.id);
+      if (this.runAccounts.size > 2000) this.runAccounts.delete(this.runAccounts.keys().next().value);
+    }
     return { ...pick, pool };
   }
 
@@ -2261,7 +2479,10 @@ export class Orchestrator {
     const mine = new Promise((r) => { release = r; });
     const tail = prev.then(() => mine);
     this.queenLocks.set(threadId, tail);
-    return prev.then(fn).finally(() => { release(); if (this.queenLocks.get(threadId) === tail) this.queenLocks.delete(threadId); });
+    return prev.then(fn).finally(() => {
+      release();
+      if (this.queenLocks.get(threadId) === tail) this.queenLocks.delete(threadId);
+    });
   }
 
   async runQueenUnlocked(opts) {
@@ -2272,7 +2493,8 @@ export class Orchestrator {
     // v1.2.32 Fast Coordinator vs Deep Queen: a "fast" turn runs on the coordinator slot (read-only, its own model /
     // effort); when that seat is unusable (SAVE / missing / capped) the turn quietly escalates to Deep Queen.
     let tierInfo = tier && typeof tier === "object" ? { ...tier } : null;
-    let pick = null; let runModel = null;
+    let pick = null;
+    let runModel = null;
     if (tierInfo?.tier === "fast" && !manualProvider) {
       const cp = pickCoordinator(st, this.coordinatorSlot());
       // v2.4.1 (WRK-17): never cold-switch a thread off its warm resumed Deep Queen session onto a Fast Coordinator
@@ -2287,23 +2509,29 @@ export class Orchestrator {
             sessionFor: (runner) => this.store.cliSessionFor(threadId, runner),
             directTurnsSinceQueen: Boolean(this.directTurnsSinceQueen(threadId)),
           });
-          if (tierInfo.tier === "deep" && !explicitEffort) effort = deepPick.effort === null ? NO_EFFORT : (deepPick.effort || "high");
+          if (tierInfo.tier === "deep" && !explicitEffort)
+            effort = deepPick.effort === null ? NO_EFFORT : (deepPick.effort || "high");
         }
       }
       if (tierInfo.tier === "fast") { // otherwise: stays on the warm Deep Queen session (pick below)
-        if (cp.ok) { pick = cp; runModel = cp.model || ""; effort = cp.effort || NO_EFFORT; }
-        else tierInfo = { tier: "deep", reason: `${cp.reason} -> Deep Queen` };
+        if (cp.ok) {
+          pick = cp;
+          runModel = cp.model || "";
+          effort = cp.effort || NO_EFFORT;
+        } else tierInfo = { tier: "deep", reason: `${cp.reason} -> Deep Queen` };
       }
     }
     if (!pick) {
       pick = pickForTask("queen", st, { manual: manualProvider, queenSlot: manualProvider ? null : this.queenSlot() }); // allowed under end_now: the Queen is read-only
       if (pick.ok) {
         if (typeof pick.model === "string" && pick.model) runModel = pick.model;
-        if (!explicitEffort) effort = pick.effort === null ? NO_EFFORT : (typeof pick.effort === "string" && pick.effort ? pick.effort : "high");
+        if (!explicitEffort)
+          effort = pick.effort === null ? NO_EFFORT : (typeof pick.effort === "string" && pick.effort ? pick.effort : "high");
       }
     }
     if (!pick.ok) return { ok: false, error: pick.reason };
-    if (pick.warning && tierInfo) tierInfo.reason = tierInfo.reason ? `${tierInfo.reason} · ${pick.warning}` : pick.warning;
+    if (pick.warning && tierInfo)
+      tierInfo.reason = tierInfo.reason ? `${tierInfo.reason} · ${pick.warning}` : pick.warning;
     const shownEffort = effort === NO_EFFORT ? "" : effort;
     const shownModel = runModel || pick.provider?.model || "";
     if (tierInfo) tierInfo.label = tierInfo.tier === "fast"
@@ -2328,7 +2556,10 @@ export class Orchestrator {
     if (stored && !queenSessionCompatible({
       sessionTier: this.lastQueenTier(threadId), tier: tierInfo?.tier || null,
       sessionModel: pinnedModel, explicitModel: typeof runModel === "string" && runModel ? runModel : null,
-    })) { stored = null; pinnedModel = null; }
+    })) {
+      stored = null;
+      pinnedModel = null;
+    }
     const modelFor = (resume) => (resume && pinnedModel ? pinnedModel : runModel);
     const startedModel = (resume) => (resume && pinnedModel) || (typeof runModel === "string" && runModel) || pick.provider?.model || null;
     let lastRunModel = null; // the model the final run really used (recorded with its session id)
@@ -2361,11 +2592,16 @@ export class Orchestrator {
       session = { runner, resumed: false, fallback: true };
     }
     if (continuity && res.sessionId && (res.ok || String(res.text || "").trim())) {
-      try { this.store.setCliSession(threadId, runner, res.sessionId, lastRunModel); } catch (e) { this.emit("error", { threadId, error: `session id not saved: ${String(e?.message || e)}` }); }
+      try {
+        this.store.setCliSession(threadId, runner, res.sessionId, lastRunModel);
+      } catch (e) {
+        this.emit("error", { threadId, error: `session id not saved: ${String(e?.message || e)}` });
+      }
       session = { ...(session || { runner, resumed: false }), sessionId: res.sessionId, ...(lastRunModel ? { model: lastRunModel } : {}) };
     }
     const out = { ...res, providerId: pick.providerId, durationMs: Date.now() - t0, ...(session ? { session } : {}), ...(pick.warning ? { warning: pick.warning } : {}), ...(tierInfo ? { queenTier: tierInfo.tier, queenModel: tierInfo.label, tierReason: tierInfo.reason } : {}) };
-    if (typeof out.text === "string") out.text = out.stopped ? extractNextSuggestion(out.text).cleanText : this.takeSuggestion(threadId, out.text);
+    if (typeof out.text === "string")
+      out.text = out.stopped ? extractNextSuggestion(out.text).cleanText : this.takeSuggestion(threadId, out.text);
     if (out.stopped && !out.error) out.error = "stopped";
     if (!isUnusableQueenReply(out) || turn?.stopped) return out;
     // v1.2.34: never a silent blank Queen bubble. A Fast Coordinator that came back empty / denied / stalled hands the
@@ -2375,7 +2611,8 @@ export class Orchestrator {
     if (tierInfo?.tier === "fast") {
       const deep = pickForTask("queen", await this.routerState(), { queenSlot: this.queenSlot() });
       if (deep.ok && (deep.providerId !== pick.providerId || (runModel || pick.provider.model || "") !== (deep.model || deep.provider.model || ""))) {
-        if (threadId) this.store.addMessage(threadId, { role: "system", text: `Fast Coordinator (${this.coordinatorLabel()}) ${why}, so Deep Queen is taking over this turn.`, meta: { queenFallback: { from: pick.providerId, to: deep.providerId } } });
+        if (threadId)
+          this.store.addMessage(threadId, { role: "system", text: `Fast Coordinator (${this.coordinatorLabel()}) ${why}, so Deep Queen is taking over this turn.`, meta: { queenFallback: { from: pick.providerId, to: deep.providerId } } });
         this.emit("orchestrator", { threadId, phase: "queen_fallback", from: pick.providerId, to: deep.providerId });
         const res2 = await this.runQueenUnlocked({ ...opts, effort: explicitEffort || undefined, tier: { tier: "deep", reason: `Fast Coordinator ${why} -> Deep Queen` } });
         if (String(res2.text || "").trim() || res2.stopped) return res2;
@@ -2384,7 +2621,8 @@ export class Orchestrator {
     }
     if (String(out.text || "").trim()) {
       // a partial reply is still worth showing, but never without saying that it was cut off
-      if (threadId) this.store.addMessage(threadId, { role: "system", text: `${who} ${why}. The reply below may be incomplete.`, meta: { queenIncomplete: true } });
+      if (threadId)
+        this.store.addMessage(threadId, { role: "system", text: `${who} ${why}. The reply below may be incomplete.`, meta: { queenIncomplete: true } });
       return out;
     }
     const plainFailure = !out.ok && !out.stalled && !out.timedOut && !wasDenied(out);
@@ -2404,7 +2642,10 @@ export class Orchestrator {
   /** v2.5.0 (#10): the Queen tier ("fast" | "deep") of this thread's latest Queen reply, or null when unknown. */
   lastQueenTier(threadId) {
     const list = this.store.getMessages?.(threadId) || [];
-    for (let i = list.length - 1; i >= 0; i--) if (list[i]?.role === "queen") { const t = list[i].meta?.queenTier; return t === "fast" || t === "deep" ? t : null; }
+    for (let i = list.length - 1; i >= 0; i--) if (list[i]?.role === "queen") {
+      const t = list[i].meta?.queenTier;
+      return t === "fast" || t === "deep" ? t : null;
+    }
     return null;
   }
 
@@ -2444,7 +2685,9 @@ export class Orchestrator {
   slotLabel(s, { withSeat = true } = {}) {
     const catId = s.providerId === "fable" ? "claude" : s.providerId;
     let label = s.model || `${s.providerId} default`;
-    try { label = findCatalogModel(buildModelCatalog({ [catId]: { id: catId } }), { ...s, providerId: catId })?.label || label; } catch { /* raw id */ }
+    try {
+      label = findCatalogModel(buildModelCatalog({ [catId]: { id: catId } }), { ...s, providerId: catId })?.label || label;
+    } catch { /* raw id */ }
     const eff = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra" }[s.effort];
     return `${label}${eff ? ` ${eff}` : ""}${withSeat ? ` (${s.providerId})` : ""}`;
   }
@@ -2454,7 +2697,8 @@ export class Orchestrator {
 
   /** v1.2.32 / v2.5.4: Deep Queen label ("Opus 5.6 High", "Fable 5.2 High", or fallback seat label). */
   deepQueenLabel(providerId, effort, model = "") {
-    if (model) return this.slotLabel({ providerId: providerId === "fable" ? "claude" : providerId, model, effort }, { withSeat: false });
+    if (model)
+      return this.slotLabel({ providerId: providerId === "fable" ? "claude" : providerId, model, effort }, { withSeat: false });
     const eff = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra" }[effort] || "";
     return providerId === "fable" ? `Fable 5.2${eff ? ` ${eff}` : ""}` : `${providerId}${eff ? ` ${eff}` : ""}`;
   }
@@ -2491,7 +2735,8 @@ export class Orchestrator {
     // v1.2.30: scout bees always go to the Scout slot (Settings override honored, SAVE never bypassed)
     // v2.8.0: except a read / audit item that names Fable: no slot or order ever leads there, so it is always meant.
     const scout = !manual && isScoutItem(item);
-    if (scout && (item.role === "scout" || item.taskType === "scout" || !st.providers[item.provider]?.queenOnly)) return pickScout(st, this.scoutSlot(), { loop, exclude });
+    if (scout && (item.role === "scout" || item.taskType === "scout" || !st.providers[item.provider]?.queenOnly))
+      return pickScout(st, this.scoutSlot(), { loop, exclude });
     if (item.provider && !skip.has(item.provider)) {
       const p = st.providers[item.provider];
       const gate = protocolAllowsStart(st.protocol, st.activeCount, { maxWorkers: workerCap(st.safety || this.store.getSafety?.()) });
@@ -2499,7 +2744,8 @@ export class Orchestrator {
       const steerToSafePool = loop && st.safety?.preferSafePoolsForLoops === true && isConsumerClaude(p, st);
       if (p && p.available !== false && p.enabled !== false && p.needsApiKey !== true && p.needsSignIn !== true && p.prio !== "save" && !steerToSafePool) { // v1.2.22: never a CLI waiting on sign-in
         // Accept the suggestion unless it is exhausted; otherwise fall back to normal routing.
-        if (!isExhausted(p, "worker", st)) return { ok: true, providerId: p.id, provider: p, reason: `queen suggestion ${p.id}` };
+        if (!isExhausted(p, "worker", st))
+          return { ok: true, providerId: p.id, provider: p, reason: `queen suggestion ${p.id}` };
       }
     }
     const pick = scout ? pickScout(st, this.scoutSlot(), { loop, exclude }) : pickForTask(beeTaskType(item.taskType), st, { loop, exclude, specialty: item.specialty || null });
@@ -2583,14 +2829,20 @@ export class Orchestrator {
   /** v2.6.0: the sub-agent switches this codex.exe knows (an unknown one would make it refuse to start). */
   async subagentFeatures(provider) {
     if (provider?.runner !== "codex" || !provider.binPath) return [];
-    try { return await (this.runners.probeCodexSubagentFeatures || probeCodexSubagentFeatures)(provider.binPath); } catch { return []; }
+    try {
+      return await (this.runners.probeCodexSubagentFeatures || probeCodexSubagentFeatures)(provider.binPath);
+    } catch {
+      return [];
+    }
   }
 
   /** v1.2.34: live step checklist on the message that started this batch (3+ steps only, else null). */
   trackSteps(threadId, messageId, items, titles = []) {
     if (!messageId) return null;
     return createBatchChecklist({ items, titles, write: (stepChecklist) => {
-      try { this.store.updateMessageMeta(threadId, messageId, { stepChecklist }); } catch { /* the message was edited away: the work goes on */ }
+      try {
+        this.store.updateMessageMeta(threadId, messageId, { stepChecklist });
+      } catch { /* the message was edited away: the work goes on */ }
     } });
   }
 
@@ -2616,7 +2868,10 @@ export class Orchestrator {
       ].filter((x) => x !== "").join("\n");
     // v1.3.35: same hard per-CLI byte cap; the steering text at the end is kept
     const prompt = clipMiddleBytes(rawPrompt, cliPromptMaxBytes({ runner: pick?.provider?.runner || null, providerId: pick?.providerId || pick?.provider?.id || null }), { headShare: 0.3 });
-    if (studio) { const v = verifyDirective(prompt, studio.directive); if (!v.ok) return Promise.resolve(this.directiveRefusal(workerId, v.reason)); }
+    if (studio) {
+      const v = verifyDirective(prompt, studio.directive);
+      if (!v.ok) return Promise.resolve(this.directiveRefusal(workerId, v.reason));
+    }
     if (heavy) this.heavyWorkers.add(workerId);
     this.safeUpsertWorker({ id: workerId, endedAt: null, error: null, followups: this.followups.get(workerId)?.length || 0, lastSteer: step.kind });
     return this.runProvider({ provider: pick.provider, prompt, cwd: steerCwd, effort: item.effort, readOnly, role: "worker", workerId, threadId, imageRun: item.taskType === "image_gen", task: studio?.title || item.task, heavy, resume, web: item.web === true, addDirs: readOnly && !studio ? this.grantedFolders(threadId) : extraDirs, ...(studio ? this.studioRunOptions(item, project) : {}), ...beeModel(item, pick) });
@@ -2645,8 +2900,13 @@ export class Orchestrator {
     const p = pick?.provider;
     if (!p) return null;
     let entry = null;
-    try { entry = findCatalogModel(buildModelCatalog({ [p.id]: p }), { providerId: p.id, model: typeof item?.model === "string" ? item.model : (p.model || "") }); } catch { entry = null; }
-    if (entry) return entry.efforts.length ? (entry.efforts.includes("medium") ? "medium" : (entry.defaultEffort || entry.efforts[0])) : NO_EFFORT;
+    try {
+      entry = findCatalogModel(buildModelCatalog({ [p.id]: p }), { providerId: p.id, model: typeof item?.model === "string" ? item.model : (p.model || "") });
+    } catch {
+      entry = null;
+    }
+    if (entry)
+      return entry.efforts.length ? (entry.efforts.includes("medium") ? "medium" : (entry.defaultEffort || entry.efforts[0])) : NO_EFFORT;
     return ["claude", "codex", "agy"].includes(p.runner) ? "medium" : null;
   }
 
@@ -2656,15 +2916,26 @@ export class Orchestrator {
     const initialProtocol = this.store.getProtocol();
     const wtEnabled = this.worktreesAllowed(project);
     const inPlace = isInPlace(project);
-    if (rework) items = items.map((it) => (it ? { ...it, attempt: Math.max(2, Number(it.attempt) || 0) } : it)); // v2.8.0: a repeat gets the strongest Claude model
+    if (rework)
+      items = items.map((it) => (it ? { ...it, attempt: Math.max(2, Number(it.attempt) || 0) } : it)); // v2.8.0: a repeat gets the strongest Claude model
     // v1.3.20 Phase 1: group overlapping/linked writable items before launch and wire single-writer reviewer waits.
     const wave = planWave(items, { parallel: initialProtocol === "full_tilt", worktrees: wtEnabled });
     items = wave.planned;
     const singleWritableReuse = Boolean(reuseWorktree?.path && items.filter((it) => it && it.readOnly !== true).length === 1);
     // Per-planned-index completion signal so a read-only reviewer can wait for its writer BEFORE taking a worker slot.
     const settledSignals = items.map(() => {
-      let resolve; let done = false; let value = null;
-      const promise = new Promise((r) => { resolve = (v) => { if (!done) { done = true; value = v; r(v); } }; });
+      let resolve;
+      let done = false;
+      let value = null;
+      const promise = new Promise((r) => {
+        resolve = (v) => {
+          if (!done) {
+            done = true;
+            value = v;
+            r(v);
+          }
+        };
+      });
       return { promise, resolve, isDone: () => done, getValue: () => value };
     });
     const waitForDep = (targetIdx, workerId) => {
@@ -2673,17 +2944,26 @@ export class Orchestrator {
       return new Promise((resolve, reject) => {
         const entry = {
           workerId,
-          reject: (err) => { this.depWaiters.delete(entry); reject(err); },
+          reject: (err) => {
+            this.depWaiters.delete(entry);
+            reject(err);
+          },
         };
         this.depWaiters.add(entry);
-        sig.promise.then((val) => { this.depWaiters.delete(entry); resolve(val); });
+        sig.promise.then((val) => {
+          this.depWaiters.delete(entry);
+          resolve(val);
+        });
       });
     };
     const projKey = projectWriteKey(project);
     const reserveProjectWrite = (wid) => {
       if (!projKey) return;
       let set = this.activeProjectWrites.get(projKey);
-      if (!set) { set = new Set(); this.activeProjectWrites.set(projKey, set); }
+      if (!set) {
+        set = new Set();
+        this.activeProjectWrites.set(projKey, set);
+      }
       set.add(wid);
     };
     const releaseProjectWrite = (wid) => {
@@ -2695,12 +2975,18 @@ export class Orchestrator {
       this.wakeGuardWaiters();
     };
     // v1.2.32: tell the caller as each bee settles (pending = siblings of this batch still running or queued)
-    const settled = (r) => { if (typeof onSettled !== "function") return; try { onSettled(r, { pending: Math.max(0, items.length - results.length) }); } catch { /* never derail the batch */ } };
+    const settled = (r) => {
+      if (typeof onSettled !== "function") return;
+      try {
+        onSettled(r, { pending: Math.max(0, items.length - results.length) });
+      } catch { /* never derail the batch */ }
+    };
     const iso = this.isolationPlan(threadId, items, project);
     // v1.2.5 Wave 3 per-turn checkpoint: snapshot the project tree before writable bees run in it (git only, no-op else)
     let begun = null;
     const ensureCheckpoint = async () => {
-      if (begun || !this.checkpoints || !project?.path || inPlace) return begun; // v2.6.0: Checkpointed projects use file snapshots
+      if (begun || !this.checkpoints || !project?.path || inPlace)
+        return begun; // v2.6.0: Checkpointed projects use file snapshots
       try { begun = await this.checkpoints.begin(project.path); } catch { begun = null; }
       return begun;
     };
@@ -2708,10 +2994,15 @@ export class Orchestrator {
     if (this.checkpoints && project?.path && iso.anyWritable && !iso.allIsolated && !baseRef && !otherDirectAtStart) {
       await ensureCheckpoint();
     }
-    const stepDone = (workerId) => { const r = results[results.length - 1]; steps?.set(stepOf.get(workerId), resultStatus(r), workerId); }; // v1.2.34 live checklist
+    const stepDone = (workerId) => {
+      const r = results[results.length - 1];
+      steps?.set(stepOf.get(workerId), resultStatus(r), workerId);
+    }; // v1.2.34 live checklist
     const stepOf = new Map(); // workerId -> its row
     const blocked = (item, workerId, reason, userStopped = false, extra = null) => {
-      this.queuedIds.delete(workerId); this.cancelledIds.delete(workerId); this.steerNotes.delete(workerId);
+      this.queuedIds.delete(workerId);
+      this.cancelledIds.delete(workerId);
+      this.steerNotes.delete(workerId);
       this.safeUpsertWorker({ id: workerId, threadId, task: item.studio?.title || item.task, taskType: item.taskType, status: extra?.woundDown ? "stopped" : "blocked", error: reason, ...(userStopped ? { stoppedByUser: true, endedAt: Date.now() } : extra?.woundDown ? { endedAt: Date.now() } : {}) });
       results.push({ item, workerId, name: this.store.getWorker?.(workerId)?.name || null, ok: false, blocked: true, reason, ...(userStopped ? { userStopped: true } : {}), ...(extra || {}) });
       stepDone(workerId);
@@ -2728,15 +3019,24 @@ export class Orchestrator {
       if (!gateFor.ok) { blocked(item, workerId, gateFor.reason, false, { gateBlocked: true, gateCode: gateFor.code }); settledSignals[idx]?.resolve(results[results.length - 1] || null); return; }
       if (gateFor.mode === "read_only" && item.readOnly !== true) item = { ...item, readOnly: true };
       const heavy = isHeavyItem(item);
-      const t0 = Date.now(); let announced = null; let launch = null;
+      const t0 = Date.now();
+      let announced = null;
+      let launch = null;
       let guardWaited = 0; // v2.7.2: only time spent on a guard counts, not the wait for a free slot (long with many departments)
-      let release; let pick; let worktree = null; let holdsProjectWrite = false;
+      let release;
+      let pick;
+      let worktree = null;
+      let holdsProjectWrite = false;
       // v1.2.15: short readable name (the Queen's "name", else "<Task> bee <n>" numbered per thread)
       const name = cleanBeeName(item.name) || nextBeeName(this.store.state?.workers, threadId, item.taskType);
       // v1.2.2: a visible Queued bee record (steerable with mode "append" until it launches).
       this.queuedIds.add(workerId);
       this.safeUpsertWorker({ id: workerId, threadId, role: "worker", name, providerId: item.provider || null, task: item.studio?.title || item.task, taskType: item.taskType, effort: item.effort || null, readOnly: Boolean(item.readOnly), status: "queued", queuedAt: t0, ...(item.studio ? { deptId: item.studio.deptId ?? item.deptId ?? null, studioJobId: item.studio.jobId, studioTaskId: item.studio.taskId || null, attempt: item.studio.attempt } : item.deptId ? { deptId: item.deptId } : {}), ...(item.combinedReason ? { combinedReason: item.combinedReason } : {}) });
-      const done = () => { this.queuedIds.delete(workerId); this.cancelledIds.delete(workerId); this.steerNotes.delete(workerId); };
+      const done = () => {
+        this.queuedIds.delete(workerId);
+        this.cancelledIds.delete(workerId);
+        this.steerNotes.delete(workerId);
+      };
       // v1.2.15: cancelled (Bees ×), stopped (■ / chat-box Stop) or the whole turn stopped -> never launched
       const stopRequested = () => this.cancelledIds.has(workerId) || this.userStopped.has(workerId) || Boolean(turn?.stopped);
       const cleanupWorktree = async ({ forceDiscard = false } = {}) => {
@@ -2747,7 +3047,10 @@ export class Orchestrator {
         let out = { removed: false, preserved: true };
         try {
           if (typeof this.worktrees.removeSafe === "function") out = await this.worktrees.removeSafe(project.path, ownerId, { forceDiscard, ...(item.studio ? { baseRef } : {}) });
-          else { await this.worktrees.remove(project.path, ownerId); out = { removed: true, preserved: false }; }
+          else {
+            await this.worktrees.remove(project.path, ownerId);
+            out = { removed: true, preserved: false };
+          }
         } catch { /* preserve on error */ }
         if (out?.removed) {
           this.safeUpsertWorker({ id: workerId, worktreeRemovedAt: Date.now() });
@@ -2757,11 +3060,16 @@ export class Orchestrator {
       };
       const bail = async () => {
         await cleanupWorktree();
-        release?.(); release = null; done();
+        release?.();
+        release = null;
+        done();
         blocked(item, workerId, turn?.stopped ? "stopped by user" : "cancelled by user", true);
       };
       let finalResult = null;
-      const pushResult = (r) => { finalResult = r; results.push(r); };
+      const pushResult = (r) => {
+        finalResult = r;
+        results.push(r);
+      };
       // v1.3.20: read-only reviewer waiting on a single writer pauses BEFORE taking any worker slot.
       // v1.3.35: a build / ship job kept separate from its fix job (planWave waitForWriter) waits the same way.
       const validDep = (d) => Number.isInteger(d) && d >= 0 && d < items.length && d !== idx;
@@ -2770,19 +3078,25 @@ export class Orchestrator {
         : (item.waitForWriter === true ? [...new Set((Array.isArray(item.waitForIndices) ? item.waitForIndices : [item.waitForIndex]).filter(validDep))] : []);
       if (depIdxs.length) {
         if (stopRequested() || this.store.getProtocol() === "end_now") {
-          await bail(); settledSignals[idx]?.resolve(results[results.length - 1] || null); return;
+          await bail();
+          settledSignals[idx]?.resolve(results[results.length - 1] || null);
+          return;
         }
         this.safeUpsertWorker({ id: workerId, waitReason: "Waiting for writer bee to finish" });
         const deps = [];
         for (const d of depIdxs) {
           let depRes = null;
           try { depRes = await waitForDep(d, workerId); } catch {
-            await bail(); settledSignals[idx]?.resolve(results[results.length - 1] || null); return;
+            await bail();
+            settledSignals[idx]?.resolve(results[results.length - 1] || null);
+            return;
           }
           deps.push(depRes);
         }
         if (stopRequested() || this.store.getProtocol() === "end_now") {
-          await bail(); settledSignals[idx]?.resolve(results[results.length - 1] || null); return;
+          await bail();
+          settledSignals[idx]?.resolve(results[results.length - 1] || null);
+          return;
         }
         if (deps.some((depRes) => !depRes?.ok || depRes.blocked || depRes.stopped)) {
           done();
@@ -2795,14 +3109,37 @@ export class Orchestrator {
         if (depCwds.length === 1) item = { ...item, reviewCwd: depCwds[0] };
       }
       for (;;) {
-        if (stopRequested()) { await bail(); return; }
-        try { release = await this.acquireWorkerSlot(workerId); } catch (e) { release = null; if (stopRequested()) { await bail(); return; } done(); blocked(item, workerId, `not started: ${e.message}`); return; }
-        if (stopRequested()) { await bail(); return; }
-        if (this.store.getProtocol() === "end_now") { release(); blocked(item, workerId, "protocol end_now: no new work"); return; }
+        if (stopRequested()) {
+          await bail();
+          return;
+        }
+        try {
+          release = await this.acquireWorkerSlot(workerId);
+        } catch (e) {
+          release = null;
+          if (stopRequested()) {
+            await bail();
+            return;
+          }
+          done();
+          blocked(item, workerId, `not started: ${e.message}`);
+          return;
+        }
+        if (stopRequested()) {
+          await bail();
+          return;
+        }
+        if (this.store.getProtocol() === "end_now") {
+          release();
+          blocked(item, workerId, "protocol end_now: no new work");
+          return;
+        }
         // v2.1.4 pause-for-update: no new bee starts while an update waits; it is re-dispatched after the restart.
         if (this.updateHold) {
-          release(); done();
-          if (!item.studio) this.noteUpdateHeld(threadId, { bee: { task: item.task, name, taskType: item.taskType || "", providerId: item.provider || "", model: typeof item.model === "string" ? item.model : "", readOnly: Boolean(item.readOnly) } });
+          release();
+          done();
+          if (!item.studio)
+            this.noteUpdateHeld(threadId, { bee: { task: item.task, name, taskType: item.taskType || "", providerId: item.provider || "", model: typeof item.model === "string" ? item.model : "", readOnly: Boolean(item.readOnly) } });
           blocked(item, workerId, "held for the update restart: resumes automatically", false, { woundDown: true, updateHeld: true });
           return;
         }
@@ -2811,14 +3148,26 @@ export class Orchestrator {
         const unlock = await this.acquireLaunchLock();
         let g = { ok: true };
         try {
-          if (stopRequested()) { await bail(); return; }
+          if (stopRequested()) {
+            await bail();
+            return;
+          }
           await this.waitLaunchStagger();
-          if (stopRequested()) { await bail(); return; }
+          if (stopRequested()) {
+            await bail();
+            return;
+          }
           const curProto = this.store.getProtocol();
-          if (curProto === "end_now") { release(); blocked(item, workerId, "protocol end_now: no new work"); return; }
+          if (curProto === "end_now") {
+            release();
+            blocked(item, workerId, "protocol end_now: no new work");
+            return;
+          }
           // v1.3.0: mid-batch wind_down lets active bees finish cleanly without emitting spurious switch_protocol cards.
           if (!manual && curProto === "wind_down" && (initialProtocol === "full_tilt" || initialProtocol === "normal")) {
-            release(); blocked(item, workerId, "protocol wind_down: finishing active work, starting none", false, { woundDown: true }); return;
+            release();
+            blocked(item, workerId, "protocol wind_down: finishing active work, starting none", false, { woundDown: true });
+            return;
           }
           // v1.3.0: mid-batch full_tilt -> normal drains remaining queued bees sequentially instead of failing them!
           if (!manual && curProto === "normal" && this.activeWorkers.size >= 1) {
@@ -2829,18 +3178,29 @@ export class Orchestrator {
             // v2.8.4: a Studio picture never goes back to a Nano Banana that is cooling down (Gemini's text quota may be fine)
             const quotaOut = item.studio ? [...new Set([...this.quotaExcluded(), ...(item.taskType === "image_gen" && this.localImage?.coolingDown?.() ? ["gemini"] : [])])] : [];
             try { pick = await this.resolveWorker(item, { manual, loop: Orchestrator.isLoopItem(item, { manual, rework }), ...(quotaOut.length ? { exclude: quotaOut } : {}) }); } catch (e) { release(); done(); throw e; }
-            if (stopRequested()) { await bail(); return; }
+            if (stopRequested()) {
+              await bail();
+              return;
+            }
             if (!pick.ok) {
               // If protocol switched to normal right during resolveWorker, serialize cleanly instead of failing.
               if (!manual && pick.blocked === "protocol" && this.store.getProtocol() === "normal" && this.activeWorkers.size >= 1) {
                 g = { ok: false, guard: "protocol_normal", reason: "protocol normal: waiting for active worker to finish" };
               } else if (!manual && pick.blocked === "protocol" && this.store.getProtocol() === "wind_down" && (initialProtocol === "full_tilt" || initialProtocol === "normal")) {
-                release(); blocked(item, workerId, pick.reason, false, { woundDown: true }); return;
+                release();
+                blocked(item, workerId, pick.reason, false, { woundDown: true });
+                return;
               } else {
                 // v2.9.0 (HST-12): a Studio picture without any generator pauses that one task, never the whole job, and nothing paid steps in
-                if (item.studio && item.taskType === "image_gen" && pick.blocked !== "protocol") { release(); blocked(item, workerId, `No picture generator is available: ${pick.reason}`, false, { blockedAsset: true, ...this.imageReset() }); return; }
+                if (item.studio && item.taskType === "image_gen" && pick.blocked !== "protocol") {
+                  release();
+                  blocked(item, workerId, `No picture generator is available: ${pick.reason}`, false, { blockedAsset: true, ...this.imageReset() });
+                  return;
+                }
                 const out = quotaOut.length && pick.blocked !== "protocol" ? this.quotaExhaustedReason("this task") || `Quota exhausted on every seat that may take this task (${pick.reason})` : null;
-                release(); blocked(item, workerId, out || pick.reason, false, out ? { quotaExhausted: true } : null); return;
+                release();
+                blocked(item, workerId, out || pick.reason, false, out ? { quotaExhausted: true } : null);
+                return;
               }
             }
           }
@@ -2849,8 +3209,15 @@ export class Orchestrator {
             this.safeUpsertWorker({ id: workerId, scout: true, providerId: pick.providerId, readOnly: true, ...(typeof pick.model === "string" && pick.model ? { model: pick.model } : {}) });
           }
           if (g?.ok !== false && this.checkGuards) {
-            try { g = await this.checkGuards({ isLocal: pick.provider?.tier === "local", isHeavy: heavy, isGpu: isGpuItem(item), heavyActive: this.heavyActive(), provider: pick.provider, item }); } catch { g = { ok: true }; }
-            if (stopRequested()) { await bail(); return; }
+            try {
+              g = await this.checkGuards({ isLocal: pick.provider?.tier === "local", isHeavy: heavy, isGpu: isGpuItem(item), heavyActive: this.heavyActive(), provider: pick.provider, item });
+            } catch {
+              g = { ok: true };
+            }
+            if (stopRequested()) {
+              await bail();
+              return;
+            }
             // END NOW pressed while the (possibly slow) guard check ran: refuse to start.
             if (this.store.getProtocol() === "end_now") { release(); blocked(item, workerId, "protocol end_now: no new work (pressed during guard check)"); return; }
             if (g?.ok !== false && heavy && this.store.getSafety?.()?.singleHeavyTask !== false && this.heavyActive() >= 1) {
@@ -2860,7 +3227,9 @@ export class Orchestrator {
           if (g?.ok !== false) {
             const mode = this.mode(threadId);
             if (mode === "readonly" || (mode === "review" && !approved)) {
-              release(); blocked(item, workerId, "Conversation permission changed before dispatch"); return;
+              release();
+              blocked(item, workerId, "Conversation permission changed before dispatch");
+              return;
             }
             // v1.2.5 Wave 3 + v1.3.0 per-project write lock: parallel writable bees OR concurrent threads targeting
             // the same project.path isolate via git worktree (or serialize cleanly when worktrees are unavailable/off).
@@ -2873,22 +3242,38 @@ export class Orchestrator {
               if (singleWritableReuse && reuseWorktree?.path && fs.existsSync(reuseWorktree.path)) {
                 worktree = { ...reuseWorktree, reused: true, ownerId: reuseWorktree.ownerId || reuseWorktree.workerId || workerId };
               } else {
-                try { worktree = await this.worktrees.create(project.path, workerId, baseRef ? { baseRef } : {}); } catch { worktree = null; wtCreateFailed = true; }
+                try {
+                  worktree = await this.worktrees.create(project.path, workerId, baseRef ? { baseRef } : {});
+                } catch {
+                  worktree = null;
+                  wtCreateFailed = true;
+                }
                 if (worktree) worktree = { ...worktree, ownerId: workerId };
               }
-              if (worktree) this.safeUpsertWorker({ id: workerId, worktree: { branch: worktree.branch, path: worktree.path, cwd: worktree.cwd, base: worktree.base, ownerId: worktree.ownerId || workerId, reused: Boolean(worktree.reused), projectId: project.id || null, createdAt: worktree.createdAt } });
+              if (worktree)
+                this.safeUpsertWorker({ id: workerId, worktree: { branch: worktree.branch, path: worktree.path, cwd: worktree.cwd, base: worktree.base, ownerId: worktree.ownerId || workerId, reused: Boolean(worktree.reused), projectId: project.id || null, createdAt: worktree.createdAt } });
               if (this.store.getProtocol() === "end_now") {
                 await cleanupWorktree();
-                release(); blocked(item, workerId, "protocol end_now: no new work"); return;
+                release();
+                blocked(item, workerId, "protocol end_now: no new work");
+                return;
               }
-              if (stopRequested()) { await bail(); return; }
+              if (stopRequested()) {
+                await bail();
+                return;
+              }
             }
             if (wantsWt && !worktree && (iso.wants(item) || Boolean(baseRef) || otherDirectWriter)) {
               // v2.2.1 (WRK-11): worktrees.create() returns null on git failures (not only throws); verify whether
               // this is a real git repo and block rather than silently writing straight into the main project tree.
               let isGitRepo = wtCreateFailed;
               if (!isGitRepo && typeof this.worktrees?.list === "function") {
-                try { const lr = await this.worktrees.list(project.path); isGitRepo = Boolean(lr && !lr.noGit && lr.root); } catch { isGitRepo = true; }
+                try {
+                  const lr = await this.worktrees.list(project.path);
+                  isGitRepo = Boolean(lr && !lr.noGit && lr.root);
+                } catch {
+                  isGitRepo = true;
+                }
               }
               if (isGitRepo) {
                 release(); blocked(item, workerId, "could not create isolated git worktree — blocked unsafe write to main tree"); return;
@@ -2897,7 +3282,9 @@ export class Orchestrator {
             const isolationLost = this.studioIsolationLost(item, { writes, baseRef, worktree, project });
             if (isolationLost) { // v2.6.0 HST-04: never fall back to the project folder in the middle of an Isolated job
               await cleanupWorktree();
-              release(); blocked(item, workerId, isolationLost); return;
+              release();
+              blocked(item, workerId, isolationLost);
+              return;
             }
             if (writes && !worktree && otherDirectWriter) {
               // Non-git folder or useGitWorktrees=false: serialize direct writers on the same project.path.
@@ -2905,20 +3292,31 @@ export class Orchestrator {
             } else {
               if (writes && inPlace && !item.studio?.snapshotId) { // v2.6.0: no snapshot, no launch
                 const snap = await this.scopedSnapshot(project, { owns: item.owns, runId: workerId });
-                if (!snap.ok) { release(); blocked(item, workerId, `not started: this project uses the Checkpointed workspace and ${snap.message}`); return; }
+                if (!snap.ok) {
+                  release();
+                  blocked(item, workerId, `not started: this project uses the Checkpointed workspace and ${snap.message}`);
+                  return;
+                }
                 this.safeUpsertWorker({ id: workerId, snapshotId: snap.snapshotId });
               }
               if (item.studio) item = { ...item, disableFeatures: await this.subagentFeatures(pick.provider) };
               if (writes && !worktree) {
                 await ensureCheckpoint();
-                if (stopRequested()) { await bail(); return; }
+                if (stopRequested()) {
+                  await bail();
+                  return;
+                }
                 reserveProjectWrite(workerId);
                 holdsProjectWrite = true;
               }
               // v1.2.15: last check, synchronous with the launch below (no await in between)
               if (stopRequested()) {
-                if (holdsProjectWrite) { releaseProjectWrite(workerId); holdsProjectWrite = false; }
-                await bail(); return;
+                if (holdsProjectWrite) {
+                  releaseProjectWrite(workerId);
+                  holdsProjectWrite = false;
+                }
+                await bail();
+                return;
               }
               if (!manual && !item.effort) {
                 item = { ...item, effort: this.defaultEffort(item, pick) };
@@ -2936,7 +3334,8 @@ export class Orchestrator {
           }
         } finally { unlock(); }
         // Anti-lockup guard / protocol serialization / project write lock: give the slot back and wait.
-        release(); release = null;
+        release();
+        release = null;
         if (g.guard !== "protocol_normal" && g.guard !== "project_write_lock" && guardWaited >= this.guardMaxWaitMs) {
           blocked(item, workerId, `${g.reason} - gave up after ${Math.round(this.guardMaxWaitMs / 1000)} s`); return;
         }
@@ -2946,7 +3345,18 @@ export class Orchestrator {
           this.emit("orchestrator", { threadId, phase: "guard_wait", workerId, guard: g.guard, reason: g.reason });
         }
         const g0 = Date.now();
-        try { await this.waitForGuard({ workerId, guard: g.guard }); guardWaited += Date.now() - g0; } catch (e) { if (stopRequested()) { await bail(); return; } done(); blocked(item, workerId, `not started: ${e.message}`); return; }
+        try {
+          await this.waitForGuard({ workerId, guard: g.guard });
+          guardWaited += Date.now() - g0;
+        } catch (e) {
+          if (stopRequested()) {
+            await bail();
+            return;
+          }
+          done();
+          blocked(item, workerId, `not started: ${e.message}`);
+          return;
+        }
       }
       // every early return above already ran done(); a launched bee is no longer queued
       this.cancelledIds.delete(workerId);
@@ -2960,7 +3370,8 @@ export class Orchestrator {
         // - "error": do not retry or switch models — report back to Queen Bee.
         // v2.6.0: Studio counts and repeats its own attempts, so this second retry layer stays out of the way
         const canAutoRecover = () => !item.studio && !this.updateHold && !manual && !turn?.stopped && !this.userStopped.has(workerId) && ["full_tilt", "normal"].includes(this.store.getProtocol());
-        let retryAttempt = 0; let keptAttempt = null; // v2.8.3: the failed attempt's own worktree, when it holds edits
+        let retryAttempt = 0;
+        let keptAttempt = null; // v2.8.3: the failed attempt's own worktree, when it holds edits
         const resetAttemptWorktree = async () => {
           if (!worktree || worktree.reused || !this.worktrees || !project?.path) return true;
           const prevWt = worktree;
@@ -2971,7 +3382,11 @@ export class Orchestrator {
           retryAttempt++;
           const nextOwnerId = `${workerId}_r${retryAttempt}`;
           let fresh = null;
-          try { fresh = await this.worktrees.create(project.path, nextOwnerId, baseRef ? { baseRef } : {}); } catch { fresh = null; }
+          try {
+            fresh = await this.worktrees.create(project.path, nextOwnerId, baseRef ? { baseRef } : {});
+          } catch {
+            fresh = null;
+          }
           if (!fresh) {
             worktree = prevWt;
             return false;
@@ -3008,9 +3423,14 @@ export class Orchestrator {
         const postRetryKind = classifyWorkerFailure(res);
         if (failureKind !== "timeout" && (postRetryKind === "quota" || postRetryKind === "stall" || postRetryKind === "spawn_error") && canAutoRecover()) {
           const tried = [pick.providerId];
-          if (item.model !== undefined) item = { ...item, model: undefined }; // v2.8.0: a named model (Scout slot) belongs to the seat that just failed
+          if (item.model !== undefined)
+            item = { ...item, model: undefined }; // v2.8.0: a named model (Scout slot) belongs to the seat that just failed
           let nextPick = null;
-          try { nextPick = await this.resolveWorker(item, { manual: false, loop: Orchestrator.isLoopItem(item, { manual, rework }), exclude: tried }); } catch { nextPick = null; }
+          try {
+            nextPick = await this.resolveWorker(item, { manual: false, loop: Orchestrator.isLoopItem(item, { manual, rework }), exclude: tried });
+          } catch {
+            nextPick = null;
+          }
           if (nextPick?.ok && nextPick.providerId && nextPick.providerId !== pick.providerId && canAutoRecover()) {
             const failReason = oneLine(res.error || res.stderr || postRetryKind, 160);
             const prevProviderId = pick.providerId;
@@ -3039,7 +3459,11 @@ export class Orchestrator {
         for (let step; (step = this.takeSteer(workerId));) {
           if (this.store.getProtocol() === "end_now" || this.userStopped.has(workerId) || turn?.stopped) break;
           const lost = this.studioIsolationLost(item, { writes: item.readOnly !== true, baseRef, worktree, project });
-          if (lost) { res = { ...res, ok: false, blocked: true, reason: lost, error: lost }; this.safeUpsertWorker({ id: workerId, status: "blocked", error: lost }); break; }
+          if (lost) {
+            res = { ...res, ok: false, blocked: true, reason: lost, error: lost };
+            this.safeUpsertWorker({ id: workerId, status: "blocked", error: lost });
+            break;
+          }
           this.emit("orchestrator", { threadId, phase: "steer_run", workerId, mode: step.kind });
           const prevUsage = res.usage;
           const nextRes = await this.runSteered(item, pick, { workerId, threadId, project, manual, heavy, previous: res, step, worktree });
@@ -3055,15 +3479,21 @@ export class Orchestrator {
           res = { ...res, ok: false, blocked: true, blockedByWorker: true, reason: blockedQuestion, error: blockedQuestion };
           this.safeUpsertWorker({ id: workerId, status: "blocked", error: blockedQuestion });
         }
-        if (!userStopped && !res.stopped) this.postWorkerHandoffNotes(workerId, { threadId, item, text: res.text }); // v2.0.0 Int 5A
+        if (!userStopped && !res.stopped)
+          this.postWorkerHandoffNotes(workerId, { threadId, item, text: res.text }); // v2.0.0 Int 5A
         // v1.3.0 / v1.3.20 / v2.2.1 (WRK-10) worktree hygiene: ALWAYS record diffStat BEFORE pruning.
         // Only remove verified-empty (0-diff) non-reused worktrees; NEVER auto-delete non-empty or uninspectable
         // worktrees (even on stop, failure, user-stop, or update restart) so user/worker edits are never lost.
-        let wtMeta = null; let diffStat = null;
+        let wtMeta = null;
+        let diffStat = null;
         if (worktree && this.worktrees && project?.path) {
           const wtOwnerId = worktree.ownerId || workerId;
           let ds = null;
-          try { ds = await this.worktrees.diffStat(project.path, wtOwnerId, item.studio ? { baseRef } : {}); } catch { ds = null; }
+          try {
+            ds = await this.worktrees.diffStat(project.path, wtOwnerId, item.studio ? { baseRef } : {});
+          } catch {
+            ds = null;
+          }
           if (ds) diffStat = { stat: ds.stat, files: ds.files, empty: Boolean(ds.empty) };
           if (ds?.empty && !worktree.reused) {
             await cleanupWorktree();
@@ -3076,13 +3506,19 @@ export class Orchestrator {
         settled(results[results.length - 1]);
       } finally {
         if (holdsProjectWrite) releaseProjectWrite(workerId);
-        release(); this.inFlight.delete(workerId); this.followups.delete(workerId); this.interrupts.delete(workerId);
+        release();
+        this.inFlight.delete(workerId);
+        this.followups.delete(workerId);
+        this.interrupts.delete(workerId);
         this.releaseWorkerClaims(workerId); // v2.0.0 Int 5A
-        if (this.updateHold && this.workingCount() === 0) this.emit("orchestrator", { threadId, phase: "update_recheck", working: 0 });
+        if (this.updateHold && this.workingCount() === 0)
+          this.emit("orchestrator", { threadId, phase: "update_recheck", working: 0 });
         settledSignals[idx]?.resolve(finalResult);
       }
     };
-    const runOneSafe = async (item, idx) => { try { await runOne(item, idx); } finally { settledSignals[idx]?.resolve(null); } };
+    const runOneSafe = async (item, idx) => {
+      try { await runOne(item, idx); } finally { settledSignals[idx]?.resolve(null); }
+    };
     try {
       if (initialProtocol === "full_tilt") {
         // Parallel, but never more than maxParallelWorkers at once (the slot pool queues the rest).
@@ -3108,7 +3544,8 @@ export class Orchestrator {
         for (const w of o.workers) if (!warnByWorker.has(w.workerId)) warnByWorker.set(w.workerId, msg);
       }
       for (const c of audit.outOfClaim) {
-        if (!warnByWorker.has(c.workerId)) warnByWorker.set(c.workerId, `Edited outside claim: ${c.files[0]}${c.files.length > 1 ? ` (+${c.files.length - 1})` : ""}`);
+        if (!warnByWorker.has(c.workerId))
+          warnByWorker.set(c.workerId, `Edited outside claim: ${c.files[0]}${c.files.length > 1 ? ` (+${c.files.length - 1})` : ""}`);
       }
       for (const [wid, msg] of warnByWorker.entries()) this.safeUpsertWorker({ id: wid, overlapWarning: msg });
     }
@@ -3118,7 +3555,10 @@ export class Orchestrator {
         const turnIndex = Math.max(0, this.store.getMessages(threadId).filter((m) => m.role === "user").length - 1);
         cp = await this.checkpoints.end(begun, { turnIndex, projectId: project?.id || null });
         if (cp) pushCheckpoint(this.store, threadId, cp);
-      } catch (e) { cp = null; this.emit("error", { threadId, error: `checkpoint not saved: ${String(e?.message || e)}` }); }
+      } catch (e) {
+        cp = null;
+        this.emit("error", { threadId, error: `checkpoint not saved: ${String(e?.message || e)}` });
+      }
       if (cp) {
         results.checkpoint = cp;
         try {
@@ -3156,7 +3596,8 @@ export class Orchestrator {
   setUpdateHold(on) {
     const was = Boolean(this.updateHold);
     this.updateHold = on ? (this.updateHold || { since: Date.now() }) : null;
-    if (on && !was) Promise.resolve(this.localImage?.cancelAll?.("an update is waiting to restart Hivemind")).catch(() => {}); // v2.8.4
+    if (on && !was)
+      Promise.resolve(this.localImage?.cancelAll?.("an update is waiting to restart Hivemind")).catch(() => {}); // v2.8.4
     if (on && !was) Promise.resolve(this.jobRegistry?.stopAll?.("update_hold")).catch(() => {}); // v2.6.0: parked (written at once); only the user resumes
     if (!on) this.updateHeld.clear();
     if (was !== Boolean(on)) for (const tid of this.messageQueues.keys()) this.emitQueue(tid);
@@ -3190,7 +3631,8 @@ export class Orchestrator {
   captureUpdateResume({ reason = "graceful", includeLive = true, version = null } = {}) {
     const byThread = new Map();
     const entry = (tid) => {
-      if (!byThread.has(tid)) byThread.set(tid, { threadId: tid, turnKeys: new Set(), turns: [], bees: [], queued: [], held: false });
+      if (!byThread.has(tid))
+        byThread.set(tid, { threadId: tid, turnKeys: new Set(), turns: [], bees: [], queued: [], held: false });
       return byThread.get(tid);
     };
     const addTurn = (tid, key, text, options, stage = null) => {
@@ -3234,7 +3676,8 @@ export class Orchestrator {
     if (!stopRunning) return { stopped: 0 };
     const ids = new Set([...this.queuedIds, ...this.runIdOf.keys()]);
     for (const set of this.threadQueens.values()) for (const id of set) ids.add(id);
-    for (const w of this.store.state?.workers || []) if (w?.status === "working" || QUEUED_STATUSES.includes(w?.status)) ids.add(w.id);
+    for (const w of this.store.state?.workers || [])
+      if (w?.status === "working" || QUEUED_STATUSES.includes(w?.status)) ids.add(w.id);
     const res = await Promise.all([...ids].map((id) => this.stopWorker(id, { reason: "update" }).catch((e) => ({ ok: false, error: String(e?.message || e) }))));
     return { stopped: res.filter((r) => r?.ok && (r.stopped || r.cancelled)).length, errors: res.filter((r) => r && !r.ok && !r.notFound).map((r) => r.error) };
   }
@@ -3277,7 +3720,8 @@ export class Orchestrator {
       }
       const prompt = buildUpdateResumePrompt(t);
       const options = t.turns?.[0]?.options || {};
-      const n = (t.bees || []).length; const qn = (t.queued || []).length;
+      const n = (t.bees || []).length;
+      const qn = (t.queued || []).length;
       const what = [prompt ? (n ? `${n} bee${n === 1 ? "" : "s"}` : (t.turns?.[0]?.stage === "review" ? "the pending review" : "the interrupted turn")) : "", qn ? `${qn} queued message${qn === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ");
       const text = note || `Hivemind restarted for an update — automatically resuming ${what || "your work"}.`;
       try { this.store.addMessage(tid, { role: "system", text: proto === "end_now" ? `${text} END NOW is on, so it waits until you start work again.` : text, meta: { updateAutoResume: true } }); } catch { /* notice only */ }
@@ -3291,8 +3735,10 @@ export class Orchestrator {
           this.handleMessage(tid, prompt, options).catch((e) => this.emit("error", { threadId: tid, error: `update auto-resume failed: ${String(e?.message || e)}` }));
         }
       }
-      if (proto === "end_now" && this.messageQueues.get(tid)?.length) { this.heldQueues.add(tid); this.protocolHeldQueues.add(tid); }
-      else if (!prompt && !t.held) this.drainQueue(tid);
+      if (proto === "end_now" && this.messageQueues.get(tid)?.length) {
+        this.heldQueues.add(tid);
+        this.protocolHeldQueues.add(tid);
+      } else if (!prompt && !t.held) this.drainQueue(tid);
       this.emitQueue(tid);
       resumed.push(tid);
     }
@@ -3312,7 +3758,10 @@ export class Orchestrator {
     Promise.resolve(this.localImage?.cancelAll?.(reason)).catch(() => {}); // v2.8.4 (WRK-25): waiting and running renders too
     // v1.2.26 audit: really HOLD every thread's message queue. Before, each stopped turn's `finally` drained the next
     // queued message, so END NOW replayed every queued message one after another as fresh Queen turns.
-    for (const [tid, list] of this.messageQueues.entries()) if (list?.length) { this.heldQueues.add(tid); this.protocolHeldQueues.add(tid); }
+    for (const [tid, list] of this.messageQueues.entries()) if (list?.length) {
+      this.heldQueues.add(tid);
+      this.protocolHeldQueues.add(tid);
+    }
     for (const tid of new Set([...this.turns.keys(), ...this.messageQueues.keys()])) this.emitQueue(tid);
     for (const wid of this.activeWorkers) this.userStopped.add(wid);
     this.quotaPaused.clear();
@@ -3330,7 +3779,11 @@ export class Orchestrator {
       if (!this.heldQueues.has(tid)) continue;
       this.heldQueues.delete(tid);
       this.emitQueue(tid);
-      try { if (this.drainQueue(tid)) started.push(tid); } catch (e) { this.emit("error", { threadId: tid, error: `queued message not sent: ${String(e?.message || e)}` }); }
+      try {
+        if (this.drainQueue(tid)) started.push(tid);
+      } catch (e) {
+        this.emit("error", { threadId: tid, error: `queued message not sent: ${String(e?.message || e)}` });
+      }
     }
     return started;
   }
@@ -3349,15 +3802,20 @@ export class Orchestrator {
     let rs = null;
     try { rs = await this.routerState(); } catch { return { resumed: [] }; }
     const capReady = (taskType) => {
-      if (taskType === "scout" || taskType === "read" || taskType === "audit") return Boolean(pickScout(rs, this.scoutSlot())?.ok);
+      if (taskType === "scout" || taskType === "read" || taskType === "audit")
+        return Boolean(pickScout(rs, this.scoutSlot())?.ok);
       return Boolean(pickForTask(beeTaskType(taskType), rs)?.ok); // a paused review waits for the bees' 85 % cap, not the Queen's
     };
     const resumed = [];
     for (const [tid, entry] of [...this.quotaPaused.entries()]) {
       const th = this.store.getThread?.(tid);
-      if (!th) { this.quotaPaused.delete(tid); continue; }
+      if (!th) {
+        this.quotaPaused.delete(tid);
+        continue;
+      }
       // v1.2.26 audit: never release a queue the user held with Stop (submitMessage would clear the hold)
-      if (this.isThreadBusy(tid) || th.pendingApproval || this.heldQueues.has(tid) || this.hasPendingQuestions(tid) || this.hasPendingPermissions(tid)) continue;
+      if (this.isThreadBusy(tid) || th.pendingApproval || this.heldQueues.has(tid) || this.hasPendingQuestions(tid) || this.hasPendingPermissions(tid))
+        continue;
       const needed = Array.isArray(entry.taskTypes) && entry.taskTypes.length ? entry.taskTypes : ["code"];
       if (!needed.every(capReady)) continue;
       this.quotaPaused.delete(tid);
@@ -3369,7 +3827,9 @@ export class Orchestrator {
         this.emit("error", { threadId: tid, error: `quota auto-resume failed: ${String(e?.message || e)}` });
         continue;
       }
-      try { this.store.addMessage(tid, { role: "system", text: "Quota reset — automatically resuming paused work.", meta: { quotaAutoResume: true } }); } catch { /* notice only */ }
+      try {
+        this.store.addMessage(tid, { role: "system", text: "Quota reset — automatically resuming paused work.", meta: { quotaAutoResume: true } });
+      } catch { /* notice only */ }
       resumed.push(tid);
     }
     return { resumed };
@@ -3379,7 +3839,8 @@ export class Orchestrator {
   projectExtraFolders(project) {
     const out = [];
     for (const f of Array.isArray(project?.extraFolders) ? project.extraFolders : []) {
-      if (typeof f === "string" && !out.includes(f) && cleanPermissionPath(f, { dataDir: this.store.dataDir })) out.push(f);
+      if (typeof f === "string" && !out.includes(f) && cleanPermissionPath(f, { dataDir: this.store.dataDir }))
+        out.push(f);
     }
     return out;
   }
@@ -3389,8 +3850,12 @@ export class Orchestrator {
     const out = [];
     const t = threadId ? this.store.getThread?.(threadId) : null;
     const proj = t ? this.projectFor(t) : null;
-    for (const f of Array.isArray(proj?.extraFolders) ? proj.extraFolders : []) if (typeof f === "string" && !out.includes(f) && cleanPermissionPath(f, { dataDir: this.store.dataDir })) out.push(f);
-    for (const f of Array.isArray(t?.allowedFolders) ? t.allowedFolders : []) if (typeof f === "string" && !out.includes(f) && cleanPermissionPath(f, { dataDir: this.store.dataDir })) out.push(f);
+    for (const f of Array.isArray(proj?.extraFolders) ? proj.extraFolders : [])
+      if (typeof f === "string" && !out.includes(f) && cleanPermissionPath(f, { dataDir: this.store.dataDir }))
+        out.push(f);
+    for (const f of Array.isArray(t?.allowedFolders) ? t.allowedFolders : [])
+      if (typeof f === "string" && !out.includes(f) && cleanPermissionPath(f, { dataDir: this.store.dataDir }))
+        out.push(f);
     for (const f of this.sessionFolders.get(threadId) || []) if (!out.includes(f)) out.push(f);
     return out;
   }
@@ -3417,9 +3882,11 @@ export class Orchestrator {
   /** Is this request already satisfied (gate open), so no card is needed? */
   permissionSatisfied(threadId, r, retry) {
     const t = this.store.getThread?.(threadId);
-    if (r.kind === "web_search") return retry?.options?.webSearch === true || t?.permissionGrants?.webSearch === true || this.webOnce.has(threadId);
+    if (r.kind === "web_search")
+      return retry?.options?.webSearch === true || t?.permissionGrants?.webSearch === true || this.webOnce.has(threadId);
     if (r.kind === "switch_protocol") {
-      const target = permissionTargetProtocol(r); const cur = this.store.getProtocol();
+      const target = permissionTargetProtocol(r);
+      const cur = this.store.getProtocol();
       return target ? cur === target : !STOPPED_PROTOCOLS.includes(cur);
     }
     if (r.kind === "shell_run") return this.mode(threadId) !== "readonly";
@@ -3483,13 +3950,16 @@ export class Orchestrator {
    * session / this thread, Read-Only -> Request Review) and re-runs the blocked request. Nothing else is ever unlocked.
    */
   async respondPermission(threadId, messageId, decision) {
-    if (!["once", "always", "deny"].includes(decision)) throw Object.assign(new Error("decision must be once, always or deny"), { status: 400 });
+    if (!["once", "always", "deny"].includes(decision))
+      throw Object.assign(new Error("decision must be once, always or deny"), { status: 400 });
     const t = this.store.getThread?.(threadId);
     if (!t) throw Object.assign(new Error("unknown thread"), { status: 404 });
     const msg = (this.store.getMessages(threadId) || []).find((m) => m?.id === messageId);
     const perm = msg?.meta?.permission;
-    if (!perm || !PERMISSION_KINDS.includes(perm.kind)) throw Object.assign(new Error("no such permission request"), { status: 404 });
-    if (perm.status !== "pending") throw Object.assign(new Error(`this request was already ${perm.status}`), { status: 409 });
+    if (!perm || !PERMISSION_KINDS.includes(perm.kind))
+      throw Object.assign(new Error("no such permission request"), { status: 404 });
+    if (perm.status !== "pending")
+      throw Object.assign(new Error(`this request was already ${perm.status}`), { status: 409 });
     if (decision === "deny") {
       this.store.updateMessageMeta(threadId, messageId, { permission: { ...perm, status: "denied", resolvedAt: Date.now() } });
       this.notifyPermission({ type: "resolved", threadId, messageId, status: "denied" });
@@ -3501,7 +3971,8 @@ export class Orchestrator {
     const options = { ...retryOptions(perm.retry?.options) };
     if (perm.kind === "web_search") {
       options.webSearch = true;
-      if (decision === "always") this.store.updateThread(threadId, { permissionGrants: { ...(t.permissionGrants || {}), webSearch: true } });
+      if (decision === "always")
+        this.store.updateThread(threadId, { permissionGrants: { ...(t.permissionGrants || {}), webSearch: true } });
       else if (!perm.retry?.text) this.webOnce.add(threadId);
     } else if (perm.kind === "switch_protocol") {
       // v1.2.34: go to the protocol the card names (before: always Normal, so a Full Tilt card never did anything). A plain
@@ -3526,17 +3997,21 @@ export class Orchestrator {
     } else if (perm.kind === "folder_access") {
       const dir = cleanPermissionPath(perm.path, { dataDir: this.store.dataDir });
       if (!dir) throw Object.assign(new Error("that folder cannot be shared with Queen Bee (system, credential, root or Hivemind data folder)"), { status: 400 });
-      let ok = false; try { ok = Boolean(dir) && fs.statSync(dir).isDirectory(); } catch { ok = false; }
+      let ok = false;
+      try { ok = Boolean(dir) && fs.statSync(dir).isDirectory(); } catch { ok = false; }
       if (!ok) throw Object.assign(new Error("that folder does not exist any more"), { status: 400 });
       if (decision === "always") {
         const cur = Array.isArray(t.allowedFolders) ? t.allowedFolders.filter((f) => typeof f === "string") : [];
-        if (!cur.some((f) => insideFolder(dir, f))) this.store.updateThread(threadId, { allowedFolders: [...cur, dir].slice(-20) });
+        if (!cur.some((f) => insideFolder(dir, f)))
+          this.store.updateThread(threadId, { allowedFolders: [...cur, dir].slice(-20) });
       } else {
         const set = this.sessionFolders.get(threadId) || new Set();
-        set.add(dir); this.sessionFolders.set(threadId, set);
+        set.add(dir);
+        this.sessionFolders.set(threadId, set);
       }
     } else if (perm.kind === "shell_run") {
-      if (this.mode(threadId) === "readonly") this.store.setPermission(threadId, "review"); // every plan still needs approval
+      if (this.mode(threadId) === "readonly")
+        this.store.setPermission(threadId, "review"); // every plan still needs approval
     }
     this.store.updateMessageMeta(threadId, messageId, { permission: { ...perm, status: "allowed", scope: decision, resolvedAt: Date.now() } });
     this.notifyPermission({ type: "resolved", threadId, messageId, status: "allowed" });
@@ -3558,7 +4033,8 @@ export class Orchestrator {
       if (!this.hasPendingPermissions(threadId) && !this.hasPendingQuestions(threadId)) {
         this.drainQueue(threadId);
         // v2.6.2: no re-sent turn will end and wake a plan run that waited for this card, so it goes on from here
-        if (!perm.retry?.text && this.store.planRunForThread?.(threadId)?.status === "waiting") this.planTurnExit(threadId, { result: { ok: true } });
+        if (!perm.retry?.text && this.store.planRunForThread?.(threadId)?.status === "waiting")
+          this.planTurnExit(threadId, { result: { ok: true } });
       }
     }
     this.emitQueue(threadId);
@@ -3591,7 +4067,9 @@ export class Orchestrator {
   offerQuickLaunch(project, items) {
     let added = 0;
     for (const it of items || []) {
-      try { if (!this.store.addQuickLaunch(it, { baseDir: project?.path || null }).skipped) added++; } catch { /* unsafe or broken target */ }
+      try {
+        if (!this.store.addQuickLaunch(it, { baseDir: project?.path || null }).skipped) added++;
+      } catch { /* unsafe or broken target */ }
     }
     return added;
   }
@@ -3635,7 +4113,8 @@ export class Orchestrator {
         return { question: q.question, selected, ...(other ? { other } : {}) };
       });
       const replyText = formatQuestionAnswers(card.items, normAnswers);
-      if (!replyText) throw Object.assign(new Error("pick at least one option or enter a custom answer"), { status: 400 });
+      if (!replyText)
+        throw Object.assign(new Error("pick at least one option or enter a custom answer"), { status: 400 });
       return { normAnswers, replyText };
     };
     // v1.2.31: a picked answer like "Yes, start the bees" / "Go full tilt" is an explicit user go-ahead that may lift
@@ -3668,11 +4147,15 @@ export class Orchestrator {
     };
     if (change === true) {
       if (dismiss === true) throw Object.assign(new Error("cannot dismiss when changing an answer"), { status: 400 });
-      if (t.importedFrom || t.importedKey) throw Object.assign(new Error("cannot change answers in an imported chat"), { status: 403 });
-      if (this.mode(threadId) === "readonly" || t.readOnly === true) throw Object.assign(new Error("cannot change answers in a read-only thread"), { status: 403 });
+      if (t.importedFrom || t.importedKey)
+        throw Object.assign(new Error("cannot change answers in an imported chat"), { status: 403 });
+      if (this.mode(threadId) === "readonly" || t.readOnly === true)
+        throw Object.assign(new Error("cannot change answers in a read-only thread"), { status: 403 });
       if (t.pendingApproval) throw Object.assign(new Error("Resolve the pending plan first"), { status: 409 });
-      if (card.status !== "answered") throw Object.assign(new Error("only an answered choice card can be changed"), { status: 409 });
-      if (this.latestChoiceCardMessage(threadId)?.id !== messageId) throw Object.assign(new Error("only the latest choice card can be changed"), { status: 409 });
+      if (card.status !== "answered")
+        throw Object.assign(new Error("only an answered choice card can be changed"), { status: 409 });
+      if (this.latestChoiceCardMessage(threadId)?.id !== messageId)
+        throw Object.assign(new Error("only the latest choice card can be changed"), { status: 409 });
       const { normAnswers, replyText } = normalizeAnswers();
       lastNorm = normAnswers;
       this.store.updateMessageMeta(threadId, messageId, {
@@ -3687,7 +4170,8 @@ export class Orchestrator {
         ...(sub.queued ? { queued: true, queueId: sub.queueId, position: sub.position } : { queued: false, messageId: sub.messageId, stopped: 0 }),
       };
     }
-    if (card.status !== "pending") throw Object.assign(new Error(`these choices were already ${card.status}`), { status: 409 });
+    if (card.status !== "pending")
+      throw Object.assign(new Error(`these choices were already ${card.status}`), { status: 409 });
     if (dismiss === true) {
       this.store.updateMessageMeta(threadId, messageId, { questions: { ...card, status: "dismissed", resolvedAt: Date.now() } });
       this.emitQueue(threadId);
@@ -3723,7 +4207,9 @@ export class Orchestrator {
   /** v1.2.5 Wave 3: tie a turn's checkpoint to the message that shows its "↩ Undo changes" / "View turn diff" pills. */
   linkCheckpoint(threadId, cp, msg) {
     if (!cp || !msg?.id) return;
-    try { patchCheckpoint(this.store, threadId, cp.checkpointId, { msgId: msg.id }); } catch { /* the pill still works via meta */ }
+    try {
+      patchCheckpoint(this.store, threadId, cp.checkpointId, { msgId: msg.id });
+    } catch { /* the pill still works via meta */ }
   }
 
   /**
@@ -3786,9 +4272,13 @@ export class Orchestrator {
     const perWorker = Math.max(120, Math.min(this.reviewCharLimit, Math.floor((total - overhead) / n)));
     const blocks = results.map((r, i) => `${heads[i]}\n${r.blocked ? `Reason: ${oneLine(r.reason, Math.min(400, perWorker))}` : this.workerDigest(this.resultText(r), perWorker, r.workerId)}\n`);
     let bundle = [title, ...blocks, ...(cpStatBlock ? [cpStatBlock] : [])].join("\n");
-    if (bundle.length > total) { const note = "\n…[review bundle clipped to its size cap]…\n"; bundle = bundle.slice(0, total - note.length) + note; }
+    if (bundle.length > total) {
+      const note = "\n…[review bundle clipped to its size cap]…\n";
+      bundle = bundle.slice(0, total - note.length) + note;
+    }
     // v1.2.32: a whole-batch review says so up front (kept outside the size-capped results bundle)
-    if (failurePending == null) parts.push(`${CONSOLIDATED_REVIEW_MARK}: ${results.length} bee(s) of this batch finished${earlyReviewed ? ` (${earlyReviewed} more failed earlier and were already reviewed)` : ""}. Review them together in this one pass.`, "");
+    if (failurePending == null)
+      parts.push(`${CONSOLIDATED_REVIEW_MARK}: ${results.length} bee(s) of this batch finished${earlyReviewed ? ` (${earlyReviewed} more failed earlier and were already reviewed)` : ""}. Review them together in this one pass.`, "");
     parts.push(bundle);
     const auditBlock = formatAuditBlock(audit);
     if (auditBlock) parts.push("", auditBlock);
@@ -3818,7 +4308,8 @@ export class Orchestrator {
         "",
       );
     }
-    if (userStopped > 0) parts.push(`(${userStopped} more bee(s) of this turn were stopped by the user on purpose: do not redo or re-dispatch that work unless the user asks.)`, "");
+    if (userStopped > 0)
+      parts.push(`(${userStopped} more bee(s) of this turn were stopped by the user on purpose: do not redo or re-dispatch that work unless the user asks.)`, "");
     if (failurePending != null) {
       // v1.2.32: early failure review while the rest of the batch still runs
       parts.push(`## Early failure review`, `This bee failed while ${failurePending} sibling bee(s) of the same batch are still running or queued; they will come back to you in ONE consolidated review. Diagnose this failure now (root cause, what to retry). Any DISPATCH_PLAN here is offered to the user, never started automatically. Score only this bee.`, QUEEN_FORMAT, "", REVIEW_SCORES_FORMAT);
@@ -3840,7 +4331,8 @@ export class Orchestrator {
     if (!project?.plannedPath || !plannedOps?.ops?.length) return null;
     if (plannedOps.ops.some((o) => o?.op === "tick") && !productionGateOf(this.store).isOpen(project.id)) { // v2.9.0 (MTH-08): nothing counts as finished while the production gate is closed
       const ops = plannedOps.ops.filter((o) => o?.op !== "tick");
-      if (threadId) this.store.addMessage?.(threadId, { role: "system", text: "The plan items were not ticked: the production gate is still closed, so nothing counts as proven yet." });
+      if (threadId)
+        this.store.addMessage?.(threadId, { role: "system", text: "The plan items were not ticked: the production gate is still closed, so nothing counts as proven yet." });
       if (!ops.length) return null;
       plannedOps = { ...plannedOps, ops };
     }
@@ -3880,7 +4372,10 @@ export class Orchestrator {
     this.markBusy(threadId, 1);
     const exit = { turn, result: null, error: null };
     try { exit.result = await this.decideTurn(threadId, decision, id, turn); return exit.result; }
-    catch (e) { exit.error = e; throw e; }
+    catch (e) {
+      exit.error = e;
+      throw e;
+    }
     finally { this.endTurn(turn); this.markBusy(threadId, -1); this.drainQueue(threadId); this.planTurnExit(threadId, exit); }
   }
 
@@ -3889,7 +4384,8 @@ export class Orchestrator {
     // v2.1.4: text / options let an update restart resume this exact turn
     const turn = { id: randomUUID().slice(0, 8), threadId, stopped: false, startedAt: Date.now(), text, options };
     const set = this.turns.get(threadId) || new Set();
-    set.add(turn); this.turns.set(threadId, set);
+    set.add(turn);
+    this.turns.set(threadId, set);
     return turn;
   }
 
@@ -4009,8 +4505,10 @@ export class Orchestrator {
     const from = this.store.getProtocol();
     const stopped = STOPPED_PROTOCOLS.includes(from);
     let intent = null; // "start working"-style go-aheads only matter while work is stopped
-    if (stopped && options.chatStartIntent && typeof options.chatStartIntent === "object") intent = options.chatStartIntent;
-    else if (stopped && options.chatStartIntent === undefined && typeof options.chatText === "string") intent = detectChatStartIntent(options.chatText);
+    if (stopped && options.chatStartIntent && typeof options.chatStartIntent === "object")
+      intent = options.chatStartIntent;
+    else if (stopped && options.chatStartIntent === undefined && typeof options.chatText === "string")
+      intent = detectChatStartIntent(options.chatText);
     let change = null; // an order that names a protocol works from every protocol
     if (options.protocolChange !== undefined) change = options.protocolChange;
     else if (stopped || options.protocolApplied !== true) change = this.typedProtocolChange(options);
@@ -4061,7 +4559,8 @@ export class Orchestrator {
 
   /** v1.2.34: the protocol change a message the USER typed orders by name, or null (autonomous text never counts). */
   typedProtocolChange(options = {}) {
-    if (options.scheduled === true || options.autonomous === true || options.chatStartIntent !== undefined || typeof options.chatText !== "string") return null;
+    if (options.scheduled === true || options.autonomous === true || options.chatStartIntent !== undefined || typeof options.chatText !== "string")
+      return null;
     return detectProtocolChange(options.chatText);
   }
 
@@ -4090,7 +4589,9 @@ export class Orchestrator {
   }
 
   planNotice(threadId, text, status) {
-    try { this.store.addMessage(threadId, { role: "system", text, meta: { planRun: status } }); } catch { /* notice only */ }
+    try {
+      this.store.addMessage(threadId, { role: "system", text, meta: { planRun: status } });
+    } catch { /* notice only */ }
   }
 
   /**
@@ -4132,7 +4633,8 @@ export class Orchestrator {
     const project = this.store.getProject(projectId || this.store.state?.activeProjectId);
     if (!project) return { ok: false, reason: "no_project", message: "Open a project with a planned.md first." };
     const proto = this.store.getProtocol();
-    if (!["normal", "full_tilt"].includes(proto)) return { ok: false, reason: "protocol", message: `Start Work needs Normal or Full Tilt (now ${proto}).` };
+    if (!["normal", "full_tilt"].includes(proto))
+      return { ok: false, reason: "protocol", message: `Start Work needs Normal or Full Tilt (now ${proto}).` };
     const waves = this.planWaves(project.id);
     if (waves == null) return { ok: false, reason: "unreadable", message: "planned.md could not be read." };
     const index = waves.findIndex((w) => w.done < w.total);
@@ -4190,23 +4692,40 @@ export class Orchestrator {
     const run = this.store.planRunForThread?.(threadId);
     if (!run || !run.active || !PLAN_RUN_ARMED.includes(run.status)) return { action: "none" };
     const save = (patch) => this.store.setPlanRun(run.projectId, { ...run, ...patch });
-    const stop = (status, why, text) => { save({ active: false, status, reason: why }); this.planNotice(threadId, text, status); return { action: status, reason: why }; };
+    const stop = (status, why, text) => {
+      save({ active: false, status, reason: why });
+      this.planNotice(threadId, text, status);
+      return { action: status, reason: why };
+    };
     const proto = this.store.getProtocol();
-    if (proto === "end_now") { this.store.setPlanRun(run.projectId, null); return { action: "cleared", gate: "end_now" }; }
+    if (proto === "end_now") {
+      this.store.setPlanRun(run.projectId, null);
+      return { action: "cleared", gate: "end_now" };
+    }
     if (proto === "wind_down") { save({ status: "paused", reason: "Wind Down - click Start to continue" }); return { action: "paused", gate: "wind_down" }; }
     if (proto !== "normal" && proto !== "full_tilt") return { action: "held", gate: "protocol" };
-    if (this.updateHold || result?.held === "update" || result?.reason === "update_pending") return { action: "held", gate: "update" };
-    if (turn?.stopped || result?.stopped || PLAN_RUN_STOP_REASONS.has(result?.reason)) return { action: "held", gate: "stopped" };
+    if (this.updateHold || result?.held === "update" || result?.reason === "update_pending")
+      return { action: "held", gate: "update" };
+    if (turn?.stopped || result?.stopped || PLAN_RUN_STOP_REASONS.has(result?.reason))
+      return { action: "held", gate: "stopped" };
     // v2.6.0: planned.md is only ticked when the user accepts the job, so an open job must not look like "no progress"
-    if (this.studio?.holdFor?.(run.projectId)) { if (run.status !== "waiting" || run.reason !== STUDIO_HOLD_REASON) save({ status: "waiting", reason: STUDIO_HOLD_REASON }); return { action: "waiting", gate: "studio_job" }; }
+    if (this.studio?.holdFor?.(run.projectId)) {
+      if (run.status !== "waiting" || run.reason !== STUDIO_HOLD_REASON)
+        save({ status: "waiting", reason: STUDIO_HOLD_REASON });
+      return { action: "waiting", gate: "studio_job" };
+    }
     // v2.4.2 (M7): attemptsOnWave 0 = armed while an UNRELATED turn was busy; that turn's own failure is not the wave's
     const firstPass = run.attemptsOnWave === 0;
     if (!firstPass && (error || result?.ok === false)) {
       const why = oneLine(String(error?.message || error || result?.error || result?.reason || "the turn failed"), 160);
       return stop("stopped", `error: ${why}`, `Start Work stopped: the last turn ended with an error (${why}). Fix it, then click Start to continue the plan.`);
     }
-    if (this.isThreadBusy(threadId) || this.hasQueued(threadId) || this.activeWorkerCount(threadId) > 0) return { action: "deferred" };
-    if (!this.store.getThread(threadId)) { this.store.setPlanRun(run.projectId, null); return { action: "cleared", gate: "thread" }; }
+    if (this.isThreadBusy(threadId) || this.hasQueued(threadId) || this.activeWorkerCount(threadId) > 0)
+      return { action: "deferred" };
+    if (!this.store.getThread(threadId)) {
+      this.store.setPlanRun(run.projectId, null);
+      return { action: "cleared", gate: "thread" };
+    }
     const card = this.pendingCard(threadId);
     if (card) {
       if (run.status !== "waiting") {
@@ -4217,13 +4736,18 @@ export class Orchestrator {
     }
     if (this.quotaPaused.has(threadId)) { if (run.status !== "quota_paused") save({ status: "quota_paused", reason: "quota cap - resumes at the next reset" }); return { action: "waiting", gate: "quota" }; }
     const waves = this.planWaves(run.projectId);
-    if (waves == null) return stop("stopped", "planned.md unreadable", "Start Work stopped: planned.md could not be read.");
+    if (waves == null)
+      return stop("stopped", "planned.md unreadable", "Start Work stopped: planned.md could not be read.");
     const index = waves.findIndex((w) => w.done < w.total);
-    if (index < 0) return stop("completed", "", `Start Work complete: every wave in planned.md is checked off (${waves.length} wave${waves.length === 1 ? "" : "s"}).`);
+    if (index < 0)
+      return stop("completed", "", `Start Work complete: every wave in planned.md is checked off (${waves.length} wave${waves.length === 1 ? "" : "s"}).`);
     const open = waves[index];
     const gateHold = this.studio?.holdFor?.(run.projectId, { dispatch: true, waveZero: isProofWave(open.title) }) || null; // v2.9.0 (MTH-04): only the proof wave starts while the gate is closed
     if (gateHold) {
-      if (run.status !== "waiting" || run.reason !== gateHold.reason) { save({ status: "waiting", reason: gateHold.reason }); this.planNotice(threadId, `Start Work is waiting: ${gateHold.reason}`, "waiting"); }
+      if (run.status !== "waiting" || run.reason !== gateHold.reason) {
+        save({ status: "waiting", reason: gateHold.reason });
+        this.planNotice(threadId, `Start Work is waiting: ${gateHold.reason}`, "waiting");
+      }
       return { action: "waiting", gate: "production_gate" };
     }
     let patch;
@@ -4259,9 +4783,20 @@ export class Orchestrator {
     const turn = this.beginTurn(threadId, { text, options });
     this.markBusy(threadId, 1);
     const exit = { turn, result: null, error: null };
-    try { exit.result = await this.handleMessageTurn(threadId, text, options, turn); return exit.result; }
-    catch (e) { exit.error = e; throw e; }
-    finally { this.endTurn(turn); this.markBusy(threadId, -1); this.drainQueue(threadId); this.planTurnExit(threadId, exit); }
+    try {
+      exit.result = await this.handleMessageTurn(threadId, text, options, turn);
+      return exit.result;
+    }
+    catch (e) {
+      exit.error = e;
+      throw e;
+    }
+    finally {
+      this.endTurn(turn);
+      this.markBusy(threadId, -1);
+      this.drainQueue(threadId);
+      this.planTurnExit(threadId, exit);
+    }
   }
 
   /** v1.2.15: end a turn the user stopped (chat-box Stop): nothing more is planned, dispatched or reviewed. */
@@ -4295,10 +4830,12 @@ export class Orchestrator {
       this.offerEndNowConfirm(threadId);
       return this.stoppedTurn(threadId);
     }
-    if (sw?.to === "end_now") return this.stoppedTurn(threadId); // v1.2.34: "end now" stops everything, this turn included
+    if (sw?.to === "end_now")
+      return this.stoppedTurn(threadId); // v1.2.34: "end now" stops everything, this turn included
     // v1.2.15: "Always allow" on a web-search permission card keeps web access on for this thread
     const webOnce = this.webOnce.delete(threadId);
-    if ((webOnce || thread.permissionGrants?.webSearch === true) && options.webSearch !== true && options.draftToNotes !== true) options = { ...options, webSearch: true };
+    if ((webOnce || thread.permissionGrants?.webSearch === true) && options.webSearch !== true && options.draftToNotes !== true)
+      options = { ...options, webSearch: true };
     const originalText = text;
     const slash = parseSlash(text);
     // v2.0.0 Int 5A: a valid `/batch <template> :: a, b` in a Turbo chat fans out straight through planWave (no Queen plan)
@@ -4315,7 +4852,8 @@ export class Orchestrator {
     // read-only Direct chats) the WebSearch + WebFetch tools. Before, the toggles only added a sentence to the prompt.
     const web = options.webSearch === true || options.deepResearch === true;
     if (options.webSearch === true) slash.text += "\n\nWeb access is ON for this message. If you have the WebSearch and WebFetch tools, use them yourself for quick lookups; use web-capable providers (taskType web_research) for larger research. Verify claims against sources and cite them.";
-    if (options.deepResearch === true) slash.text += "\n\nConduct a thorough read-only research synthesis from multiple angles. Compare sources, uncertainties and conclusions.";
+    if (options.deepResearch === true)
+      slash.text += "\n\nConduct a thorough read-only research synthesis from multiple angles. Compare sources, uncertainties and conclusions.";
     // v2.5.0 (PLG-03): the Queen gets the unfiltered summary (cli: null); each worker bee's brief gets its OWN CLI's
     // summary (skills that CLI already loads natively are dropped before the 40-slot cap), memoized once per turn.
     const extMemo = new Map();
@@ -4346,13 +4884,17 @@ export class Orchestrator {
     ].filter(Boolean).join("\n\n");
     const workerBrief = briefWith(extSummary);
     const workerBriefByCli = {};
-    for (const cli of WORKER_SUMMARY_CLIS) { const b = briefWith(extByCli[cli]); if (b !== workerBrief) workerBriefByCli[cli] = b; }
+    for (const cli of WORKER_SUMMARY_CLIS) {
+      const b = briefWith(extByCli[cli]);
+      if (b !== workerBrief) workerBriefByCli[cli] = b;
+    }
     const hasByCli = Object.keys(workerBriefByCli).length > 0;
     const withBrief = (items) => (workerBrief || web || hasByCli ? items.map((it) => ({ ...it, ...(workerBrief ? { brief: workerBrief } : {}), ...(hasByCli ? { briefByCli: workerBriefByCli } : {}), ...(web ? { web: true } : {}) })) : items);
     this.emit("orchestrator", { threadId, phase: "start", slash: slash.slash, skill: skill ? skill.slug : null });
 
     // v1.2.2: before Queen Bee reads this thread, compact older turns once it reached the auto-compact limit.
-    if (!(slash.provider && !slash.queen && this.mode(threadId) === "turbo" && !options.deepResearch)) await this.maybeAutoCompact(threadId, project);
+    if (!(slash.provider && !slash.queen && this.mode(threadId) === "turbo" && !options.deepResearch))
+      await this.maybeAutoCompact(threadId, project);
     // v1.2.6 Direct model chat: a pinned thread.directModel answers straight from its CLI (zero Queen Bee tokens). A
     // one-shot /x slash typed on this message still wins for this message only (thread.directModel is untouched).
     // Scheduled (unattended) runs and forceQueen hand-offs never take the direct path: they always follow the Hive
@@ -4418,11 +4960,16 @@ export class Orchestrator {
       if (!session || !(q.ok || String(q.text || "").trim()) || q.stopped) return;
       const sent = this.store.getThread(threadId)?.queenCtxHash || {};
       if (sent.session === session && sent.rules === rulesHash && sent.skills === skillsHash) return;
-      try { this.store.updateThread(threadId, { queenCtxHash: { rules: rulesHash, skills: skillsHash, session } }); } catch { /* re-sent next turn */ }
+      try {
+        this.store.updateThread(threadId, { queenCtxHash: { rules: rulesHash, skills: skillsHash, session } });
+      } catch { /* re-sent next turn */ }
     };
     // v1.2.5: the prompt is built per attempt: a resumed CLI session gets no pasted history, a fresh one the handoff.
     let lastContext = null;
-    const queenPrompt = (tail) => async ({ resuming, runHint = null }) => { lastContext = await ctxFor({ resuming, runHint, tailTokens: estimateTokens(tail), tailBytes: Buffer.byteLength(String(tail || ""), "utf8") }); return fitPromptBytes(lastContext, tail, this.queenPromptBytes(runHint)); };
+    const queenPrompt = (tail) => async ({ resuming, runHint = null }) => {
+      lastContext = await ctxFor({ resuming, runHint, tailTokens: estimateTokens(tail), tailBytes: Buffer.byteLength(String(tail || ""), "utf8") });
+      return fitPromptBytes(lastContext, tail, this.queenPromptBytes(runHint));
+    };
     const unavailable = (q) => (q.stopped ? "Queen Bee stopped — switching to your next message." : `Queen Bee unavailable: ${q.error || "run failed"}`);
 
     let results = [];
@@ -4441,12 +4988,15 @@ export class Orchestrator {
         return { ok: false, error: q.error, messageId: msg.id, readOnly: true };
       }
       const parsed = parseQueenOutput(q.text);
-      if (parsed.workerActions?.length) await this.executeWorkerActions(threadId, parsed.workerActions, { readOnly: this.mode(threadId) === "readonly" });
+      if (parsed.workerActions?.length)
+        await this.executeWorkerActions(threadId, parsed.workerActions, { readOnly: this.mode(threadId) === "readonly" });
       this.store.addMessage(threadId, { role: "queen", text: (parsed.reply || q.text) + (this.mode(threadId) === "readonly" ? "\n\nRead-Only mode active — no edits or workers dispatched." : ""), meta: { providerId: q.providerId, dispatch: [], readOnly: true, ...stepsMeta(parsed), ignoredDispatch: parsed.dispatch.length, ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage });
       // v1.2.15: a plan that END NOW / Read-Only blocked becomes a one-click approval card (never a silent no-op)
       const blockedBy = [];
-      if (parsed.dispatch.length && this.store.getProtocol() === "end_now") blockedBy.push({ kind: "switch_protocol", label: "Switch END NOW back to Normal so the planned bees can start", detail: `Queen Bee planned ${parsed.dispatch.length} bee(s), but END NOW blocks all new work.` });
-      if (parsed.dispatch.length && this.mode(threadId) === "readonly") blockedBy.push({ kind: "shell_run", label: "Let bees edit files and run commands (Request Review mode)", detail: `Queen Bee planned ${parsed.dispatch.length} bee(s), but this chat is Read-Only. Request Review still asks you before every plan runs.` });
+      if (parsed.dispatch.length && this.store.getProtocol() === "end_now")
+        blockedBy.push({ kind: "switch_protocol", label: "Switch END NOW back to Normal so the planned bees can start", detail: `Queen Bee planned ${parsed.dispatch.length} bee(s), but END NOW blocks all new work.` });
+      if (parsed.dispatch.length && this.mode(threadId) === "readonly")
+        blockedBy.push({ kind: "shell_run", label: "Let bees edit files and run commands (Request Review mode)", detail: `Queen Bee planned ${parsed.dispatch.length} bee(s), but this chat is Read-Only. Request Review still asks you before every plan runs.` });
       this.offerPermissions(threadId, [...blockedBy, ...this.autoPermissions(threadId, { text: slash.text, reply: parsed.reply, web, project }), ...parsed.permissionRequests], { text: originalText, options: retryOptions(options) });
       this.offerQuestions(threadId, parsed.userQuestions);
       this.emit("orchestrator", { threadId, phase: "done", ok: true, reason: this.mode(threadId) === "readonly" ? "readonly" : "end_now" });
@@ -4480,10 +5030,12 @@ export class Orchestrator {
       const dept = studioTurn ? parseQueenDispatch(q.text) : null;
       const parsed = parseQueenOutput(dept ? dept.text : q.text);
       if (dept?.entries) {
-        if (parsed.workerActions?.length) await this.executeWorkerActions(threadId, parsed.workerActions, { readOnly: false });
+        if (parsed.workerActions?.length)
+          await this.executeWorkerActions(threadId, parsed.workerActions, { readOnly: false });
         return this.dispatchStudio(threadId, project, { q, parsed, entries: dept.entries, directiveText: originalText, planRun: options.planRun === true });
       }
-      if (dept?.error) this.store.addMessage(threadId, { role: "system", text: `Queen Bee's department plan could not be read (${dept.error}), so nothing was started.` });
+      if (dept?.error)
+        this.store.addMessage(threadId, { role: "system", text: `Queen Bee's department plan could not be read (${dept.error}), so nothing was started.` });
       const queenMsg = this.store.addMessage(threadId, { role: "queen", text: parsed.reply || q.text, meta: { providerId: q.providerId, dispatch: parsed.dispatch, ...stepsMeta(parsed), ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q, dispatchActivitySteps(parsed.dispatch)) }, usage: q.usage });
       if (this.mode(threadId) !== "readonly") this.offerQuickLaunch(project, parsed.quickLaunch);
       const willDispatch = this.mode(threadId) !== "readonly" && parsed.dispatch.length > 0 && !(this.mode(threadId) === "review");
@@ -4540,7 +5092,9 @@ export class Orchestrator {
         if (!session || q.stopped || !String(q.text || "").trim()) return;
         const cur = this.store.getThread(threadId)?.studioCtx;
         if (cur?.session === session && cur.hash === hash) return;
-        try { this.store.updateThread(threadId, { studioCtx: { hash, session } }); } catch { /* the full block goes out again next turn */ }
+        try {
+          this.store.updateThread(threadId, { studioCtx: { hash, session } });
+        } catch { /* the full block goes out again next turn */ }
       },
     };
   }
@@ -4548,7 +5102,8 @@ export class Orchestrator {
   /** A Queen reply with DEPT_DISPATCH: show it, ask first in Request Review mode, else start the job. */
   dispatchStudio(threadId, project, { q, parsed, entries, directiveText, planRun = false }) {
     const msg = this.store.addMessage(threadId, { role: "queen", text: parsed.reply || "I handed this to the departments.", meta: { providerId: q.providerId, dispatch: [], studioDispatch: entries.map((e) => ({ dept: e.dept, brief: oneLine(e.brief, 300) })), ...stepsMeta(parsed), ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage });
-    if (parsed.dispatch.length) this.store.addMessage(threadId, { role: "system", text: `${parsed.dispatch.length} extra bee(s) outside the departments were not started: a Studio job runs on its own.` });
+    if (parsed.dispatch.length)
+      this.store.addMessage(threadId, { role: "system", text: `${parsed.dispatch.length} extra bee(s) outside the departments were not started: a Studio job runs on its own.` });
     const ask = (retry) => { this.offerPermissions(threadId, parsed.permissionRequests, retry); this.offerQuestions(threadId, parsed.userQuestions); };
     const resend = { text: directiveText, options: {} };
     const ops = parsed.plannedOps?.ops?.length ? { ...parsed.plannedOps, ops: parsed.plannedOps.ops.filter((o) => !["tick", "untick"].includes(o?.op)) } : null; // nothing is finished yet
@@ -4579,7 +5134,8 @@ export class Orchestrator {
     return this.runQueen({
       threadId, turn, project, onHandle,
       buildPrompt: async ({ resuming, runHint }) => {
-        let telemetry = null; try { telemetry = await this.getTelemetry(); } catch { telemetry = null; }
+        let telemetry = null;
+        try { telemetry = await this.getTelemetry(); } catch { telemetry = null; }
         const head = buildQueenContext({
           protocol: this.store.getProtocol(), routerState: await this.routerState(), telemetry, project, thread, threadId, resuming, messages: resuming ? [] : this.store.getMessages(threadId), board: null,
           historyLimitTokens: this.historyLimit(threadId, runHint), tailTokens: estimateTokens(tail), maxPromptBytes: cliPromptMaxBytes(runHint), tailBytes: Buffer.byteLength(tail, "utf8"),
@@ -4593,7 +5149,11 @@ export class Orchestrator {
   /** The effort this model really has, closest to the wanted one (NO_EFFORT for a model without an effort control). */
   effortOn(provider, model, wanted = "high") {
     let entry = null;
-    try { entry = findCatalogModel(buildModelCatalog({ [provider.id]: provider }), { providerId: provider.id, model: model || provider.model || "" }); } catch { entry = null; }
+    try {
+      entry = findCatalogModel(buildModelCatalog({ [provider.id]: provider }), { providerId: provider.id, model: model || provider.model || "" });
+    } catch {
+      entry = null;
+    }
     if (!entry) return wanted || null;
     if (!entry.efforts.length) return NO_EFFORT;
     return entry.efforts.includes(wanted) ? wanted : (entry.defaultEffort || entry.efforts[0]);
@@ -4613,7 +5173,8 @@ export class Orchestrator {
     this.safeUpsertWorker({ id, threadId, projectId, role, providerId: provider.id, model: chosen, task, effort: runEffort === NO_EFFORT ? null : runEffort, readOnly, status: "queued", queuedAt: Date.now(), ...record });
     const off = () => Boolean(turn?.stopped || signal?.aborted || this.cancelledIds.has(id) || this.userStopped.has(id));
     const drop = (error, stopped = false) => {
-      this.queuedIds.delete(id); this.cancelledIds.delete(id);
+      this.queuedIds.delete(id);
+      this.cancelledIds.delete(id);
       this.safeUpsertWorker({ id, status: stopped ? "stopped" : "blocked", error, endedAt: Date.now() });
       return { ok: false, blocked: !stopped, stopped, text: "", steps: [], error, workerId: id };
     };
@@ -4623,41 +5184,88 @@ export class Orchestrator {
     const refuse = () => (off() ? drop("stopped", true) : this.store.getProtocol() === "end_now" ? drop("protocol end_now: no new work")
       : this.updateHold ? { ...drop("held for the update restart"), held: true }
         : this.store.getProtocol() === "wind_down" && role !== "council" ? { ...drop("protocol wind_down: running bees finish, nothing new starts"), held: true } : quotaOut());
-    const onAbort = () => { if (!this.cancelWorker(id)) { const runId = this.runIdOf.get(id); if (runId) void Promise.resolve(this.runners.stopRun?.(runId, { confirm: true })).catch(() => {}); } };
+    const onAbort = () => {
+      if (!this.cancelWorker(id)) {
+        const runId = this.runIdOf.get(id);
+        if (runId) void Promise.resolve(this.runners.stopRun?.(runId, { confirm: true })).catch(() => {});
+      }
+    };
     signal?.addEventListener("abort", onAbort, { once: true });
     const key = writeLock ? projectWriteKey(writeLock) : null;
-    let guardWaited = 0; let release = null; let holds = false;
+    let guardWaited = 0;
+    let release = null;
+    let holds = false;
     try {
       const disableFeatures = await this.subagentFeatures(provider);
       for (;;) {
-        let no = refuse(); if (no) return no;
-        try { release = await this.acquireWorkerSlot(id); } catch (e) { return drop(off() ? "stopped" : `not started: ${e.message}`, off()); }
-        const unlock = await this.acquireLaunchLock();
-        let g = { ok: true }; let run = null;
+        let no = refuse();
+        if (no) return no;
         try {
-          no = refuse(); if (no) return no;
+          release = await this.acquireWorkerSlot(id);
+        } catch (e) {
+          return drop(off() ? "stopped" : `not started: ${e.message}`, off());
+        }
+        const unlock = await this.acquireLaunchLock();
+        let g = { ok: true };
+        let run = null;
+        try {
+          no = refuse();
+          if (no) return no;
           await this.waitLaunchStagger();
-          if (key && this.writersIn(key) > 0) g = { ok: false, guard: "project_write_lock", reason: "another writable bee is already editing this project folder" };
-          else if (this.checkGuards) { try { g = (await this.checkGuards({ isLocal: provider.tier === "local", isHeavy: false, isGpu: false, heavyActive: this.heavyActive(), provider, item: { task, taskType: "code" } })) || { ok: true }; } catch { g = { ok: true }; } }
-          no = refuse(); if (no) return no;
+          if (key && this.writersIn(key) > 0)
+            g = { ok: false, guard: "project_write_lock", reason: "another writable bee is already editing this project folder" };
+          else if (this.checkGuards) {
+            try {
+              g = (await this.checkGuards({ isLocal: provider.tier === "local", isHeavy: false, isGpu: false, heavyActive: this.heavyActive(), provider, item: { task, taskType: "code" } })) || { ok: true };
+            } catch {
+              g = { ok: true };
+            }
+          }
+          no = refuse();
+          if (no) return no;
           if (g.ok !== false) {
-            if (key) { const set = this.activeProjectWrites.get(key) || new Set(); set.add(id); this.activeProjectWrites.set(key, set); holds = true; }
-            this.queuedIds.delete(id); this.lastLaunchAt = Date.now(); this.inFlight.add(id);
+            if (key) {
+              const set = this.activeProjectWrites.get(key) || new Set();
+              set.add(id);
+              this.activeProjectWrites.set(key, set);
+              holds = true;
+            }
+            this.queuedIds.delete(id);
+            this.lastLaunchAt = Date.now();
+            this.inFlight.add(id);
             run = this.runProvider({ provider, model: model || undefined, explicitModel: typeof explicitModel === "boolean" ? explicitModel : Boolean(model) && !tieredModel, tieredModel, prompt, cwd, effort: runEffort, readOnly, role, workerId: id, threadId, task, resume, record: { projectId, ...record }, onHandle, noSubagents: true, disableFeatures, readOnlyDirs, noteQuota: skipQuotaOut });
           }
         } finally { unlock(); }
         if (run) return { ...(await run), workerId: id };
-        release(); release = null;
-        if (guardWaited >= this.guardMaxWaitMs) return drop(`${g.reason} - gave up after ${Math.round(this.guardMaxWaitMs / 1000)} s`);
+        release();
+        release = null;
+        if (guardWaited >= this.guardMaxWaitMs)
+          return drop(`${g.reason} - gave up after ${Math.round(this.guardMaxWaitMs / 1000)} s`);
         this.safeUpsertWorker({ id, waitReason: g.reason || g.guard });
         const g0 = Date.now();
-        try { await this.waitForGuard({ workerId: id, guard: g.guard }); guardWaited += Date.now() - g0; } catch (e) { return drop(off() ? "stopped" : `not started: ${e.message}`, off()); }
+        try {
+          await this.waitForGuard({ workerId: id, guard: g.guard });
+          guardWaited += Date.now() - g0;
+        } catch (e) {
+          return drop(off() ? "stopped" : `not started: ${e.message}`, off());
+        }
       }
     } finally {
       signal?.removeEventListener("abort", onAbort);
-      if (holds) { const set = this.activeProjectWrites.get(key); if (set) { set.delete(id); if (!set.size) this.activeProjectWrites.delete(key); } this.wakeGuardWaiters(); }
-      release?.(); this.queuedIds.delete(id); this.cancelledIds.delete(id); this.inFlight.delete(id);
-      if (this.updateHold && this.workingCount() === 0) this.emit("orchestrator", { threadId, phase: "update_recheck", working: 0 });
+      if (holds) {
+        const set = this.activeProjectWrites.get(key);
+        if (set) {
+          set.delete(id);
+          if (!set.size) this.activeProjectWrites.delete(key);
+        }
+        this.wakeGuardWaiters();
+      }
+      release?.();
+      this.queuedIds.delete(id);
+      this.cancelledIds.delete(id);
+      this.inFlight.delete(id);
+      if (this.updateHold && this.workingCount() === 0)
+        this.emit("orchestrator", { threadId, phase: "update_recheck", working: 0 });
     }
   }
 
@@ -4669,13 +5277,15 @@ export class Orchestrator {
     const runner = pick.provider?.runner;
     const key = `${sessionKey}|${pick.providerId}|${pick.model || ""}`;
     const stale = memoryOn ? null : this.store.getThread(threadId);
-    if (stale && Object.values(stale.cliSessions || {}).some(Boolean)) this.store.updateThread(threadId, { cliSessions: {}, leadSession: null });
+    if (stale && Object.values(stale.cliSessions || {}).some(Boolean))
+      this.store.updateThread(threadId, { cliSessions: {}, leadSession: null });
     const continuity = memoryOn && CLI_SESSION_RUNNERS.includes(runner);
     const stored = continuity && this.store.getThread(threadId)?.leadSession === key ? this.store.cliSessionFor(threadId, runner) : null;
     const once = async (resume, id = workerId) => {
       const prompt = clipMiddleBytes(await buildPrompt({ resuming: Boolean(resume) }), cliPromptMaxBytes({ runner, providerId: pick.providerId }), { headShare: 0.3 });
       const v = verifyDirective(prompt, directive);
-      if (!v.ok) return { ...this.directiveRefusal(`lead_${randomUUID().slice(0, 8)}`, v.reason, { threadId, projectId: project?.id || null, role: "lead", providerId: pick.providerId, task, queuedAt: Date.now(), ...record }), directiveBlocked: true };
+      if (!v.ok)
+        return { ...this.directiveRefusal(`lead_${randomUUID().slice(0, 8)}`, v.reason, { threadId, projectId: project?.id || null, role: "lead", providerId: pick.providerId, task, queuedAt: Date.now(), ...record }), directiveBlocked: true };
       return this.runJobSeat({ provider: pick.provider, model: pick.model || null, effort: pick.effort || "medium", prompt, cwd, readOnly: true, threadId, projectId: project?.id || null, role: "lead", workerId: id, task, record, resume, onHandle, turn, readOnlyDirs, skipQuotaOut: true, tieredModel: Boolean(pick.tier?.override), explicitModel: pick.modelPinned === true });
     };
     let res = await once(stored);
@@ -4688,7 +5298,10 @@ export class Orchestrator {
       if (merged) res = { ...res, usage: merged };
     }
     if (continuity && res.sessionId && (res.ok || String(res.text || "").trim())) {
-      try { this.store.setCliSession(threadId, runner, res.sessionId, pick.model || null); this.store.updateThread(threadId, { leadSession: key }); } catch { /* the next turn starts fresh */ }
+      try {
+        this.store.setCliSession(threadId, runner, res.sessionId, pick.model || null);
+        this.store.updateThread(threadId, { leadSession: key });
+      } catch { /* the next turn starts fresh */ }
     }
     if (classifyWorkerFailure(res) === "quota") res = { ...res, failureKind: "quota" };
     return res;
@@ -4718,10 +5331,18 @@ export class Orchestrator {
     if (!key || typeof this.store.cliSessionFor !== "function") return null;
     const list = this.store.getMessages?.(threadId) || [];
     let last = null;
-    for (let i = list.length - 1; i >= 0; i--) { const m = list[i]; if (m && m.role !== "user" && m.role !== "system") { last = m; break; } }
-    if (last?.meta?.direct === true) return last.meta.directSession === key ? this.store.cliSessionFor(threadId, key) : null;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const m = list[i];
+      if (m && m.role !== "user" && m.role !== "system") {
+        last = m;
+        break;
+      }
+    }
+    if (last?.meta?.direct === true)
+      return last.meta.directSession === key ? this.store.cliSessionFor(threadId, key) : null;
     const t = this.store.getThread(threadId);
-    if ((!last || last.meta?.imported === true) && t?.importedFrom === runner && typeof t.resumeSessionId === "string" && SESSION_ID_RE.test(t.resumeSessionId)) return t.resumeSessionId;
+    if ((!last || last.meta?.imported === true) && t?.importedFrom === runner && typeof t.resumeSessionId === "string" && SESSION_ID_RE.test(t.resumeSessionId))
+      return t.resumeSessionId;
     return null;
   }
 
@@ -4732,7 +5353,8 @@ export class Orchestrator {
       lines.push(`You are ${label || "the selected model"}, chatting directly with the user in Hivemind Desktop (Direct model chat: no Queen Bee orchestration, answer the user yourself).`);
       lines.push(project?.path ? `Project: ${project.name} (${project.path}) - this folder is your working directory.` : "No project folder is selected.");
     }
-    if (readOnly) lines.push("Permissions: READ-ONLY for this turn - do not edit files or run mutating commands; answer and analyse only.");
+    if (readOnly)
+      lines.push("Permissions: READ-ONLY for this turn - do not edit files or run mutating commands; answer and analyse only.");
     else if (!resuming) lines.push("Permissions: Turbo - you may read and edit files in the project folder.");
     if (!readOnly && !resuming && !BROWSER_HINT_SKIP_RUNNERS.has(runHint?.runner)) lines.push(browserCliHint());
     const imageHint = resuming ? "" : localImageHintFor(this.localImage, { readOnly, runner: runHint?.runner });
@@ -4754,7 +5376,8 @@ export class Orchestrator {
       const packed = packHistory(prior, { budgetTokens: historyBudgetTokens(this.historyLimit(threadId, runHint), frame), maxBytes: Number.isFinite(dMaxBytes) ? Math.max(0, dMaxBytes - dFrameBytes) : Infinity, render: directHistoryLine });
       if (packed.lines.length) {
         lines.push("", "## Recent thread history (handoff)");
-        if (packed.trimmed) lines.push(`(${packed.trimmed} older message${packed.trimmed === 1 ? "" : "s"} left out to fit the Context budget.)`);
+        if (packed.trimmed)
+          lines.push(`(${packed.trimmed} older message${packed.trimmed === 1 ? "" : "s"} left out to fit the Context budget.)`);
         lines.push(...packed.lines);
       }
       lines.push("", "## New message from the user");
@@ -4782,12 +5405,24 @@ export class Orchestrator {
     if (typeof this.generateImage !== "function") return fail(`${label} is not configured on this PC.`, "missing");
     const t0 = Date.now();
     const ctl = new AbortController();
-    const mine = this.imageAborts.get(threadId) || new Set(); mine.add(ctl); this.imageAborts.set(threadId, mine);
+    const mine = this.imageAborts.get(threadId) || new Set();
+    mine.add(ctl);
+    this.imageAborts.set(threadId, mine);
     if (turn?.stopped) ctl.abort();
     const pictures = route.optionId === "local_image" ? (this.store.getMessages(threadId).findLast((m) => m.role === "user")?.meta?.attachments || []) : [];
     let r;
-    try { r = await this.generateImage({ optionId: route.optionId, prompt: text, threadId, signal: ctl.signal, ...(pictures.length ? { pictures: pictures.map((a) => a?.url) } : {}) }); } catch (e) { r = { ok: false, error: String(e?.message || e) }; } finally { mine.delete(ctl); if (!mine.size) this.imageAborts.delete(threadId); }
-    if (turn?.stopped) { this.emit("orchestrator", { threadId, phase: "done", ok: false, direct: true, reason: "stopped" }); return { ok: false, direct: true, stopped: true }; }
+    try {
+      r = await this.generateImage({ optionId: route.optionId, prompt: text, threadId, signal: ctl.signal, ...(pictures.length ? { pictures: pictures.map((a) => a?.url) } : {}) });
+    } catch (e) {
+      r = { ok: false, error: String(e?.message || e) };
+    } finally {
+      mine.delete(ctl);
+      if (!mine.size) this.imageAborts.delete(threadId);
+    }
+    if (turn?.stopped) {
+      this.emit("orchestrator", { threadId, phase: "done", ok: false, direct: true, reason: "stopped" });
+      return { ok: false, direct: true, stopped: true };
+    }
     if (!r?.ok) return fail(`${label} could not generate the image: ${r?.error || "request failed"}`, "failed");
     const body = [`Here is your image (${label}).`, r.text ? `\n${String(r.text).slice(0, 600)}` : ""].join("");
     const msg = this.store.addMessage(threadId, { role: "worker", text: body, meta: { ...meta, ok: true, attachments: [{ name: r.name, url: r.url }], durationMs: Date.now() - t0 } });
@@ -4820,8 +5455,10 @@ export class Orchestrator {
     const entry = route && provider
       ? (findCatalogModel(buildModelCatalog(st.providers), { providerId: provider.id, model: provider.model || "" }) || { efforts: provider.effort ? [provider.effort] : [], defaultEffort: provider.effort || null, cli: provider.cli || provider.runner, label: provider.label })
       : findCatalogModel(buildModelCatalog(st.providers), dm);
-    if (!provider || !entry) return stop(`${label} is not available on this PC any more - pick another model or 👑 Queen Bee in the model menu.`, "missing");
-    if (provider.available === false || provider.enabled === false) return stop(`${label} (${provider.label || provider.id}) is not installed, not reachable or switched off - pick another model or 👑 Queen Bee.`, "unavailable");
+    if (!provider || !entry)
+      return stop(`${label} is not available on this PC any more - pick another model or 👑 Queen Bee in the model menu.`, "missing");
+    if (provider.available === false || provider.enabled === false)
+      return stop(`${label} (${provider.label || provider.id}) is not installed, not reachable or switched off - pick another model or 👑 Queen Bee.`, "unavailable");
     // SAVE is only overridden when the user clicked that seat on the inline choice card (never by auto-routing)
     if (route && provider.prio === "save" && route.saveOverride !== true) return stop(`${label} is on SAVE - this message was not routed to it. Pick it on the choice card to use it once.`, "save");
     const eff = entry.efforts.length ? [effort, dm.effort, entry.defaultEffort].find((e) => entry.efforts.includes(e)) || null : null;
@@ -4839,33 +5476,64 @@ export class Orchestrator {
     let release = null;
     const stopRequested = () => this.cancelledIds.has(workerId) || this.userStopped.has(workerId) || Boolean(turn?.stopped);
     const blocked = (reason) => {
-      this.queuedIds.delete(workerId); this.cancelledIds.delete(workerId);
+      this.queuedIds.delete(workerId);
+      this.cancelledIds.delete(workerId);
       this.trackQueen(threadId, workerId, false);
       const byUser = reason === "cancelled by user";
       this.safeUpsertWorker({ id: workerId, status: "blocked", error: reason, endedAt: Date.now(), ...(byUser ? { stoppedByUser: true } : {}) });
-      if (byUser && turn?.stopped) { this.emit("orchestrator", { threadId, phase: "done", ok: false, direct: true, reason: "stopped" }); return { ok: false, direct: true, stopped: true, reason: "stopped" }; }
+      if (byUser && turn?.stopped) {
+        this.emit("orchestrator", { threadId, phase: "done", ok: false, direct: true, reason: "stopped" });
+        return { ok: false, direct: true, stopped: true, reason: "stopped" };
+      }
       return stop(`${label} not started: ${reason}`, "blocked");
     };
     // Worker slot pool + hardware anti-lockup guards (same rules as Hive bees; no launch stagger for a live chat).
     for (;;) {
       if (stopRequested()) return blocked("cancelled by user");
-      try { release = await this.acquireWorkerSlot(workerId); } catch (e) { return blocked(stopRequested() ? "cancelled by user" : e.message); }
-      if (stopRequested()) { release(); return blocked("cancelled by user"); }
-      if (this.store.getProtocol() === "end_now") { release(); return blocked("protocol end_now: no new work"); }
+      try {
+        release = await this.acquireWorkerSlot(workerId);
+      } catch (e) {
+        return blocked(stopRequested() ? "cancelled by user" : e.message);
+      }
+      if (stopRequested()) {
+        release();
+        return blocked("cancelled by user");
+      }
+      if (this.store.getProtocol() === "end_now") {
+        release();
+        return blocked("protocol end_now: no new work");
+      }
       let g = { ok: true };
       if (this.checkGuards) {
-        try { g = (await this.checkGuards({ isLocal: provider.tier === "local", isHeavy: false, isGpu: false, heavyActive: this.heavyActive(), provider, item: { task, taskType: "code", direct: true } })) || { ok: true }; } catch { g = { ok: true }; }
+        try {
+          g = (await this.checkGuards({ isLocal: provider.tier === "local", isHeavy: false, isGpu: false, heavyActive: this.heavyActive(), provider, item: { task, taskType: "code", direct: true } })) || { ok: true };
+        } catch {
+          g = { ok: true };
+        }
       }
-      if (this.store.getProtocol() === "end_now") { release(); return blocked("protocol end_now: no new work"); }
+      if (this.store.getProtocol() === "end_now") {
+        release();
+        return blocked("protocol end_now: no new work");
+      }
       if (g.ok !== false) break;
-      release(); release = null;
-      if (Date.now() - t0 >= this.guardMaxWaitMs) return blocked(`${g.reason} - gave up after ${Math.round(this.guardMaxWaitMs / 1000)} s`);
+      release();
+      release = null;
+      if (Date.now() - t0 >= this.guardMaxWaitMs)
+        return blocked(`${g.reason} - gave up after ${Math.round(this.guardMaxWaitMs / 1000)} s`);
       this.safeUpsertWorker({ id: workerId, waitReason: g.reason || "hardware guard" });
       this.emit("orchestrator", { threadId, phase: "guard_wait", workerId, guard: g.guard, reason: g.reason, direct: true });
-      try { await this.waitForGuard({ workerId, guard: g.guard }); } catch (e) { return blocked(stopRequested() ? "cancelled by user" : e.message); }
+      try {
+        await this.waitForGuard({ workerId, guard: g.guard });
+      } catch (e) {
+        return blocked(stopRequested() ? "cancelled by user" : e.message);
+      }
     }
-    if (stopRequested()) { release(); return blocked("cancelled by user"); }
-    this.queuedIds.delete(workerId); this.cancelledIds.delete(workerId);
+    if (stopRequested()) {
+      release();
+      return blocked("cancelled by user");
+    }
+    this.queuedIds.delete(workerId);
+    this.cancelledIds.delete(workerId);
     const mode = modeNow();
     const readOnly = forceReadOnly || seatReadOnly || mode !== "turbo";
     const directProjKey = !readOnly ? projectWriteKey(project) : null;
@@ -4876,15 +5544,20 @@ export class Orchestrator {
         while (this.writersIn(directProjKey) > 0) {
           if (stopRequested()) return blocked("cancelled by user");
           if (modeNow() !== "turbo") return blocked("conversation permission changed before direct write launch");
-          if (Date.now() - t0 >= this.guardMaxWaitMs) return blocked("another writable bee is already editing this project folder");
+          if (Date.now() - t0 >= this.guardMaxWaitMs)
+            return blocked("another writable bee is already editing this project folder");
           try { await this.waitForGuard({ workerId, guard: "project_write_lock" }); }
           catch (e) { return blocked(stopRequested() ? "cancelled by user" : e.message); }
         }
         if (stopRequested()) return blocked("cancelled by user");
         if (modeNow() !== "turbo") return blocked("conversation permission changed before direct write launch");
         let set = this.activeProjectWrites.get(directProjKey);
-        if (!set) { set = new Set(); this.activeProjectWrites.set(directProjKey, set); }
-        set.add(workerId); directHoldsWrite = true;
+        if (!set) {
+          set = new Set();
+          this.activeProjectWrites.set(directProjKey, set);
+        }
+        set.add(workerId);
+        directHoldsWrite = true;
       }
       // Aider / OpenCode (generic runner) have no read-only switch: never launch them for a read-only turn.
       if (readOnly && provider.runner === "generic") {
@@ -4897,7 +5570,9 @@ export class Orchestrator {
         this.safeUpsertWorker({ id: workerId, snapshotId: snap.snapshotId });
       }
       let begun = null;
-      if (!readOnly && this.checkpoints && project?.path && !isInPlace(project)) { try { begun = await this.checkpoints.begin(project.path); } catch { begun = null; } }
+      if (!readOnly && this.checkpoints && project?.path && !isInPlace(project)) {
+        try { begun = await this.checkpoints.begin(project.path); } catch { begun = null; }
+      }
       const runner = provider.runner;
       const key = route ? null : directSessionKey(runner);
       const once = (resume) => {
@@ -4924,25 +5599,36 @@ export class Orchestrator {
         }
         const durationMs = Date.now() - t1;
         if (key && res.sessionId && (res.ok || String(res.text || "").trim())) {
-          try { this.store.setCliSession(threadId, key, res.sessionId); } catch (e) { this.emit("error", { threadId, error: `session id not saved: ${String(e?.message || e)}` }); }
+          try {
+            this.store.setCliSession(threadId, key, res.sessionId);
+          } catch (e) {
+            this.emit("error", { threadId, error: `session id not saved: ${String(e?.message || e)}` });
+          }
           session = { ...(session || { runner, resumed: false }), sessionId: res.sessionId };
         }
         return { res, session, durationMs };
       });
       if (!ran) {
         this.safeUpsertWorker({ id: workerId, status: "stopped", stoppedByUser: true, endedAt: Date.now() });
-        if (turn?.stopped) { this.emit("orchestrator", { threadId, phase: "done", ok: false, direct: true, reason: "stopped" }); return { ok: false, direct: true, stopped: true, workerId }; }
+        if (turn?.stopped) {
+          this.emit("orchestrator", { threadId, phase: "done", ok: false, direct: true, reason: "stopped" });
+          return { ok: false, direct: true, stopped: true, workerId };
+        }
         return stop(`${label} stopped.`, "stopped");
       }
       const { res, session, durationMs } = ran;
-      if (typeof res.text === "string") res.text = res.stopped ? extractNextSuggestion(res.text).cleanText : this.takeSuggestion(threadId, res.text); // v1.2.19
+      if (typeof res.text === "string")
+        res.text = res.stopped ? extractNextSuggestion(res.text).cleanText : this.takeSuggestion(threadId, res.text); // v1.2.19
       let cp = null;
       if (begun) {
         try {
           const turnIndex = Math.max(0, this.store.getMessages(threadId).filter((m) => m.role === "user").length - 1);
           cp = await this.checkpoints.end(begun, { turnIndex, projectId: project?.id || null });
           if (cp) pushCheckpoint(this.store, threadId, cp);
-        } catch (e) { cp = null; this.emit("error", { threadId, error: `checkpoint not saved: ${String(e?.message || e)}` }); }
+        } catch (e) {
+          cp = null;
+          this.emit("error", { threadId, error: `checkpoint not saved: ${String(e?.message || e)}` });
+        }
         if (cp) this.emit("checkpoint", { threadId, checkpointId: cp.checkpointId, filesChanged: cp.filesChanged });
       }
       const answer = String(res.text || "").trim()
@@ -4963,10 +5649,14 @@ export class Orchestrator {
     } finally {
       if (directHoldsWrite && directProjKey) {
         const set = this.activeProjectWrites.get(directProjKey);
-        if (set) { set.delete(workerId); if (!set.size) this.activeProjectWrites.delete(directProjKey); }
+        if (set) {
+          set.delete(workerId);
+          if (!set.size) this.activeProjectWrites.delete(directProjKey);
+        }
         this.wakeGuardWaiters();
       }
-      release?.(); this.trackQueen(threadId, workerId, false);
+      release?.();
+      this.trackQueen(threadId, workerId, false);
     }
   }
 
@@ -4979,14 +5669,20 @@ export class Orchestrator {
     if (typeof this.store.recordReview !== "function") return [];
     const byId = new Map((parsed?.reviews || []).map((r) => [r.workerId, r]));
     const followUps = (parsed?.dispatch || []).length > 0;
-    const at = Date.now(); const out = [];
+    const at = Date.now();
+    const out = [];
     for (const r of results || []) {
       if (!r?.workerId || r.blocked) continue;
       const s = byId.get(r.workerId);
       const card = s
         ? { seat: reviewerSeat || "queen", score: s.score, verdict: s.verdict, notes: s.notes, reviewer: "Queen Bee", at }
         : { seat: reviewerSeat || "queen", score: null, verdict: r.ok && !followUps ? "approve" : "revise", notes: r.ok ? (followUps ? "Queen review dispatched follow-up work." : "Accepted in the Queen review.") : `Run ${r.stopped ? "stopped" : "failed"}; needs rework.`, reviewer: "Queen Bee", at };
-      try { const rec = this.store.recordReview(r.workerId, card); if (rec) out.push(r.workerId); } catch (e) { this.emit("error", { workerId: r.workerId, error: `review not saved: ${String(e?.message || e)}` }); }
+      try {
+        const rec = this.store.recordReview(r.workerId, card);
+        if (rec) out.push(r.workerId);
+      } catch (e) {
+        this.emit("error", { workerId: r.workerId, error: `review not saved: ${String(e?.message || e)}` });
+      }
     }
     return out;
   }
@@ -5042,13 +5738,17 @@ export class Orchestrator {
 
   async finish(threadId, project, results, userText, context, research = false, turn = null, retry = null, reworkRound = 0) {
     // v1.2.15 runaway guard: ONE Queen sign-off per finished batch, never a second review of the same results
-    if (results?.reviewStarted) return { ok: true, dispatched: results.length, reviewed: false, reason: "already_reviewed" };
+    if (results?.reviewStarted)
+      return { ok: true, dispatched: results.length, reviewed: false, reason: "already_reviewed" };
     if (results) results.reviewStarted = true;
     // v1.2.32: an early failure review of this batch finishes first (the Queen lock would queue us behind it anyway)
     if (results?.earlyReviews?.length) await Promise.allSettled(results.earlyReviews);
     const batchIds = new Set(); // v1.2.15: this batch's worker messages (kept out of a fresh review's history)
     for (const r of results) {
-      if (r.workerMessageId) { batchIds.add(r.workerMessageId); continue; } // already posted by its failure review
+      if (r.workerMessageId) {
+        batchIds.add(r.workerMessageId);
+        continue;
+      } // already posted by its failure review
       const id = this.postWorkerResult(threadId, r);
       if (id) batchIds.add(id);
     }
@@ -5100,7 +5800,8 @@ export class Orchestrator {
     const started = reworkRound > 0 || results.some((r) => !r.blocked || r.blockedByWorker);
     const cardRetry = started ? noResend(retry?.options) : retry;
     const protoBlocked = results.filter((r) => r.blocked && !r.woundDown && /\b(?:protocol|wind_down|end_now|wind down|end now)\b/i.test(String(r.reason || "")));
-    if (protoBlocked.length && retry) this.offerPermissions(threadId, [{ kind: "switch_protocol", label: "Switch back to Normal so the blocked bees can start", detail: `${protoBlocked.length} bee(s) were not started: ${oneLine(protoBlocked[0].reason, 160)}.${started ? " The other bees already ran, so your request is not sent again: tell Queen Bee to continue after you allow this." : ""}` }], cardRetry);
+    if (protoBlocked.length && retry)
+      this.offerPermissions(threadId, [{ kind: "switch_protocol", label: "Switch back to Normal so the blocked bees can start", detail: `${protoBlocked.length} bee(s) were not started: ${oneLine(protoBlocked[0].reason, 160)}.${started ? " The other bees already ran, so your request is not sent again: tell Queen Bee to continue after you allow this." : ""}` }], cardRetry);
     if (results.length && !reviewable.length && earlyReviewed && !canAutoRework) {
       cpNote(); // v1.2.32: every remaining bee was already covered by its failure review (or stopped by the user)
       this.emit("orchestrator", { threadId, phase: "done", ok: true, reason: "early_reviewed" });
@@ -5116,7 +5817,8 @@ export class Orchestrator {
     // v1.2.15: the review resumes the Queen's session with the compact delta header (never the full ~15 KB frame again)
     const ctxBuild = typeof context === "function" ? ({ resuming, runHint }) => context({ resuming, runHint, excludeIds: batchIds }) : async ({ resuming }) => {
       if (!resuming) return String(context || "");
-      let telemetry = null; try { telemetry = await this.getTelemetry(); } catch { telemetry = null; }
+      let telemetry = null;
+      try { telemetry = await this.getTelemetry(); } catch { telemetry = null; }
       return buildQueenContext({ protocol: this.store.getProtocol(), routerState: await this.routerState(), telemetry, project, threadId, resuming: true, rulesChanged: false, skillsChanged: false, activeWorkers: this.activeWorkerCount(threadId), liveBees: this.liveBeesSnapshot({ threadId }) });
     };
     // v1.2.24 / v1.3.0: if workers were blocked solely because non-SAVE providers hit quota/rate-limits, persist this
@@ -5157,7 +5859,10 @@ export class Orchestrator {
       }),
     });
     if (turn?.stopped || (rv.stopped && !rv.text)) {
-      if (!turn?.stopped) { const m = this.store.addMessage(threadId, { role: "system", text: "Queen review stopped.", meta: cpMeta }); this.linkCheckpoint(threadId, cp, m); } else cpNote();
+      if (!turn?.stopped) {
+        const m = this.store.addMessage(threadId, { role: "system", text: "Queen review stopped.", meta: cpMeta });
+        this.linkCheckpoint(threadId, cp, m);
+      } else cpNote();
       this.emit("orchestrator", { threadId, phase: "done", ok: false, reason: "stopped" });
       return { ok: false, dispatched: results.length, reviewed: false, reason: "stopped" };
     }
@@ -5202,7 +5907,8 @@ export class Orchestrator {
       const qToShow = parsed.userQuestions.length ? parsed.userQuestions : (retry?.deferredQuestions || []);
       if (qToShow.length && !willAutoRework) this.offerQuestions(threadId, qToShow);
       if (!research && parsed.plannedOps?.ops?.length && this.mode(threadId) !== "readonly") {
-        if (this.mode(threadId) === "review") return this.pause(threadId, { items: [], plannedOps: parsed.plannedOps, summary: "Approve Queen’s plan updates." });
+        if (this.mode(threadId) === "review")
+          return this.pause(threadId, { items: [], plannedOps: parsed.plannedOps, summary: "Approve Queen’s plan updates." });
         this.applyOps(project, parsed.plannedOps, threadId);
       }
       if (willAutoRework) {

@@ -246,7 +246,8 @@ export function resolveLocalAttachmentPaths(rawPaths) {
 /** Constant-time token comparison. */
 function tokenMatches(given, expected) {
   if (typeof given !== "string" || !given || !expected) return false;
-  const a = Buffer.from(given); const b = Buffer.from(expected);
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
@@ -263,11 +264,22 @@ export function resolveAccessToken({ requireAuth, accessToken, env = process.env
 
 function readBody(req, limit = MAX_BODY) {
   return new Promise((resolve, reject) => {
-    let size = 0; const chunks = [];
-    req.on("data", (c) => { size += c.length; if (size > limit) { reject(Object.assign(new Error("body too large"), { status: 413 })); req.destroy(); } else chunks.push(c); });
+    let size = 0;
+    const chunks = [];
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > limit) {
+        reject(Object.assign(new Error("body too large"), { status: 413 }));
+        req.destroy();
+      } else chunks.push(c);
+    });
     req.on("end", () => {
       if (!chunks.length) return resolve({});
-      try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf8"))); } catch { reject(Object.assign(new Error("invalid JSON body"), { status: 400 })); }
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } catch {
+        reject(Object.assign(new Error("invalid JSON body"), { status: 400 }));
+      }
     });
     req.on("error", reject);
   });
@@ -303,12 +315,17 @@ export function parsePlannedWaves(text) {
 
 /** v1.2.24: detailed planned.md parser including 0-based line numbers & checkbox items for the dockable Plan panel. */
 export function parsePlannedDetailed(text) {
-  const waves = []; let cur = null;
+  const waves = [];
+  let cur = null;
   const lines = String(text || "").split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const h = /^#{1,6}\s+(.*)$/.exec(line);
-    if (h) { cur = { title: h[1].trim(), line: i, done: 0, total: 0, items: [] }; waves.push(cur); continue; }
+    if (h) {
+      cur = { title: h[1].trim(), line: i, done: 0, total: 0, items: [] };
+      waves.push(cur);
+      continue;
+    }
     const c = /^\s*[-*+]\s+\[([ xX])\]\s+(.*)$/.exec(line);
     if (c && cur) {
       const done = c[1] !== " ";
@@ -399,7 +416,10 @@ export async function startServer({
   const resolvedStorage = resolveStorageMode(storage, process.env, "sqlite");
   // v2.1.4 pause-for-update gate (created once the orchestrator exists): every worker change lets it check "0 working"
   let updateGate = null;
-  const store = new StateStore({ dataDir, swarmStatePath, storage: resolvedStorage, onChange: (type, data) => { broadcast(type, data); if (type === "worker") updateGate?.check(); } });
+  const store = new StateStore({ dataDir, swarmStatePath, storage: resolvedStorage, onChange: (type, data) => {
+    broadcast(type, data);
+    if (type === "worker") updateGate?.check();
+  } });
   // v2.5.0 (V2M-04): ONE shared per-CLI lock. Busy = working / queued / launching / starting bees PLUS every live run
   // (runners.listRuns(): presence means active), normalized separately. Updates / installs hold it; runs wait for it.
   const cliLock = createCliLock({ getWorkers: () => store.state.workers, getRuns: () => (runners.listRuns ? runners.listRuns() : []) });
@@ -410,10 +430,16 @@ export async function startServer({
   const importProjectDirs = () => (store.state.projects || []).map((p) => p?.path).filter((x) => typeof x === "string" && x);
   // v1.2.1: one-time preset written by the Windows installer's "Select Installed AI CLIs" page (never throws).
   let installerPreset;
-  try { installerPreset = applyInstallerPreset(store); } catch (e) { installerPreset = { status: "error", error: String(e?.message || e) }; }
+  try {
+    installerPreset = applyInstallerPreset(store);
+  } catch (e) {
+    installerPreset = { status: "error", error: String(e?.message || e) };
+  }
   // v1.2.3: the installer's "Import Chats from Other CLIs" page -> one-time, read-only, deduped import of the picked
   // folders. Runs after startup (never blocks the first paint); the count is recorded in setupPreset.chatImport.
-  let chatImportTimer = null; let chatImportResolve = null; let chatImportStop = false;
+  let chatImportTimer = null;
+  let chatImportResolve = null;
+  let chatImportStop = false;
   // v1.2.3 importCleanupV2: the one-time cleanup migration flags a clean re-import (default + custom folders) of the
   // CLIs that were imported before; it runs here too, after the installer's folders, in the same background job.
   const chatImportDone = new Promise((resolve) => {
@@ -427,10 +453,17 @@ export async function startServer({
     chatImportTimer = setTimeout(async () => {
       chatImportTimer = null;
       const sum = { imported: 0, skipped: 0, failed: 0, hidden: 0, sources: [] };
-      const add = (r) => { for (const k of ["imported", "skipped", "failed", "hidden"]) sum[k] += Number(r?.[k]) || 0; for (const x of r?.sources || []) if (!sum.sources.includes(x)) sum.sources.push(x); };
+      const add = (r) => {
+        for (const k of ["imported", "skipped", "failed", "hidden"]) sum[k] += Number(r?.[k]) || 0;
+        for (const x of r?.sources || []) if (!sum.sources.includes(x)) sum.sources.push(x);
+      };
       if (presetJob) {
         let r;
-        try { r = await autoImportChats(store, dirs, { shouldStop: () => chatImportStop }); } catch (e) { r = { imported: 0, skipped: 0, failed: 1, sources: [], error: String(e?.message || e) }; }
+        try {
+          r = await autoImportChats(store, dirs, { shouldStop: () => chatImportStop });
+        } catch (e) {
+          r = { imported: 0, skipped: 0, failed: 1, sources: [], error: String(e?.message || e) };
+        }
         try { store.recordPresetChatImport(r); } catch { /* best effort */ }
         add(r);
       }
@@ -439,7 +472,11 @@ export async function startServer({
         const roots = {};
         for (const s of reimport.sources || []) if (IMPORT_SOURCES.includes(s)) roots[s] = all[s];
         let r;
-        try { r = await autoImportChats(store, {}, { roots, shouldStop: () => chatImportStop }); } catch (e) { r = { imported: 0, skipped: 0, failed: 1, sources: [] }; }
+        try {
+          r = await autoImportChats(store, {}, { roots, shouldStop: () => chatImportStop });
+        } catch (e) {
+          r = { imported: 0, skipped: 0, failed: 1, sources: [] };
+        }
         if (!chatImportStop) { try { store.finishImportReimport(r); } catch { /* best effort */ } }
         add(r);
         broadcast("state", { reimported: r.imported });
@@ -452,7 +489,8 @@ export async function startServer({
         for (const t of store.pendingImportRefreshV3()) {
           if (chatImportStop) break;
           const k = t.importedKey.indexOf(":");
-          const source = t.importedKey.slice(0, k); const id = t.importedKey.slice(k + 1);
+          const source = t.importedKey.slice(0, k);
+          const id = t.importedKey.slice(k + 1);
           try {
             const chat = await loadChat({ homeDir, source, id, extraDirs: store.getChatImportDirs(), projectDirs: importProjectDirs(), attachmentsDir: importAttDir });
             if (store.refreshImportedThread(t.id, chat, { save: false, keepTitle: true })) r.refreshed++;
@@ -477,7 +515,9 @@ export async function startServer({
   };
 
   // ---- discovery (cached) ----
-  let disc = null; let discAt = 0; let discInflight = null;
+  let disc = null;
+  let discAt = 0;
+  let discInflight = null;
   // v1.2.28 "Update Models": the last refreshed model overlay (loaded from <dataDir>/models_catalog_cache.json at boot,
   // no network) is applied to every discovery result, so new models / seat defaults survive restarts and re-scans.
   const bootModelCache = loadOverlayCache(dataDir);
@@ -497,7 +537,12 @@ export async function startServer({
   const telemetrySignal = () => {
     // v1.2.34: a cached last-known window (usage_bars_cache.json) is display-only and never proves a sign-in
     const liveOnly = (u) => (u?.cached ? { ...u, weeklyPct: u.weeklyCached ? null : u.weeklyPct, fiveHPct: u.fiveHCached ? null : u.fiveHPct } : u);
-    try { const t = telemetry.peek(); return t ? { ...Object.fromEntries(Object.entries(t.providers || {}).map(([id, u]) => [id, liveOnly(u)])), agy: t.agy || null } : null; } catch { return null; }
+    try {
+      const t = telemetry.peek();
+      return t ? { ...Object.fromEntries(Object.entries(t.providers || {}).map(([id, u]) => [id, liveOnly(u)])), agy: t.agy || null } : null;
+    } catch {
+      return null;
+    }
   };
   const runDiscover = discover || ((settings, { verify, telemetry: tel = null, authFailedClis: failed = null } = {}) => discoverAll({ overrides: settings.cliOverrides || {}, localEndpoints: settings.localEndpoints || [], localModel: settings.localModel || "", verify, hasStoredKey: storedKeyPresent(), telemetry: tel, authFailedClis: failed, hmdPort: boundPort }));
   const getDiscovery = async ({ force = false } = {}) => {
@@ -598,7 +643,8 @@ export async function startServer({
   const routerStateNow = async () => {
     const t = telemetry.peek();
     if (!disc || !t) return getRouterState(); // first load: nothing cached yet
-    if (telemetry.isStale(telemetryMaxAgeMs) || Date.now() - discAt >= discoveryTtlMs) getRouterState().catch(() => { /* next request retries */ });
+    if (telemetry.isStale(telemetryMaxAgeMs) || Date.now() - discAt >= discoveryTtlMs)
+      getRouterState().catch(() => { /* next request retries */ });
     return { ...buildRouterState({
       providers: disc.providers, telemetry: t.providers, priorities: store.state.priorities,
       enabled: store.state.settings.enabled, order: store.state.order, protocol: store.getProtocol(),
@@ -645,7 +691,9 @@ export async function startServer({
     // v1.2.8 Live Folder Sync: a thread whose sync was held back by the active-turn guard syncs as soon as it is idle.
     if (type === "queen_busy" && data?.busy === false && data.threadId) { try { liveSync?.turnFinished(data.threadId); } catch { /* not started yet */ } }
     // v2.2.1: re-check pending update hold when the final active worker leaves inFlight.
-    if (type === "orchestrator" && data?.phase === "update_recheck") { try { updateGate?.check(); } catch { /* not ready */ } }
+    if (type === "orchestrator" && data?.phase === "update_recheck") {
+      try { updateGate?.check(); } catch { /* not ready */ }
+    }
   };
   // ---- v1.2 Plugins / Skills / Rules / MCP (filesystem scans are cached for a few seconds) ----
   const activeProjectPath = () => { const pr = store.state.activeProjectId ? store.getProject(store.state.activeProjectId) : null; return pr?.path || null; };
@@ -668,7 +716,11 @@ export async function startServer({
   };
   runners.configureMcp?.({ dataDir });
   refreshClaudeMcp();
-  const extChanged = () => { extCache = null; refreshClaudeMcp(); broadcast("extensions", { at: Date.now() }); };
+  const extChanged = () => {
+    extCache = null;
+    refreshClaudeMcp();
+    broadcast("extensions", { at: Date.now() });
+  };
   // v2.5.0 (PLG-01 / PLG-02): native CLI plugins & catalog. Creating it runs NOTHING: probes happen only from the
   // /api/cli-plugins/* routes (panel open / Refresh), never at startup and never inside GET /api/extensions.
   const cliPlugins = createCliPlugins({
@@ -679,7 +731,10 @@ export async function startServer({
   // v1.3.5: periodic conditional GitHub Releases check (5 min cache, ETag 304 = 0 quota) + live SSE push to all windows.
   const updates = createUpdateChecker({ currentVersion: PKG.version, getSettings: () => store.getUpdateSettings(), allowCustomRepo, ...(updateFetch ? { fetchImpl: updateFetch } : {}) });
   // v1.2.34 one-click update: downloads + installs only on the user's click (POST /api/updates/install).
-  const updateInstaller = createUpdateInstaller({ getStatus: () => updates.status(), dataDir, emit: (p) => { broadcast("update_progress", p); updateGate?.onProgress(p); }, requestExit, ...updateInstallOptions });
+  const updateInstaller = createUpdateInstaller({ getStatus: () => updates.status(), dataDir, emit: (p) => {
+    broadcast("update_progress", p);
+    updateGate?.onProgress(p);
+  }, requestExit, ...updateInstallOptions });
   const updateView = (st) => ({ ...st, install: updateInstaller.progress(), pending: updateGate?.view() || null });
   let lastBroadcastUpdateKey = "";
   const pushUpdateStatus = (st) => {
@@ -712,7 +767,8 @@ export async function startServer({
     let prog = updateInstaller.progress();
     if (prog.restart) return { state: "restarting", stage: prog.stage, pct: 100, version: prog.version };
     if (prog.stage === "staged") return stagedBootView();
-    if (ACTIVE_UPDATE_STAGES.has(prog.stage)) return { state: "updating", stage: prog.stage, pct: prog.pct || 0, version: prog.version };
+    if (ACTIVE_UPDATE_STAGES.has(prog.stage))
+      return { state: "updating", stage: prog.stage, pct: prog.pct || 0, version: prog.version };
     if (launchAutoUpdateTried) return { state: "done", stage: prog.stage, error: prog.error || null };
     const st = await updates.check();
     if (closed) return { state: "done" };
@@ -726,7 +782,8 @@ export async function startServer({
     }
     if (prog?.stage === "staged") return stagedBootView();
     if (prog?.restart) return { state: "restarting", stage: prog.stage, pct: 100, version: prog.version || st.latest };
-    if (ACTIVE_UPDATE_STAGES.has(prog?.stage)) return { state: "updating", stage: prog.stage, pct: prog.pct || 0, version: prog.version || st.latest };
+    if (ACTIVE_UPDATE_STAGES.has(prog?.stage))
+      return { state: "updating", stage: prog.stage, pct: prog.pct || 0, version: prog.version || st.latest };
     return { state: "done" };
   };
   const runUpdatePoll = () => {
@@ -760,8 +817,12 @@ export async function startServer({
     // BYOK keys stay in this closure: they only ever reach the provider's request header (never a log / cache / reply)
     const keys = {};
     if (byok) {
-      try { if (keystore.status().hasAnthropicKey) keys.anthropicApiKey = await keystore.getKey("anthropicApiKey"); } catch { /* unreadable: skipped */ }
-      try { if (keystore.status().hasOpenAiKey) keys.openaiApiKey = await keystore.getKey("openaiApiKey"); } catch { /* unreadable: skipped */ }
+      try {
+        if (keystore.status().hasAnthropicKey) keys.anthropicApiKey = await keystore.getKey("anthropicApiKey");
+      } catch { /* unreadable: skipped */ }
+      try {
+        if (keystore.status().hasOpenAiKey) keys.openaiApiKey = await keystore.getKey("openaiApiKey");
+      } catch { /* unreadable: skipped */ }
     }
     // v2.5.0 (#8): no custom repo configured -> the official public repo (DEFAULT_MODELS_REPO = updater DEFAULT_REPO)
     const repo = modelUpdaterOptions.repo ?? (parseRepo(store.getUpdateSettings().repo) || DEFAULT_MODELS_REPO);
@@ -785,7 +846,11 @@ export async function startServer({
         ? () => (modelUpdaterOptions.listAgyModels ? modelUpdaterOptions.listAgyModels() : listCliModels("agy", { exePath: agyPath, cliLock }))
         : null,
     });
-    modelOverlay = r.overlay; modelLedger = r.ledger || modelLedger; discRaw = r.discovery; disc = overlaid(discRaw); discAt = Date.now();
+    modelOverlay = r.overlay;
+    modelLedger = r.ledger || modelLedger;
+    discRaw = r.discovery;
+    disc = overlaid(discRaw);
+    discAt = Date.now();
     lastModelCacheWrite = r.cacheWrite || { ok: true };
     broadcast("discovery", { reason: "models" });
     // v2.5.0: "New models ready: Opus 5.6" is announced once per model / seat (deduplicated ledger); warm sessions
@@ -803,7 +868,13 @@ export async function startServer({
   const worktrees = createWorktreeManager({ dataDir, productionFiles: (dir) => { const p = projectAt(dir); return p ? productionGateOf(store).productionFiles(p.id) : null; } });
   const checkpoints = createCheckpointService();
   // v1.2.18 Wave 4 Smart Capability Routing: which API-key image options exist right now, and the image call itself.
-  const envKey = (...names) => { for (const n of names) { const v = capabilityEnv?.[n]; if (typeof v === "string" && v.trim()) return v.trim(); } return null; };
+  const envKey = (...names) => {
+    for (const n of names) {
+      const v = capabilityEnv?.[n];
+      if (typeof v === "string" && v.trim()) return v.trim();
+    }
+    return null;
+  };
   const capabilityKeys = () => {
     let openai = Boolean(envKey("OPENAI_API_KEY"));
     try { openai = openai || keystore.status().hasOpenAiKey === true; } catch { /* key store unreadable: env only */ }
@@ -832,11 +903,16 @@ export async function startServer({
     // any other failure, Gemini's own text quota included, is judged as usual
     return !imageProduced && providerId === "gemini" && toolCooldowns.isCooling() && isImageToolLimit(res);
   };
-  const imageRouting = () => { const s = localImage.status(); return { localImage: s.ready, localImageLabel: s.modelLabel, nanoBananaCoolingDown: toolCooldowns.isCooling() }; };
+  const imageRouting = () => {
+    const s = localImage.status();
+    return { localImage: s.ready, localImageLabel: s.modelLabel, nanoBananaCoolingDown: toolCooldowns.isCooling() };
+  };
   const routerImageFlags = () => ({ localImageReady: localImage.status().ready, nanoBananaCoolingDown: toolCooldowns.isCooling() });
   /** The pictures attached to a chat message, as reference bytes (attachments folder only, by plain file name). */
   const attachedPictures = (urls) => (Array.isArray(urls) ? urls : []).map((u) => /^\/api\/attachments\/([\w-]+\.(?:png|jpg|webp))$/.exec(String(u || ""))?.[1]).filter(Boolean).slice(0, 4)
-    .map((name) => { try { return { bytes: fs.readFileSync(path.join(dataDir, "attachments", name)) }; } catch { return null; } }).filter(Boolean);
+    .map((name) => {
+      try { return { bytes: fs.readFileSync(path.join(dataDir, "attachments", name)) }; } catch { return null; }
+    }).filter(Boolean);
   const generateImage = async ({ optionId, prompt, signal = null, pictures = [] }) => {
     let key = null;
     if (optionId === "openai_image") { try { key = keystore.status().hasOpenAiKey ? await keystore.getKey("openaiApiKey") : null; } catch { key = null; } key = key || envKey("OPENAI_API_KEY"); }
@@ -874,7 +950,8 @@ export async function startServer({
     for (const w of Array.isArray(store.state.workers) ? store.state.workers : []) {
       if (w?.status !== "working") continue;
       const id = String(w.providerId || w.provider || "").split(":")[0];
-      if (/^[a-z][a-z0-9_-]{0,31}$/.test(id)) (providers[id] ||= { weeklyPct: null, fiveHourPct: null, activeBees: 0 }).activeBees += 1;
+      if (/^[a-z][a-z0-9_-]{0,31}$/.test(id))
+        (providers[id] ||= { weeklyPct: null, fiveHourPct: null, activeBees: 0 }).activeBees += 1;
     }
     return { updatedAt: Date.now(), providers };
   };
@@ -901,7 +978,10 @@ export async function startServer({
       return hardware.check(store.getSafety(), { isLocal, isHeavy, isGpu, heavyActive });
     },
     localImage: { ready: () => localImage.status().ready, coolingDown: () => toolCooldowns.isCooling(), reset: () => toolCooldowns.snapshot().nano_banana, running: () => localImage.running, cancelAll: (reason) => localImage.cancelAll(reason), noteRun: noteImageRun },
-    getHardware: async () => { await Promise.race([hardware.ready, new Promise((r) => setTimeout(r, 3000).unref?.())]); return hardwareSnapshot(); },
+    getHardware: async () => {
+      await Promise.race([hardware.ready, new Promise((r) => setTimeout(r, 3000).unref?.())]);
+      return hardwareSnapshot();
+    },
     // Worker output is scrubbed of the stored Anthropic key before it is broadcast or saved.
     scrub: (s) => (runners.scrubSecrets ? runners.scrubSecrets(s) : s),
     // v2.5.0 (PLG-03): cli = the bee's CLI (claude / agy / codex) drops the skills it loads natively BEFORE the 40-slot
@@ -911,7 +991,10 @@ export async function startServer({
     // v1.2.15: the TEXT of the user's enabled global + project rule files (capped, deduplicated) for Queen Bee + bees
     getRules: async ({ project } = {}) => loadRulesText(skillsFor(project?.path || null).rules),
     // v1.2.2 Context meter: enabled skills / rules / MCP servers for the thread's project.
-    getContextInputs: async ({ project } = {}) => { const c = skillsFor(project?.path || null); return { skills: c.skills, rules: c.rules, mcpServers: c.mcpServers }; },
+    getContextInputs: async ({ project } = {}) => {
+      const c = skillsFor(project?.path || null);
+      return { skills: c.skills, rules: c.rules, mcpServers: c.mcpServers };
+    },
     getCachedProviders: () => disc?.providers || null,
     resolveSkill: async (name, { project } = {}) => {
       const sk = findSkillForSlash(skillsFor(project?.path || null).skills, name);
@@ -937,7 +1020,13 @@ export async function startServer({
     store, dataDir, orchestrator, emit: broadcast, clock: schedulerClock,
     ...(schedulerStaggerMs !== undefined ? { staggerMs: schedulerStaggerMs } : {}),
     // v1.2.2: live SAVE / BURN / NORMAL priority of a targeted provider (scheduled runs respect SAVE by default).
-    getProviderPrio: async (id) => { try { return (await getRouterState()).providers?.[id]?.prio || null; } catch { return store.state.priorities?.[id] || null; } },
+    getProviderPrio: async (id) => {
+      try {
+        return (await getRouterState()).providers?.[id]?.prio || null;
+      } catch {
+        return store.state.priorities?.[id] || null;
+      }
+    },
     // v2.4 Wave C1: a task linked to a saved workflow runs it through the v2 router (same engine, no second daemon)
     runWorkflow: (workflowId, opts) => v2.runWorkflow(workflowId, opts),
   });
@@ -968,7 +1057,9 @@ export async function startServer({
   // ---- Antigravity Sync END NOW watcher ----
   // While syncAntigravity is ON, the shared cli_swarm_state.json is checked every syncPollMs. If Antigravity sets
   // protocol end_now, queued dispatches are cancelled and every active Desktop worker process tree is killed.
-  let syncTimer = null; let lastShared = null; let syncKilling = false;
+  let syncTimer = null;
+  let lastShared = null;
+  let syncKilling = false;
   const syncTick = async () => {
     if (!store.syncOn || syncKilling) return;
     const shared = store.sharedProtocol();
@@ -990,7 +1081,10 @@ export async function startServer({
       let terminalStopped = false;
       try { terminalStopped = await terminal.stopAll(); } catch { /* best effort */ }
       broadcast("sync_end_now", { killed, cancelledQueued, terminalStopped, at: Date.now() });
-    } finally { syncKilling = false; endingNow--; }
+    } finally {
+      syncKilling = false;
+      endingNow--;
+    }
   };
   const updateSyncWatcher = () => {
     if (store.syncOn && !syncTimer) {
@@ -999,7 +1093,8 @@ export async function startServer({
       syncTimer.unref();
       syncTick().catch(() => {});
     } else if (!store.syncOn && syncTimer) {
-      clearInterval(syncTimer); syncTimer = null;
+      clearInterval(syncTimer);
+      syncTimer = null;
     }
   };
   updateSyncWatcher();
@@ -1021,12 +1116,15 @@ export async function startServer({
   // ---- v1.2.29 Plan / subscription tier per seat (only non-secret plan fields are read; 60 s cache, overrides live)
   const planPath = (key, fallback) => {
     if (planPaths[key] !== undefined) return planPaths[key] || null;
-    if (process.env.NODE_TEST_CONTEXT && homeDir === os.homedir()) return null; // tests never read the host's real CLI files
+    if (process.env.NODE_TEST_CONTEXT && homeDir === os.homedir())
+      return null; // tests never read the host's real CLI files
     return fallback();
   };
   let planCache = null;
   const providerPlans = (providers) => {
-    const keys = {}; for (const [id, x] of Object.entries(providers || {})) if (x?.requiresApiKey && x.configured === true && x.needsApiKey !== true) keys[id] = true;
+    const keys = {};
+    for (const [id, x] of Object.entries(providers || {}))
+      if (x?.requiresApiKey && x.configured === true && x.needsApiKey !== true) keys[id] = true;
     const sig = JSON.stringify([Object.keys(providers || {}), keys]);
     if (!planCache || planCache.sig !== sig || Date.now() - planCache.at > 60_000) {
       const detected = detectProviderPlans({
@@ -1039,7 +1137,8 @@ export async function startServer({
     }
     const ov = normalizePlanLabels(store.state.settings.planLabels);
     const out = {};
-    for (const [id, plan] of Object.entries(planCache.detected)) out[id] = Object.hasOwn(ov, id) ? { label: ov[id], source: "override", auto: plan.label } : { ...plan, auto: plan.label };
+    for (const [id, plan] of Object.entries(planCache.detected))
+      out[id] = Object.hasOwn(ov, id) ? { label: ov[id], source: "override", auto: plan.label } : { ...plan, auto: plan.label };
     return out;
   };
 
@@ -1048,7 +1147,8 @@ export async function startServer({
     // v1.2.34: before the first live usage read, answer at once with the cached last-known bars; the live read runs in
     // the background and a "telemetry" broadcast makes the UI re-fetch the fresh numbers.
     const seed = !force && !telemetry.hasLive ? telemetry.peek() : null;
-    let t; let rs;
+    let t;
+    let rs;
     if (seed) {
       t = seed;
       telemetry.ensureFresh({ maxAgeMs: telemetryMaxAgeMs }).then((fresh) => broadcast("telemetry", fresh), () => { /* next request retries */ });
@@ -1120,7 +1220,9 @@ export async function startServer({
       await sherpa.stop();
       if (voiceModels.busy() || voice.sherpaBusy()) throw mdErr("Wait for the running voice model download or offline voice call to finish, then try again");
       const migrate = body?.migrate !== false && (from.state === "ok" || from.state === "default");
-      const r = await switchModelsDir({ fromDir: from.dir, toDir: target, migrate, commit: async () => { machineLocal = writeMachineLocal(dataDir, { modelsDir: reset ? null : target }); } });
+      const r = await switchModelsDir({ fromDir: from.dir, toDir: target, migrate, commit: async () => {
+        machineLocal = writeMachineLocal(dataDir, { modelsDir: reset ? null : target });
+      } });
       broadcast("voiceModels", { models: voiceModels.status() });
       return { ...r, ...voice.modelStatus() };
     } finally { modelsDirSwitching = false; }
@@ -1200,8 +1302,12 @@ export async function startServer({
   };
   const latestCheckpoint = (projectId, threadId = null) => {
     const threads = threadId ? [store.getThread(threadId)].filter(Boolean) : store.state.threads.filter((t) => t.projectId === projectId);
-    let best = null; let bestThread = null;
-    for (const t of threads) for (const c of t.checkpoints || []) if (!best || (c.at || 0) > (best.at || 0)) { best = c; bestThread = t; }
+    let best = null;
+    let bestThread = null;
+    for (const t of threads) for (const c of t.checkpoints || []) if (!best || (c.at || 0) > (best.at || 0)) {
+      best = c;
+      bestThread = t;
+    }
     return best ? { cp: best, thread: bestThread } : null;
   };
   const ghCheck = ghAvailable || (() => gitOps.ghAvailable());
@@ -1224,20 +1330,29 @@ export async function startServer({
       // v1.2.5: never merge or discard a worktree while its bee is still writing to it
       const busy = () => orchestrator.activeWorkers?.has(wid) || (store.state.workers || []).some((x) => x.id === wid && x.status === "working");
       if ((m === "POST" && r[2] === "merge") || (m === "DELETE" && !r[2])) {
-        if (busy()) throw httpErr("this bee is still working in that worktree — wait for it to finish (or stop it) before merging or discarding", 409);
-        if (worktrees.isHeld(wid)) throw httpErr("this branch belongs to an open Studio job. Merge, keep or stop it in the Studio tab", 409); // v2.6.0
+        if (busy())
+          throw httpErr("this bee is still working in that worktree — wait for it to finish (or stop it) before merging or discarding", 409);
+        if (worktrees.isHeld(wid))
+          throw httpErr("this branch belongs to an open Studio job. Merge, keep or stop it in the Studio tab", 409); // v2.6.0
       }
       if (m === "POST" && r[2] === "merge") {
-        const body = await readBody(req, 16 * 1024); needConfirm(body);
+        const body = await readBody(req, 16 * 1024);
+        needConfirm(body);
         const out = await worktrees.merge(dir, wid, { message: typeof body.message === "string" ? body.message : "", removeAfter: body.keepWorktree !== true, ownFiles: productionGateOf(store).ownFiles(pr.id, dir) });
-        if (out.merged && store.getWorker?.(wid)) { try { store.upsertWorker({ id: wid, worktreeMergedAt: Date.now(), ...(out.cleanedUp ? { worktreeRemovedAt: Date.now() } : {}) }); } catch { /* record optional */ } }
+        if (out.merged && store.getWorker?.(wid)) {
+          try {
+            store.upsertWorker({ id: wid, worktreeMergedAt: Date.now(), ...(out.cleanedUp ? { worktreeRemovedAt: Date.now() } : {}) });
+          } catch { /* record optional */ }
+        }
         broadcast("worktrees", { projectId: pr.id, workerId: wid, merged: out.merged, cleanedUp: Boolean(out.cleanedUp) });
         return send(res, 200, out);
       }
       if (m === "DELETE" && !r[2]) {
         if (url.searchParams.get("confirm") !== "1") throw httpErr("explicit confirmation required (?confirm=1)", 428);
         const out = await worktrees.remove(dir, wid);
-        if (store.getWorker?.(wid)) { try { store.upsertWorker({ id: wid, worktreeRemovedAt: Date.now() }); } catch { /* record optional */ } }
+        if (store.getWorker?.(wid)) {
+          try { store.upsertWorker({ id: wid, worktreeRemovedAt: Date.now() }); } catch { /* record optional */ }
+        }
         broadcast("worktrees", { projectId: pr.id, workerId: wid, removed: true });
         return send(res, 200, out);
       }
@@ -1258,7 +1373,8 @@ export async function startServer({
       }
       if (mode === "branch") {
         const base = await resolveBaseBranch(root, url.searchParams.get("base") || "");
-        if (!base) return send(res, 200, { mode, base: null, diff: "", files: [], error: "no base branch (main / master) found" });
+        if (!base)
+          return send(res, 200, { mode, base: null, diff: "", files: [], error: "no base branch (main / master) found" });
         const branch = await gitOps.currentBranch(root);
         return send(res, 200, { mode, base, branch, ...(await branchDiff(root, base)) });
       }
@@ -1270,7 +1386,10 @@ export async function startServer({
         const d = await gitOps.draftPr(dir, { base: url.searchParams.get("base") || "" });
         return send(res, 200, { branch: d.branch, base: d.base, title: d.title, body: d.body, commits: d.commits.length });
       }
-      if (m === "POST" && rest === "draft-message") { await readBody(req, 1024); return send(res, 200, await gitOps.draftFromRepo(dir)); }
+      if (m === "POST" && rest === "draft-message") {
+        await readBody(req, 1024);
+        return send(res, 200, await gitOps.draftFromRepo(dir));
+      }
       if (m === "POST" && rest === "stage") {
         const body = await readBody(req, 64 * 1024);
         const out = await gitOps.stageFiles(dir, { paths: body.paths });
@@ -1284,26 +1403,30 @@ export async function startServer({
         return send(res, 200, out);
       }
       if (m === "POST" && rest === "revert") {
-        const body = await readBody(req, 64 * 1024); needConfirm(body);
+        const body = await readBody(req, 64 * 1024);
+        needConfirm(body);
         const out = await gitOps.revertFiles(dir, { paths: body.paths });
         broadcast("git", { projectId: pr.id, action: "revert", paths: out.reverted });
         return send(res, 200, out);
       }
       if (m === "POST" && rest === "commit") {
-        const body = await readBody(req, 64 * 1024); needConfirm(body);
+        const body = await readBody(req, 64 * 1024);
+        needConfirm(body);
         const out = await gitOps.commit(dir, { message: body.message, stageAll: body.stageAll === true, paths: Array.isArray(body.paths) ? body.paths : null });
         broadcast("git", { projectId: pr.id, action: "commit", commit: out.commit });
         return send(res, 200, out);
       }
       if (m === "POST" && rest === "push") {
-        const body = await readBody(req, 4 * 1024); needConfirm(body);
+        const body = await readBody(req, 4 * 1024);
+        needConfirm(body);
         if (body.force !== undefined) throw httpErr("force push is never allowed", 403);
         const out = await gitOps.push(dir, { remote: body.remote === undefined ? "origin" : body.remote });
         broadcast("git", { projectId: pr.id, action: "push", branch: out.branch });
         return send(res, 200, out);
       }
       if (m === "POST" && rest === "pr") {
-        const body = await readBody(req, 128 * 1024); needConfirm(body);
+        const body = await readBody(req, 128 * 1024);
+        needConfirm(body);
         const out = await gitOps.openPr(dir, { base: typeof body.base === "string" ? body.base : "", title: body.title, body: body.body, draft: body.draft === true }, { hasGh: ghCheck });
         if (out.via === "compare" && out.url) {
           const opened = await launchOpen(openCommand("external", validateWebUrl(out.url)));
@@ -1327,14 +1450,16 @@ export async function startServer({
     if ([cp?.projectId, th.projectId].some((id) => id && hive.studio.isInPlace(store.getProject(id)))) throw httpErr("One-click Undo is off in a Checkpointed project, because it could also put back files you edited yourself. Open the bee in the Bees panel, click \"Review changed files\" and pick what to put back.", 409);
     if (!cp) throw httpErr("unknown checkpoint", 404);
     const root = await repoRoot(cp.root);
-    if (!root || path.resolve(root).toLowerCase() !== path.resolve(cp.root).toLowerCase()) throw httpErr("the checkpoint's git repository is no longer available", 409);
+    if (!root || path.resolve(root).toLowerCase() !== path.resolve(cp.root).toLowerCase())
+      throw httpErr("the checkpoint's git repository is no longer available", 409);
     if (!allowBusy && orchestrator.isThreadBusy(threadId)) throw httpErr("Queen Bee is still working on this thread — wait for the turn to finish before undoing", 409);
     if (undoInFlight.has(threadId)) throw httpErr("an Undo is already running for this thread", 409);
     undoInFlight.add(threadId);
     try {
       const safety = await snapshotTree(root);
       if (!safety.ok) throw httpErr(`could not snapshot the current state: ${safety.error}`, 500);
-      if (!allowBusy && orchestrator.isThreadBusy(threadId)) throw httpErr("Queen Bee is still working on this thread — wait for the turn to finish before undoing", 409);
+      if (!allowBusy && orchestrator.isThreadBusy(threadId))
+        throw httpErr("Queen Bee is still working on this thread — wait for the turn to finish before undoing", 409);
       const retryPaths = cp.partialRevertAt && Array.isArray(cp.failedFiles) && cp.failedFiles.length
         ? cp.failedFiles.map((f) => (typeof f === "string" ? f : f?.path)).filter(Boolean)
         : null;
@@ -1370,12 +1495,14 @@ export async function startServer({
     const cp = findCheckpoint(th, cid);
     if (!cp) throw httpErr("unknown checkpoint", 404);
     const root = await repoRoot(cp.root);
-    if (!root || path.resolve(root).toLowerCase() !== path.resolve(cp.root).toLowerCase()) throw httpErr("the checkpoint's git repository is no longer available", 409);
+    if (!root || path.resolve(root).toLowerCase() !== path.resolve(cp.root).toLowerCase())
+      throw httpErr("the checkpoint's git repository is no longer available", 409);
     if (m === "GET" && (action === "diff" || action === null)) {
       return send(res, 200, { threadId, checkpoint: cp, files: cp.files || [], ...(await diffTrees(root, cp.beforeTree, cp.afterTree)) });
     }
     if (m === "POST" && action === "revert") {
-      const body = await readBody(req, 4 * 1024); needConfirm(body);
+      const body = await readBody(req, 4 * 1024);
+      needConfirm(body);
       return send(res, 200, await revertCheckpoint(threadId, cid, { allowBusy: false }));
     }
     throw httpErr("not found", 404);
@@ -1468,10 +1595,20 @@ export async function startServer({
     // existing file, a credential folder, the dataDir) can never be read or overwritten through the Plan panel.
     const extras = safeExtraFolders(proj);
     let filePath = null;
-    if (proj.plannedPath) { try { filePath = store.normalizePlannedPath(proj.plannedPath, [proj.path, ...extras]); } catch { filePath = null; } }
-    if (!filePath && proj.path && fs.existsSync(path.join(proj.path, "planned.md"))) filePath = path.join(proj.path, "planned.md");
+    if (proj.plannedPath) {
+      try {
+        filePath = store.normalizePlannedPath(proj.plannedPath, [proj.path, ...extras]);
+      } catch {
+        filePath = null;
+      }
+    }
+    if (!filePath && proj.path && fs.existsSync(path.join(proj.path, "planned.md")))
+      filePath = path.join(proj.path, "planned.md");
     if (!filePath) {
-      for (const f of extras) if (fs.existsSync(path.join(f, "planned.md"))) { filePath = path.join(f, "planned.md"); break; }
+      for (const f of extras) if (fs.existsSync(path.join(f, "planned.md"))) {
+        filePath = path.join(f, "planned.md");
+        break;
+      }
     }
     if (!filePath && proj.path) filePath = path.join(proj.path, "planned.md");
     return filePath ? { proj, filePath } : null;
@@ -1489,8 +1626,14 @@ export async function startServer({
     let text = overrideText;
     let exists = overrideText != null;
     if (text == null) {
-      try { text = fs.readFileSync(target.filePath, "utf8"); exists = true; }
-      catch { text = ""; exists = false; }
+      try {
+        text = fs.readFileSync(target.filePath, "utf8");
+        exists = true;
+      }
+      catch {
+        text = "";
+        exists = false;
+      }
     }
     const waves = parsePlannedDetailed(text);
     const cur = waves.find((w) => w.done < w.total) || waves[waves.length - 1] || null;
@@ -1498,7 +1641,10 @@ export async function startServer({
     return { exists, projectId: target.proj.id, projectName: target.proj.name, waves, current, raw: text, planRun: store.getPlanRun(target.proj.id) };
   };
   // v2.3 WRK-12: the whole-plan Start Work controller re-reads planned.md through the same validated target
-  orchestrator.readPlanned = (pid) => { const t = plannedTarget(pid); return t ? plannedPayload(t) : null; };
+  orchestrator.readPlanned = (pid) => {
+    const t = plannedTarget(pid);
+    return t ? plannedPayload(t) : null;
+  };
   /**
    * v2.3 WRK-12: the ONE server entry point for whole-plan Start Work (Start button + Start Work timer). resumeProtocol:
    * Start out of Wind Down / End Now returns to Normal first (the old Start-while-paused behaviour).
@@ -1529,10 +1675,14 @@ export async function startServer({
     }
     const r = await endNow(`Stop timer (${label})`);
     // every bee still marked active is stopped (its process tree was just killed)
-    const now = Date.now(); let bees = 0;
+    const now = Date.now();
+    let bees = 0;
     for (const w of [...store.state.workers]) {
       if (!w || !ACTIVE_BEE.includes(w.status)) continue;
-      try { store.upsertWorker({ id: w.id, status: "stopped", error: `Stop timer (${label}): END NOW`, endedAt: now }); bees++; } catch { /* best effort */ }
+      try {
+        store.upsertWorker({ id: w.id, status: "stopped", error: `Stop timer (${label}): END NOW`, endedAt: now });
+        bees++;
+      } catch { /* best effort */ }
     }
     const killed = (r.killed || []).length;
     const message = `Stop timer fired (${label}) — all work stopped (${bees} bee${bees === 1 ? "" : "s"} stopped · ${killed} process tree${killed === 1 ? "" : "s"} killed)`;
@@ -1544,21 +1694,28 @@ export async function startServer({
     store.setProtocol(t.protocol, `Start timer (${label})`);
     const parts = [`switched to ${PROTO_NAME[t.protocol] || t.protocol}`];
     let resumed = [];
-    try { resumed = orchestrator.releaseProtocolHolds ? orchestrator.releaseProtocolHolds() : []; } catch { resumed = []; }
+    try {
+      resumed = orchestrator.releaseProtocolHolds ? orchestrator.releaseProtocolHolds() : [];
+    } catch {
+      resumed = [];
+    }
     if (resumed.length) parts.push(`${resumed.length} queued message${resumed.length === 1 ? "" : "s"} resumed`);
     try { await orchestrator.resumeQuotaPaused?.(); } catch { /* best effort */ }
     // v2.3 WRK-12: whole-plan Start Work for the chosen (else active) project, through the SAME entry point as the Start button
-    let wave = null; let threadId = null;
+    let wave = null;
+    let threadId = null;
     const savedThread = t.threadId ? store.getThread(t.threadId) : null;
     const proj = (t.projectId && store.getProject(t.projectId)) || (savedThread?.projectId && store.getProject(savedThread.projectId))
       || (store.state.activeProjectId ? store.getProject(store.state.activeProjectId) : null);
     const run = proj ? startPlanRun({ projectId: proj.id, threadId: savedThread?.id || null, source: "timer" }) : { ok: false, reason: "no_project" };
     if (run.ok) {
-      wave = run.wave; threadId = run.threadId;
+      wave = run.wave;
+      threadId = run.threadId;
       parts.push(run.waiting ? `whole plan armed — waiting on the ${run.waiting} card in the open thread`
         : run.armed ? `whole plan armed — “${run.wave}” follows the current turn`
           : `running every open planned.md wave, starting with “${run.wave}”${run.queued ? " (queued)" : ""}`);
-    } else if (!resumed.length) parts.push(run.reason === "no_open_wave" ? "no open planned.md wave" : run.message || "no open planned.md wave");
+    } else if (!resumed.length)
+      parts.push(run.reason === "no_open_wave" ? "no open planned.md wave" : run.message || "no open planned.md wave");
     const message = `Start timer fired (${label}) — ${parts.join(" · ")}`;
     broadcast("work_timer_fired", { kind: "start", protocol: t.protocol, label, wave: wave || null, threadId, resumed: resumed.length, message });
     return { ok: true, message, wave: wave || null, threadId };
@@ -1583,7 +1740,9 @@ export async function startServer({
       // v2.5.0 (#23): honest per-seat evidence (live | catalog | cached | unavailable), never "Live verified" for a pin
       // the live listing does not contain
       const versions = cliVersionsOf(discRaw || d);
-      for (const [id, p] of Object.entries(d?.providers || {})) if (p?.modelResolution) seats[id] = { model: p.model, label: p.label, source: p.modelSource, ...p.modelResolution, seatLabel: p.label || id, cli: seatToCli(id), evidence: seatModelEvidence({ seat: id, model: p.model, resolution: p.modelResolution, overlay: modelOverlay, cliVersions: versions }) };
+      for (const [id, p] of Object.entries(d?.providers || {}))
+        if (p?.modelResolution)
+          seats[id] = { model: p.model, label: p.label, source: p.modelSource, ...p.modelResolution, seatLabel: p.label || id, cli: seatToCli(id), evidence: seatModelEvidence({ seat: id, model: p.model, resolution: p.modelResolution, overlay: modelOverlay, cliVersions: versions }) };
       return {
         catalogVersion: modelOverlay.catalogVersion || null,
         remote: c.remote ? { fetchedAt: c.remote.fetchedAt, catalogVersion: c.remote.catalog?.catalogVersion || null } : null,
@@ -1594,26 +1753,34 @@ export async function startServer({
     refresh: (scope) => modelRefresh.request(scope),
     // the ONLY non-Settings writer of a pin: an explicit user click on "Opus 5.6 available" for that pinned seat
     upgradePin: async (seat, modelId) => {
-      if (!Object.hasOwn(store.state.settings.modelPins || {}, seat)) return { ok: false, error: "that seat is not pinned (it already follows the latest model)" };
+      if (!Object.hasOwn(store.state.settings.modelPins || {}, seat))
+        return { ok: false, error: "that seat is not pinned (it already follows the latest model)" };
       const d = await getDiscovery();
       // v2.5.0 (#13): re-read the LATEST pins after the await (a Settings save may have landed meanwhile) and validate
       // against the real resolver evidence (installed CLI versions + live `agy models` / Codex cache listings)
       const pins = { ...(store.state.settings.modelPins || {}) };
-      if (!Object.hasOwn(pins, seat)) return { ok: false, error: "that seat is not pinned (it already follows the latest model)" };
-      if (!isFamilyUpgrade(modelOverlay, seat, pins[seat], modelId, { cliVersions: cliVersionsOf(discRaw || d), suppressed: [...suppressedModels] })) return { ok: false, error: "not a newer model of the pinned family that the installed CLI can run" };
+      if (!Object.hasOwn(pins, seat))
+        return { ok: false, error: "that seat is not pinned (it already follows the latest model)" };
+      if (!isFamilyUpgrade(modelOverlay, seat, pins[seat], modelId, { cliVersions: cliVersionsOf(discRaw || d), suppressed: [...suppressedModels] }))
+        return { ok: false, error: "not a newer model of the pinned family that the installed CLI can run" };
       store.updateSettings({ modelPins: { ...pins, [seat]: modelId } });
       if (discRaw && disc) disc = overlaid(discRaw); else disc = null;
       broadcast("discovery", { reason: "model_pins" });
       return { ok: true, seat, modelId, pins: { ...store.state.settings.modelPins } };
     },
     // a CLI binary changed: re-scan versions and reconcile the live model evidence (local only, no network)
-    onCliUpdated: () => { disc = null; broadcast("discovery", { reason: "cli_updated" }); modelRefresh.request({ local: true }).catch(() => {}); },
+    onCliUpdated: () => {
+      disc = null;
+      broadcast("discovery", { reason: "cli_updated" });
+      modelRefresh.request({ local: true }).catch(() => {});
+    },
     // suppress(modelId) = every seat; suppress(seat, modelId) = only that seat (a CLI rejected an auto-promoted model at
     // runtime). Session-only, in memory: never persisted, never auto-retried (MOD-01).
     suppress: (seatOrModel, maybeModel) => {
       const seat = typeof maybeModel === "string" ? String(seatOrModel || "").split(":")[0] : "";
       const modelId = typeof maybeModel === "string" ? maybeModel : seatOrModel;
-      if (typeof modelId !== "string" || !modelId || modelId.length > 120 || (seat && !/^[a-z][a-z0-9_-]{0,31}$/.test(seat))) return false;
+      if (typeof modelId !== "string" || !modelId || modelId.length > 120 || (seat && !/^[a-z][a-z0-9_-]{0,31}$/.test(seat)))
+        return false;
       suppressedModels.add(seat ? `${seat}:${modelId}` : modelId);
       if (discRaw && disc) disc = overlaid(discRaw);
       return true;
@@ -1703,7 +1870,8 @@ export async function startServer({
         res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": PLUGIN_FRAME_CSP, "x-content-type-options": "nosniff", "cache-control": "no-store", "referrer-policy": "no-referrer", "cross-origin-resource-policy": "same-origin" });
         return res.end(frame);
       }
-      if ((p.startsWith("/api/v2/") || PRODUCTION_GATE_PATH.test(p) || METHODS_UPGRADE_PATH.test(p)) && await v2.handle(req, res, url)) return; // v2.0: strictly after Host/Origin/Sec-Fetch-Site/token checks
+      if ((p.startsWith("/api/v2/") || PRODUCTION_GATE_PATH.test(p) || METHODS_UPGRADE_PATH.test(p)) && await v2.handle(req, res, url))
+        return; // v2.0: strictly after Host/Origin/Sec-Fetch-Site/token checks
       if (m === "GET" && p === "/api/about") { // v1.2.34 Settings › About: live package.json version + local runtime (no paths)
         return send(res, 200, aboutInfo({ pkg: PKG, proc: process, osMod: os, storage: store.syncOn ? "antigravity-sync" : "standalone", shell: Number(process.env.HIVEMIND_PARENT_PID) > 0 ? "desktop" : "browser" }));
       }
@@ -1725,7 +1893,11 @@ export async function startServer({
         // The plan is rebuilt from the server's own live detection: a client can never route to a missing tool.
         const d = await getDiscovery();
         let plan;
-        try { plan = buildSetupPlan(recommendSetupFromProviders(d.providers), body, { palette: store.state.settings.palette, existingPriorities: store.state.priorities }); } catch (e) { return send(res, e.status || 400, { error: String(e?.message || e) }); }
+        try {
+          plan = buildSetupPlan(recommendSetupFromProviders(d.providers), body, { palette: store.state.settings.palette, existingPriorities: store.state.priorities });
+        } catch (e) {
+          return send(res, e.status || 400, { error: String(e?.message || e) });
+        }
         const out = applySetupPlan(store, plan);
         applySafety();
         return send(res, 200, out);
@@ -1740,7 +1912,10 @@ export async function startServer({
         await readBody(req);
         authFailedClis.clear();
         disc = null;
-        try { const t = await telemetry.get({ force: true }); broadcast("telemetry", t); } catch { /* usage unavailable: file / env checks still apply */ }
+        try {
+          const t = await telemetry.get({ force: true });
+          broadcast("telemetry", t);
+        } catch { /* usage unavailable: file / env checks still apply */ }
         disc = null;
         const snap = await providersPayload(); // disc was dropped: re-detects now with the fresh usage snapshot
         broadcast("providers", { reason: "recheck", ...snap });
@@ -1752,7 +1927,8 @@ export async function startServer({
         // piped non-TTY mode, and auto-recheck sign-in status the moment the sign-in window closes.
         const body = await readBody(req);
         const cli = typeof body.cli === "string" ? body.cli.trim() : "";
-        if (!SIGNIN_LAUNCH_CMDS[cli]) return send(res, 400, { error: `unsupported sign-in CLI (use ${Object.keys(SIGNIN_LAUNCH_CMDS).join(", ")})` });
+        if (!SIGNIN_LAUNCH_CMDS[cli])
+          return send(res, 400, { error: `unsupported sign-in CLI (use ${Object.keys(SIGNIN_LAUNCH_CMDS).join(", ")})` });
         const c = (await getDiscovery()).clis?.[cli];
         if (!c?.found || !c.path) return send(res, 404, { error: `${SIGNIN_LAUNCH_CMDS[cli].label} is not installed (or not discovered yet)` });
         const activeProj = store.state.activeProjectId ? store.getProject(store.state.activeProjectId) : null;
@@ -1767,7 +1943,10 @@ export async function startServer({
       }
       // ---- v2.8.4 Local image generator (Settings) + tool cooldowns (right rail). Status only looks at files, never starts anything.
       if (m === "GET" && p === "/api/local-image/status") return send(res, 200, localImage.status({ fresh: true }));
-      if (m === "POST" && p === "/api/local-image/detect") { await readBody(req, 1024); return send(res, 200, localImage.detect()); }
+      if (m === "POST" && p === "/api/local-image/detect") {
+        await readBody(req, 1024);
+        return send(res, 200, localImage.detect());
+      }
       if (m === "POST" && p === "/api/local-image/dir") {
         const body = await readBody(req, 8 * 1024);
         const dir = body?.path === null || body?.path === "" ? null : body?.path;
@@ -1788,7 +1967,9 @@ export async function startServer({
         const body = await readBody(req);
         if (typeof body.enabled !== "boolean") return send(res, 400, { error: "enabled must be true or false" });
         const snap = metrics.setEnabled(body.enabled);
-        try { store.updateSettings({ metricsEnabled: body.enabled }); } catch { /* preference not saved; metrics still toggled */ }
+        try {
+          store.updateSettings({ metricsEnabled: body.enabled });
+        } catch { /* preference not saved; metrics still toggled */ }
         broadcast("metrics", { enabled: metrics.enabled, sample: null });
         return send(res, 200, snap);
       }
@@ -1906,7 +2087,8 @@ export async function startServer({
       }
       if (m === "POST" && p === "/api/protocol") {
         const body = await readBody(req);
-        if (!PROTOCOLS.includes(body.protocol)) return send(res, 400, { error: `protocol must be one of ${PROTOCOLS.join(", ")}` });
+        if (!PROTOCOLS.includes(body.protocol))
+          return send(res, 400, { error: `protocol must be one of ${PROTOCOLS.join(", ")}` });
         if (body.protocol !== "end_now") {
           store.setProtocol(body.protocol, body.reason || "");
           return send(res, 200, { protocol: store.getProtocol(), killed: [] });
@@ -1952,13 +2134,16 @@ export async function startServer({
         orchestrator.pumpSlots(); // a raised maxParallelWorkers releases queued dispatches immediately
         orchestrator.wakeGuardWaiters(); // relaxed anti-lockup thresholds re-check held-back items now
         // Re-scan installed CLIs ONLY when CLI paths / local endpoints / local model changed (never for style / theme).
-        if (discoveryKey() !== before) { disc = null; broadcast("discovery", { reason: "settings" }); }
-        else if (JSON.stringify(store.state.settings.modelPins || {}) !== pinsBefore) {
+        if (discoveryKey() !== before) {
+          disc = null;
+          broadcast("discovery", { reason: "settings" });
+        } else if (JSON.stringify(store.state.settings.modelPins || {}) !== pinsBefore) {
           // v1.2.28: a Default model pin changed - re-apply the model overlay to the last scan (no CLI is re-spawned)
           if (discRaw && disc) disc = overlaid(discRaw); else disc = null;
           broadcast("discovery", { reason: "model_pins" });
         }
-        if (JSON.stringify(store.state.settings.planLabels || {}) !== plansBefore) broadcast("providers", { reason: "plan_labels" }); // v1.2.29: tooltips redraw
+        if (JSON.stringify(store.state.settings.planLabels || {}) !== plansBefore)
+          broadcast("providers", { reason: "plan_labels" }); // v1.2.29: tooltips redraw
         return send(res, 200, s);
       }
       // ---- v1.1 custom background image (same-origin, size + MIME checked, stored as <dataDir>/bg_image.<ext>)
@@ -1982,7 +2167,8 @@ export async function startServer({
       if (p.startsWith("/api/bg/")) {
         const pickedFolder = (raw) => {
           const f = String(raw || "");
-          if (!f || !allowedSlideFolders(store.state.settings).some((a) => sameFolder(a, f))) throw Object.assign(new Error("folder is not a selected background folder"), { status: 403 });
+          if (!f || !allowedSlideFolders(store.state.settings).some((a) => sameFolder(a, f)))
+            throw Object.assign(new Error("folder is not a selected background folder"), { status: 403 });
           return f;
         };
         if (m === "GET" && p === "/api/bg/folder") {
@@ -2005,8 +2191,10 @@ export async function startServer({
           // v1.3.x: scope "zone" (left_sidebar | right_sidebar | main_chat), "project" or "thread" (targetId)
           // -> stored as z-<zone> / p-<id> / t-<id>. Per-card "panel" images were replaced by zones.
           const scope = body.scope === undefined ? (body.panelId !== undefined ? "panel" : "zone") : body.scope;
-          if (scope === "panel") return send(res, 400, { error: "per-panel backgrounds were replaced by zone backgrounds: use scope \"zone\"" });
-          if (!["zone", "project", "thread"].includes(scope)) return send(res, 400, { error: "scope must be zone, project or thread" });
+          if (scope === "panel")
+            return send(res, 400, { error: "per-panel backgrounds were replaced by zone backgrounds: use scope \"zone\"" });
+          if (!["zone", "project", "thread"].includes(scope))
+            return send(res, 400, { error: "scope must be zone, project or thread" });
           const target = body.targetId;
           const key = bgImageKey(scope, target);
           if (!key) return send(res, 400, { error: `unknown ${scope}` });
@@ -2014,7 +2202,10 @@ export async function startServer({
           if (scope === "thread" && !store.getThread(target)) return send(res, 404, { error: "unknown thread" });
           const mapKey = scope === "project" ? "projectBackgrounds" : scope === "thread" ? "threadBackgrounds" : "zoneBackgrounds";
           const id = scope === "zone" ? key.slice(2) : target;
-          if (body.clear === true) { clearPanelImage(dataDir, key); return send(res, 200, { ok: true, scope, [mapKey]: store.setPanelBackgroundImage(id, null, scope) }); }
+          if (body.clear === true) {
+            clearPanelImage(dataDir, key);
+            return send(res, 200, { ok: true, scope, [mapKey]: store.setPanelBackgroundImage(id, null, scope) });
+          }
           const meta = savePanelImage(dataDir, key, validateBackgroundUpload(body));
           return send(res, 200, { ok: true, scope, [mapKey]: store.setPanelBackgroundImage(id, meta, scope) });
         }
@@ -2026,7 +2217,8 @@ export async function startServer({
       }
       if (m === "GET" && p === "/api/voice/status") {
         const status = await voice.status();
-        if (url.searchParams.has("image")) status.imageKeyConfigured = Boolean(status.hasOpenAiKey || process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
+        if (url.searchParams.has("image"))
+          status.imageKeyConfigured = Boolean(status.hasOpenAiKey || process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
         return send(res, 200, status);
       }
       if (m === "POST" && p === "/api/voice/settings") {
@@ -2067,11 +2259,14 @@ export async function startServer({
       if (m === "GET" && p === "/api/voice/models") return send(res, 200, voice.modelStatus());
       if (m === "POST" && p === "/api/voice/models/download") {
         const body = await readBody(req, 1024);
-        if (modelsDirSwitching) return send(res, 409, { error: "The models folder is being changed - try again in a moment" });
+        if (modelsDirSwitching)
+          return send(res, 409, { error: "The models folder is being changed - try again in a moment" });
         return send(res, 200, voice.modelDownload(body));
       }
-      if (m === "POST" && p === "/api/voice/models/dir") return send(res, 200, await setModelsDir(await readBody(req, 4 * 1024))); // v2.4.3 SET-06
-      if (m === "POST" && p === "/api/voice/models/remove") return send(res, 200, await voice.modelRemove(await readBody(req, 1024)));
+      if (m === "POST" && p === "/api/voice/models/dir")
+        return send(res, 200, await setModelsDir(await readBody(req, 4 * 1024))); // v2.4.3 SET-06
+      if (m === "POST" && p === "/api/voice/models/remove")
+        return send(res, 200, await voice.modelRemove(await readBody(req, 1024)));
       if (m === "POST" && p === "/api/voice/tool") {
         return send(res, 200, await voice.runTool(await readBody(req, 64 * 1024)));
       }
@@ -2107,8 +2302,14 @@ export async function startServer({
         return send(res, 200, pushUpdateStatus(st));
       }
       // v2.1.4: with bees working, install pauses new work and waits (stage "pending"); restart-now / cancel resolve it
-      if (m === "POST" && p === "/api/updates/install") { await readBody(req, 1024); return send(res, 202, updateGate.request()); }
-      if (m === "POST" && p === "/api/updates/restart-now") { await readBody(req, 1024); return send(res, 202, await updateGate.restartNow()); }
+      if (m === "POST" && p === "/api/updates/install") {
+        await readBody(req, 1024);
+        return send(res, 202, updateGate.request());
+      }
+      if (m === "POST" && p === "/api/updates/restart-now") {
+        await readBody(req, 1024);
+        return send(res, 202, await updateGate.restartNow());
+      }
       if (m === "POST" && p === "/api/updates/cancel") {
         await readBody(req, 1024);
         return send(res, 200, updateGate.view().pending ? updateGate.cancel() : updateInstaller.cancel());
@@ -2153,7 +2354,8 @@ export async function startServer({
         return send(res, 200, { ok: true, path: h.path, newTurnsCount: h.newTurnsCount, updatedAt: h.updatedAt, prompt: handoffPrompt(h.path) });
       }
       if (m === "GET" && p === "/api/project/files") {
-        if ([...url.searchParams.keys()].some(k => k !== "projectId")) return send(res, 400, { error: "Unexpected path parameter" });
+        if ([...url.searchParams.keys()].some(k => k !== "projectId"))
+          return send(res, 400, { error: "Unexpected path parameter" });
         const project = store.getProject(url.searchParams.get("projectId") || store.state.activeProjectId);
         if (!project || !fs.existsSync(project.path)) return send(res, 404, { error: "Unknown project" });
         if (project.id !== store.state.activeProjectId) return send(res, 403, { error: "Select this project first" });
@@ -2175,7 +2377,8 @@ export async function startServer({
       if (m === "POST" && p === "/api/open/default") {
         const body = await readBody(req, 16 * 1024);
         const abs = resolveLink(body.path, body.projectId);
-        if (isBlockedTarget(abs)) return send(res, 403, { error: `blocked: ${effectiveExtension(abs)} files are never opened from chat (executables and scripts)` });
+        if (isBlockedTarget(abs))
+          return send(res, 403, { error: `blocked: ${effectiveExtension(abs)} files are never opened from chat (executables and scripts)` });
         const st = statTarget(abs);
         if (!st.isFile && !st.isDir) return send(res, 400, { error: "not a file or folder" });
         return runOpen(res, openCommand("default", abs, { isDir: st.isDir }), { path: abs });
@@ -2206,7 +2409,8 @@ export async function startServer({
       }
       if (qlMatch && m === "POST" && qlMatch[2] === "/reveal") { // v1.3.12 right-click > Open in File Explorer (user click only)
         const body = await readBody(req, 4 * 1024);
-        if (body?.click !== true) return send(res, 428, { error: "File Explorer only opens from a click in the Quick Launch bar" });
+        if (body?.click !== true)
+          return send(res, 428, { error: "File Explorer only opens from a click in the Quick Launch bar" });
         const item = store.getQuickLaunch().items.find((x) => x.id === qlMatch[1]);
         if (!item) return send(res, 404, { error: "shortcut not found" });
         const plan = revealPlan(item);
@@ -2215,7 +2419,8 @@ export async function startServer({
       if (qlMatch && m === "POST" && qlMatch[2] === "/launch") {
         // STRICT: only the user's own click in the bar sends { click: true }. No bee, Queen turn or timer calls this.
         const body = await readBody(req, 4 * 1024);
-        if (body?.click !== true) return send(res, 428, { error: "shortcuts only open from a click in the Quick Launch bar" });
+        if (body?.click !== true)
+          return send(res, 428, { error: "shortcuts only open from a click in the Quick Launch bar" });
         const item = store.getQuickLaunch().items.find((x) => x.id === qlMatch[1]);
         if (!item) return send(res, 404, { error: "shortcut not found" });
         let plan;
@@ -2230,14 +2435,16 @@ export async function startServer({
         const abs = resolveLink(url.searchParams.get("path"), url.searchParams.get("projectId"));
         const real = containReadable(abs);
         const type = imageTypeFor(real);
-        if (!type) return send(res, 415, { error: "only .png, .jpg, .jpeg, .webp, .gif, .bmp and .svg images can be previewed" });
+        if (!type)
+          return send(res, 415, { error: "only .png, .jpg, .jpeg, .webp, .gif, .bmp and .svg images can be previewed" });
         const st = statTarget(real);
         if (!st.isFile) return send(res, 404, { error: "image not found" });
         if (st.size > PREVIEW_MAX_BYTES) return send(res, 413, { error: "image is larger than 20 MB" });
         const head = Buffer.alloc(16);
         const fd = fs.openSync(real, "r");
         try { fs.readSync(fd, head, 0, 16, 0); } finally { fs.closeSync(fd); }
-        if (!sniffImage(head, effectiveExtension(real))) return send(res, 415, { error: "file content is not a valid image" });
+        if (!sniffImage(head, effectiveExtension(real)))
+          return send(res, 415, { error: "file content is not a valid image" });
         // v1.2.18: an SVG never runs script or loads anything, even when its preview URL is opened directly
         const svgCsp = type === "image/svg+xml" ? { "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox" } : {};
         return await sendFileStream(req, res, real, { notFound: "image not found", headers: { "content-type": type, "cache-control": "private, no-cache", "x-content-type-options": "nosniff", "content-disposition": "inline", ...svgCsp } });
@@ -2265,7 +2472,8 @@ export async function startServer({
         const body = await readBody(req, 64 * 1024);
         const paths = Array.isArray(body.paths) ? body.paths.filter((x) => typeof x === "string").slice(0, 24) : null;
         if (!paths) return send(res, 400, { error: "paths must be a list of visualization file paths" });
-        const roots = allowedVizRoots(); const out = {};
+        const roots = allowedVizRoots();
+        const out = {};
         for (const vp of paths) {
           try {
             resolveVizFile(vp, { roots, worktreesDir });
@@ -2288,7 +2496,8 @@ export async function startServer({
       }
       let mm;
       // v2.6.0: a department's own thread is written by its Lead only (it is read through the Studio detail endpoint)
-      if (m !== "GET" && (mm = p.match(/^\/api\/threads\/([\w-]+)(?:\/|$)/)) && store.getThread(mm[1])?.kind === "dept") return send(res, 409, { error: "This is a department's own thread. Talk to Queen Bee instead." });
+      if (m !== "GET" && (mm = p.match(/^\/api\/threads\/([\w-]+)(?:\/|$)/)) && store.getThread(mm[1])?.kind === "dept")
+        return send(res, 409, { error: "This is a department's own thread. Talk to Queen Bee instead." });
       // ---- v1.2.2 thread / project context-menu actions
       // v1.2.6: PATCH /api/threads/:id (same validated fields as /update, plus directModel checked against the live catalog)
       if ((m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/update$/))) || (m === "PATCH" && (mm = p.match(/^\/api\/threads\/([\w-]+)$/)))) {
@@ -2296,7 +2505,11 @@ export async function startServer({
         if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
         if (body && typeof body === "object" && !Array.isArray(body) && "directModel" in body && body.directModel !== null) {
           let catalog = [];
-          try { catalog = buildModelCatalog((await getRouterState()).providers); } catch { catalog = buildModelCatalog({}); }
+          try {
+            catalog = buildModelCatalog((await getRouterState()).providers);
+          } catch {
+            catalog = buildModelCatalog({});
+          }
           body.directModel = canonicalDirectModel(body.directModel, catalog);
         }
         return send(res, 200, store.patchThread(mm[1], body));
@@ -2313,12 +2526,15 @@ export async function startServer({
       if (m === "DELETE" && (mm = p.match(/^\/api\/threads\/([\w-]+)$/))) {
         const tid = mm[1];
         const activeW = (store.state?.workers || []).some((w) => w?.threadId === tid && (w.status === "working" || w.status === "queued" || w.status === "starting"));
-        if (orchestrator.isThreadBusy(tid) || activeW) return send(res, 409, { error: "Stop the running work on this thread before deleting it." });
+        if (orchestrator.isThreadBusy(tid) || activeW)
+          return send(res, 409, { error: "Stop the running work on this thread before deleting it." });
         const studioBusy = hive.busyReason({ threadId: tid });
         if (studioBusy) return send(res, 409, { error: studioBusy });
         const deleted = store.deleteThread(tid);
         // v2.5.2: remove the empty per-thread standalone working folder if unused (non-recursive: never deletes files a chat wrote).
-        if (dataDir && /^[\w-]+$/.test(tid)) { try { fs.rmdirSync(path.join(dataDir, "standalone-cwd", tid)); } catch { /* absent or non-empty */ } }
+        if (dataDir && /^[\w-]+$/.test(tid)) {
+          try { fs.rmdirSync(path.join(dataDir, "standalone-cwd", tid)); } catch { /* absent or non-empty */ }
+        }
         return send(res, 200, deleted);
       }
       if (m === "GET" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/compacted-archive$/))) {
@@ -2328,7 +2544,8 @@ export async function startServer({
       }
       if ((m === "POST" && (mm = p.match(/^\/api\/projects\/([\w-]+)\/update$/))) || (m === "PATCH" && (mm = p.match(/^\/api\/projects\/([\w-]+)$/)))) {
         const body = await readBody(req);
-        if (body && typeof body === "object" && "studio" in body) return send(res, 400, { error: "Studio settings are changed through /api/v2/studio/config" }); // v2.6.0: it handles a running job
+        if (body && typeof body === "object" && "studio" in body)
+          return send(res, 400, { error: "Studio settings are changed through /api/v2/studio/config" }); // v2.6.0: it handles a running job
         return send(res, 200, store.updateProject(mm[1], body));
       }
       if (m === "DELETE" && (mm = p.match(/^\/api\/projects\/([\w-]+)$/))) {
@@ -2382,7 +2599,8 @@ export async function startServer({
       }
       // ---- v1.2.1 scheduled tasks / automations
       if (m === "GET" && p === "/api/scheduled") return send(res, 200, { tasks: scheduler.list(), templates: SCHEDULE_TEMPLATES });
-      if (m === "POST" && p === "/api/scheduled") return send(res, 201, scheduler.create(await readBody(req, 64 * 1024)));
+      if (m === "POST" && p === "/api/scheduled")
+        return send(res, 201, scheduler.create(await readBody(req, 64 * 1024)));
       if (m === "POST" && (mm = p.match(/^\/api\/scheduled\/([\w-]+)\/run$/))) {
         const task = scheduler.list().find((t) => t.id === mm[1]);
         if (!task) return send(res, 404, { error: "Unknown scheduled task" });
@@ -2394,8 +2612,12 @@ export async function startServer({
         if (early) throw early;
         return send(res, 202, { accepted: true, id: mm[1] });
       }
-      if (m === "POST" && (mm = p.match(/^\/api\/scheduled\/([\w-]+)$/))) return send(res, 200, scheduler.update(mm[1], await readBody(req, 64 * 1024)));
-      if (m === "DELETE" && (mm = p.match(/^\/api\/scheduled\/([\w-]+)$/))) { scheduler.remove(mm[1]); return send(res, 200, { ok: true }); }
+      if (m === "POST" && (mm = p.match(/^\/api\/scheduled\/([\w-]+)$/)))
+        return send(res, 200, scheduler.update(mm[1], await readBody(req, 64 * 1024)));
+      if (m === "DELETE" && (mm = p.match(/^\/api\/scheduled\/([\w-]+)$/))) {
+        scheduler.remove(mm[1]);
+        return send(res, 200, { ok: true });
+      }
       if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/(permission|approval)$/))) {
         if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
         const body = await readBody(req);
@@ -2443,7 +2665,8 @@ export async function startServer({
           const ctx = { text: body.text, attachments: capAtts, providers: provs, keys: capabilityKeys(), ...imageRouting() };
           if (choice) {
             capRoute = resolveCapabilityChoice(choice, ctx); // 400 on an unknown / unavailable option
-            if (choice.remember === true && !capRoute.saveOverride) store.updateSettings({ capabilityDefaults: { ...(store.state.settings.capabilityDefaults || {}), [capRoute.capability]: capRoute.optionId } });
+            if (choice.remember === true && !capRoute.saveOverride)
+              store.updateSettings({ capabilityDefaults: { ...(store.state.settings.capabilityDefaults || {}), [capRoute.capability]: capRoute.optionId } });
           } else {
             const r = resolveCapabilityRoute({ ...ctx, settings: store.state.settings, directModel: store.getThread(mm[1]).directModel || null, webToggle: body.webSearch === true || body.deepResearch === true });
             if (r.action === "pick") return send(res, 200, { ok: true, needsChoice: true, choice: r });
@@ -2467,8 +2690,12 @@ export async function startServer({
         // v1.2.30 auto-fork on reply: an imported CLI chat stays a clean read-only live mirror. Once every check above
         // passed, its history is copied into a brand-new native Hivemind thread (same projectId, never a new project) and
         // this message goes there instead; the client switches to the returned threadId.
-        let tid = mm[1]; let forked = null;
-        if (store.getThread(tid).importedFrom) { forked = store.forkImportedToNative(tid); tid = forked.id; }
+        let tid = mm[1];
+        let forked = null;
+        if (store.getThread(tid).importedFrom) {
+          forked = store.forkImportedToNative(tid);
+          tid = forked.id;
+        }
         // Optional image attachments: [{ name, dataUrl }] -> validated (<= 25 MB, magic bytes) & saved under <dataDir>/attachments.
         const attachments = saveMessageAttachments(body.attachments, dataDir);
         // v1.2.22 agent browsing for EVERY model: "open / browse / preview / inspect <url>" -> Hivemind's built-in browser
@@ -2484,7 +2711,8 @@ export async function startServer({
         }
         const meta = attachments.length ? { attachments: attachments.map(({ name, url }) => ({ name, url })) } : {};
         if (localFiles.length) meta.localFiles = localFiles;
-        if (browsed) meta.browser = { url: browsed.url, title: browsed.title || "", screenshot: browsed.attachment?.url || null };
+        if (browsed)
+          meta.browser = { url: browsed.url, title: browsed.title || "", screenshot: browsed.attachment?.url || null };
         let capabilityRoute = null;
         if (capRoute) {
           let youtubeContext = null;
@@ -2546,17 +2774,23 @@ export async function startServer({
       if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/edit-resend$/))) {
         const body = await readBody(req, MAX_MESSAGE_BODY);
         if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
-        if (orchestrator.isThreadBusy(mm[1])) return send(res, 409, { error: "Queen Bee is still working on this thread — wait for her to finish (or stop her) before editing" });
+        if (orchestrator.isThreadBusy(mm[1]))
+          return send(res, 409, { error: "Queen Bee is still working on this thread — wait for her to finish (or stop her) before editing" });
         if (!Number.isInteger(body.index)) return send(res, 400, { error: "index must be an integer" });
         const addedAtts = saveMessageAttachments(body.attachments, dataDir);
         // v1.2.30: Edit & Resend on an imported CLI chat never mutates the read-only mirror: the chat is forked into a new
         // native thread (same history, same indexes) and the edit is applied + resent there; the client switches to it.
-        let tid = mm[1]; let forked = null;
+        let tid = mm[1];
+        let forked = null;
         if (store.getThread(tid).importedFrom) {
           const src = store.getMessages(tid)[body.index];
           if (src?.role !== "user") { for (const a of addedAtts) try { fs.unlinkSync(a.path); } catch { /* ignore */ } return send(res, 400, { error: "only a user message can be edited and resent" }); }
-          if (typeof body.text !== "string" || !body.text.trim()) { for (const a of addedAtts) try { fs.unlinkSync(a.path); } catch { /* ignore */ } return send(res, 400, { error: "text required" }); }
-          forked = store.forkImportedToNative(tid); tid = forked.id;
+          if (typeof body.text !== "string" || !body.text.trim()) {
+            for (const a of addedAtts) try { fs.unlinkSync(a.path); } catch { /* ignore */ }
+            return send(res, 400, { error: "text required" });
+          }
+          forked = store.forkImportedToNative(tid);
+          tid = forked.id;
         }
         let r;
         try { r = store.editResend(tid, body.index, body.text); } catch (e) {
@@ -2583,7 +2817,8 @@ export async function startServer({
       if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/retry-model$/))) {
         const body = await readBody(req);
         if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
-        if (orchestrator.isThreadBusy(mm[1])) return send(res, 409, { error: "Wait for the active turn to finish before retrying" });
+        if (orchestrator.isThreadBusy(mm[1]))
+          return send(res, 409, { error: "Wait for the active turn to finish before retrying" });
         let target;
         try { target = store.unsupportedRetryTarget(mm[1], body.messageId, body.fallbackModel); } catch (e) { return send(res, e.status || 400, { error: String(e.message || e) }); }
         const live = (disc?.providers || {})[target.info.providerId || target.info.seat] || null;
@@ -2596,7 +2831,9 @@ export async function startServer({
         let sub;
         try { sub = orchestrator.submitMessage(mm[1], { text, prompt, meta, options: {} }); } catch (e) { sub = { error: String(e?.message || e), status: e?.status || 500 }; }
         if (sub?.error || (!sub?.queued && !sub?.messageId)) {
-          try { store.updateMessageMeta(mm[1], target.notice.id, { unsupportedModel: { ...target.info, retried: false } }); } catch { /* notice only */ }
+          try {
+            store.updateMessageMeta(mm[1], target.notice.id, { unsupportedModel: { ...target.info, retried: false } });
+          } catch { /* notice only */ }
           return send(res, sub?.status || 500, { error: String(sub?.error || "retry dispatch failed") });
         }
         return send(res, 202, { accepted: true, threadId: mm[1], messageId: sub.messageId || null, queued: sub.queued === true, model: target.info.retryModel, removed: 0 });
@@ -2673,7 +2910,16 @@ export async function startServer({
       }
       // ---- v1.2.15 Global User Rules (<dataDir>/rules.md) + one-click import from Antigravity / Claude Code / Codex
       if (m === "GET" && p === "/api/rules/global") {
-        const sources = globalRuleSources(homeDir).map((g) => { let bytes = null; try { const st = fs.statSync(g.file); bytes = st.isFile() ? st.size : null; } catch { bytes = null; } return { source: g.source, label: g.label, path: g.file, exists: bytes != null, bytes }; });
+        const sources = globalRuleSources(homeDir).map((g) => {
+          let bytes = null;
+          try {
+            const st = fs.statSync(g.file);
+            bytes = st.isFile() ? st.size : null;
+          } catch {
+            bytes = null;
+          }
+          return { source: g.source, label: g.label, path: g.file, exists: bytes != null, bytes };
+        });
         const active = loadRulesText(skillsFor(activeProjectPath()).rules);
         return send(res, 200, { path: path.join(dataDir, HMD_RULES_FILE), text: readGlobalRules(dataDir), maxBytes: GLOBAL_RULES_MAX, sources, active: { files: active.files, chars: active.text.length, truncated: active.truncated, omitted: active.omitted, cap: RULES_TEXT_CAP, hash: active.hash } });
       }
@@ -2689,23 +2935,37 @@ export async function startServer({
         const sources = Array.isArray(body.sources) ? body.sources.filter((x) => allowed.includes(x)) : allowed;
         if (!sources.length) return send(res, 400, { error: `sources must be some of ${allowed.join(", ")}` });
         const r = buildRulesImport({ homeDir, current: readGlobalRules(dataDir), sources });
-        if (Buffer.byteLength(r.text, "utf8") > GLOBAL_RULES_MAX) return send(res, 413, { error: `the merged rules would exceed ${GLOBAL_RULES_MAX / 1024} KB - trim rules.md first` });
-        if (body.dryRun !== true && r.added > 0) { writeGlobalRules(dataDir, r.text); extChanged(); }
+        if (Buffer.byteLength(r.text, "utf8") > GLOBAL_RULES_MAX)
+          return send(res, 413, { error: `the merged rules would exceed ${GLOBAL_RULES_MAX / 1024} KB - trim rules.md first` });
+        if (body.dryRun !== true && r.added > 0) {
+          writeGlobalRules(dataDir, r.text);
+          extChanged();
+        }
         return send(res, 200, { ok: true, dryRun: body.dryRun === true, added: r.added, imported: r.imported, text: body.dryRun === true ? r.text : readGlobalRules(dataDir) });
       }
       // ---- v1.2.15 inline permission cards: allow once / always / deny (only Hivemind's own gates)
       if (m === "POST" && p === "/api/permissions/respond") {
         const body = await readBody(req);
-        if (typeof body.threadId !== "string" || typeof body.messageId !== "string") return send(res, 400, { error: "threadId and messageId are required" });
-        try { return send(res, 200, await orchestrator.respondPermission(body.threadId, body.messageId, body.decision)); }
-        catch (e) { return send(res, e.status || 500, { error: String(e?.message || e) }); }
+        if (typeof body.threadId !== "string" || typeof body.messageId !== "string")
+          return send(res, 400, { error: "threadId and messageId are required" });
+        try {
+          return send(res, 200, await orchestrator.respondPermission(body.threadId, body.messageId, body.decision));
+        }
+        catch (e) {
+          return send(res, e.status || 500, { error: String(e?.message || e) });
+        }
       }
       // ---- v1.2.24 inline Queen Bee clickable choice cards (single / multi-select + optional Other)
       if (m === "POST" && p === "/api/questions/respond") {
         const body = await readBody(req);
-        if (typeof body.threadId !== "string" || typeof body.messageId !== "string") return send(res, 400, { error: "threadId and messageId are required" });
-        try { return send(res, 200, await orchestrator.respondQuestions(body.threadId, body.messageId, { answers: body.answers, dismiss: body.dismiss === true, change: body.change === true })); }
-        catch (e) { return send(res, e.status || 500, { error: String(e?.message || e) }); }
+        if (typeof body.threadId !== "string" || typeof body.messageId !== "string")
+          return send(res, 400, { error: "threadId and messageId are required" });
+        try {
+          return send(res, 200, await orchestrator.respondQuestions(body.threadId, body.messageId, { answers: body.answers, dismiss: body.dismiss === true, change: body.change === true }));
+        }
+        catch (e) {
+          return send(res, e.status || 500, { error: String(e?.message || e) });
+        }
       }
       // ---- v1.2 Plugins, Skills, MCP manager & Cross-CLI bridges (secret values are always masked)
       if (m === "GET" && p === "/api/extensions") {
@@ -2727,7 +2987,8 @@ export async function startServer({
         const body = await readBody(req, 8 * 1024);
         let plugin;
         if (body.source === "local") plugin = installPluginFromDir(body.path, dataDir);
-        else if (body.source === "github") plugin = await installPluginFromGithub(body.url, dataDir, { gitImpl: pluginGitClone });
+        else if (body.source === "github")
+          plugin = await installPluginFromGithub(body.url, dataDir, { gitImpl: pluginGitClone });
         else return send(res, 400, { error: "source must be local or github" });
         store.setExtensions(toggleExtension(store.getExtensions(), { kind: "plugin", id: plugin.id, enabled: true }));
         extChanged();
@@ -2744,7 +3005,11 @@ export async function startServer({
       }
       if (m === "GET" && (pm = p.match(/^\/api\/extensions\/plugins\/([^/]+)\/style\.css$/))) {
         let cssText;
-        try { cssText = loadPluginCss(dataDir, decodeURIComponent(pm[1])); } catch (e) { return send(res, e.status || 400, { error: String(e?.message || e) }); }
+        try {
+          cssText = loadPluginCss(dataDir, decodeURIComponent(pm[1]));
+        } catch (e) {
+          return send(res, e.status || 400, { error: String(e?.message || e) });
+        }
         const css = Buffer.from(cssText, "utf8");
         res.writeHead(200, { "content-type": "text/css; charset=utf-8", "content-length": css.length, "cache-control": "no-cache", "x-content-type-options": "nosniff" });
         return res.end(css);
@@ -2755,12 +3020,15 @@ export async function startServer({
         const flag = (k) => q(k) === "1" || q(k) === "true";
         const cliErr = (e) => send(res, e?.status || 500, { error: String(e?.message || e), ...(e?.code ? { code: e.code } : {}), ...(e?.unsupported ? { unsupported: true } : {}), ...(e?.installable === false ? { installable: false } : {}) });
         try {
-          if (m === "GET" && p === "/api/cli-plugins/installed") return send(res, 200, await cliPlugins.installedSnapshot());
-          if (m === "GET" && p === "/api/cli-plugins/shelves") return send(res, 200, await cliPlugins.shelves({ provider: q("provider") || "all", type: q("type") || "all", showUnreviewed: flag("showUnreviewed") }));
+          if (m === "GET" && p === "/api/cli-plugins/installed")
+            return send(res, 200, await cliPlugins.installedSnapshot());
+          if (m === "GET" && p === "/api/cli-plugins/shelves")
+            return send(res, 200, await cliPlugins.shelves({ provider: q("provider") || "all", type: q("type") || "all", showUnreviewed: flag("showUnreviewed") }));
           if (m === "GET" && p === "/api/cli-plugins/catalog") {
             return send(res, 200, await cliPlugins.catalog({ cli: q("cli") || "all", type: q("type") || "all", category: q("category") || "", q: q("q") || "", showUnreviewed: flag("showUnreviewed"), cursor: q("cursor"), limit: q("limit") }));
           }
-          if (m === "GET" && p === "/api/cli-plugins/item") return send(res, 200, await cliPlugins.item({ cli: q("cli"), id: q("id") }));
+          if (m === "GET" && p === "/api/cli-plugins/item")
+            return send(res, 200, await cliPlugins.item({ cli: q("cli"), id: q("id") }));
           if (m === "GET" && p === "/api/cli-plugins/reach") {
             // Wave 3 Details view: honest per-CLI reach of ONE discovered skill, only from computeReach() (PLG-03)
             const o = extOpts();
@@ -2791,9 +3059,11 @@ export async function startServer({
             const matches = typeof body.skillId === "string" && body.skillId ? discoverSkills(extOpts()).filter((s) => s.id === body.skillId) : [];
             if (matches.length > 1) return send(res, 409, { error: "skillId matches more than one skill — refresh and pick it again" });
             const skill = matches[0] || null;
-            if (!skill || !isPortableSkill(skill)) return send(res, 400, { error: "skillId must name an installed, portable SKILL.md skill" });
+            if (!skill || !isPortableSkill(skill))
+              return send(res, 400, { error: "skillId must name an installed, portable SKILL.md skill" });
             const targets = Array.isArray(body.targets) ? [...new Set(body.targets)].filter((t) => BRIDGE_TARGETS.includes(t)) : [];
-            if (!targets.length) return send(res, 400, { error: `targets must list some of ${BRIDGE_TARGETS.join(", ")}` });
+            if (!targets.length)
+              return send(res, 400, { error: `targets must list some of ${BRIDGE_TARGETS.join(", ")}` });
             const opts = { ...extOpts(), targets, skillIds: [skill.id], includeSkills: true, includeRules: false, includeMcp: false };
             if (body.dryRun === true) return send(res, 200, { dryRun: true, ...previewBridge(opts) });
             const r = applyBridge(opts);
@@ -2819,15 +3089,18 @@ export async function startServer({
       }
       if ((m === "PATCH" || m === "POST") && p === "/api/sync/config") {
         const body = await readBody(req, 16 * 1024);
-        if (!body || typeof body !== "object" || Array.isArray(body)) return send(res, 400, { error: "config must be an object" });
+        if (!body || typeof body !== "object" || Array.isArray(body))
+          return send(res, 400, { error: "config must be an object" });
         const bad = Object.keys(body).find((k) => !["enabled", "sources", "dirs"].includes(k));
         if (bad) return send(res, 400, { error: `unknown key: ${bad} (allowed: enabled, sources, dirs)` });
         let dirs = null;
         if ("dirs" in body) {
-          if (!body.dirs || typeof body.dirs !== "object" || Array.isArray(body.dirs)) return send(res, 400, { error: "dirs must be an object" });
+          if (!body.dirs || typeof body.dirs !== "object" || Array.isArray(body.dirs))
+            return send(res, 400, { error: "dirs must be an object" });
           dirs = {};
           for (const [k, v] of Object.entries(body.dirs)) {
-            if (!IMPORT_SOURCES.includes(k)) return send(res, 400, { error: `dirs keys must be ${IMPORT_SOURCES.join(", ")}` });
+            if (!IMPORT_SOURCES.includes(k))
+              return send(res, 400, { error: `dirs keys must be ${IMPORT_SOURCES.join(", ")}` });
             dirs[k] = validateSyncDir(v); // absolute, existing folder, no ".." (throws a 400)
           }
         }
@@ -2835,7 +3108,10 @@ export async function startServer({
         if ("enabled" in body) cfg.enabled = body.enabled;
         if ("sources" in body) cfg.sources = body.sources;
         // validate everything before saving anything
-        if (Object.keys(cfg).length) { const { explicit: _x, ...cur } = store.getLiveSyncConfig(); normalizeLiveSync(cfg, cur); }
+        if (Object.keys(cfg).length) {
+          const { explicit: _x, ...cur } = store.getLiveSyncConfig();
+          normalizeLiveSync(cfg, cur);
+        }
         if (dirs && Object.keys(dirs).length) store.setChatImportDirs(dirs);
         if (Object.keys(cfg).length) store.setLiveSyncConfig(cfg);
         return send(res, 200, liveSync ? await liveSync.reconfigure() : liveSyncOff());
@@ -2848,7 +3124,13 @@ export async function startServer({
         if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
         // Opening an imported thread: one stat() of its CLI log, re-parsed only when it changed (capped wait).
         let sync = null;
-        if (liveSync) { try { sync = await Promise.race([liveSync.syncThread(mm[1]), new Promise((r) => setTimeout(() => r({ synced: false, reason: "timeout" }), 4000).unref?.())]); } catch (e) { sync = { synced: false, reason: String(e?.message || e) }; } }
+        if (liveSync) {
+          try {
+            sync = await Promise.race([liveSync.syncThread(mm[1]), new Promise((r) => setTimeout(() => r({ synced: false, reason: "timeout" }), 4000).unref?.())]);
+          } catch (e) {
+            sync = { synced: false, reason: String(e?.message || e) };
+          }
+        }
         return send(res, 200, { thread: store.getThread(mm[1]), messages: store.getMessages(mm[1]), sync });
       }
       // ---- v1.2 1-click CLI chat import (Claude Code / Codex / Antigravity session logs, read-only)
@@ -2861,13 +3143,21 @@ export async function startServer({
         // v1.2.3 Re-scan: re-read every UNTOUCHED imported thread from its CLI log (fresh turns, title, tool steps) and
         // return the refreshed list. Threads continued inside Hivemind are never rewritten. Read-only on the CLI side.
         const body = await readBody(req, 4 * 1024);
-        const refreshed = []; const failed = [];
+        const refreshed = [];
+        const failed = [];
         for (const t of store.state.threads.filter((x) => x.importedKey && store.isUntouchedImport(x))) {
           const i = t.importedKey.indexOf(":");
-          const source = t.importedKey.slice(0, i); const id = t.importedKey.slice(i + 1);
-          if (!ALL_IMPORT_SOURCES.includes(source)) continue; // v2.4 Wave C3: Qwen / Copilot / Aider / OpenCode imports refresh too
-          try { const chat = await loadChat({ homeDir, source, id, extraDirs: store.getChatImportDirs(), projectDirs: importProjectDirs(), attachmentsDir: importAttDir }); if (store.refreshImportedThread(t.id, chat, { save: false })) refreshed.push(t.id); }
-          catch (e) { failed.push({ threadId: t.id, reason: String(e?.message || e) }); }
+          const source = t.importedKey.slice(0, i);
+          const id = t.importedKey.slice(i + 1);
+          if (!ALL_IMPORT_SOURCES.includes(source))
+            continue; // v2.4 Wave C3: Qwen / Copilot / Aider / OpenCode imports refresh too
+          try {
+            const chat = await loadChat({ homeDir, source, id, extraDirs: store.getChatImportDirs(), projectDirs: importProjectDirs(), attachmentsDir: importAttDir });
+            if (store.refreshImportedThread(t.id, chat, { save: false })) refreshed.push(t.id);
+          }
+          catch (e) {
+            failed.push({ threadId: t.id, reason: String(e?.message || e) });
+          }
         }
         if (refreshed.length) store.save();
         let auto = null;
@@ -2880,22 +3170,33 @@ export async function startServer({
       }
       if (m === "POST" && p === "/api/import/chats") {
         const body = await readBody(req, 64 * 1024);
-        if (!Array.isArray(body.items) || !body.items.length || body.items.length > 50) return send(res, 400, { error: "items must list 1-50 { source, id } chats" });
-        const imported = []; const skipped = [];
+        if (!Array.isArray(body.items) || !body.items.length || body.items.length > 50)
+          return send(res, 400, { error: "items must list 1-50 { source, id } chats" });
+        const imported = [];
+        const skipped = [];
         manualChatImports++; // v2.4.3: the weekly storage hygiene pass waits for a running import
         try {
         for (const it of body.items) {
-          const source = it?.source; const id = it?.id;
+          const source = it?.source;
+          const id = it?.id;
           const key = typeof source === "string" && typeof id === "string" ? importedKey(source, id) : null;
           const existing = key ? store.findThreadByImportedKey(key) : null;
-          if (existing) { skipped.push({ source, id, reason: "already imported", threadId: existing.id, thread: existing }); continue; }
+          if (existing) {
+            skipped.push({ source, id, reason: "already imported", threadId: existing.id, thread: existing });
+            continue;
+          }
           let chat;
-          try { chat = await loadChat({ homeDir, source, id, extraDirs: store.getChatImportDirs(), projectDirs: importProjectDirs(), attachmentsDir: importAttDir }); } catch (e) {
+          try {
+            chat = await loadChat({ homeDir, source, id, extraDirs: store.getChatImportDirs(), projectDirs: importProjectDirs(), attachmentsDir: importAttDir });
+          } catch (e) {
             if (e.status === 400 && body.items.length === 1) return send(res, 400, { error: String(e.message) });
-            skipped.push({ source, id, reason: String(e?.message || e) }); continue;
+            skipped.push({ source, id, reason: String(e?.message || e) });
+            continue;
           }
           const { thread, created } = importChatIntoStore(store, chat);
-          if (created) imported.push({ ...thread, messageCount: chat.messages.filter((x) => x.role !== "system").length, truncated: Boolean(chat.truncated) }); else skipped.push({ source, id, reason: "already imported", threadId: thread.id, thread });
+          if (created)
+            imported.push({ ...thread, messageCount: chat.messages.filter((x) => x.role !== "system").length, truncated: Boolean(chat.truncated) });
+          else skipped.push({ source, id, reason: "already imported", threadId: thread.id, thread });
         }
         } finally { manualChatImports--; }
         return send(res, 200, { imported, skipped });
@@ -2947,7 +3248,8 @@ export async function startServer({
       if (p.startsWith("/api/browser-data/")) {
         const r = p.slice("/api/browser-data/".length);
         if (r === "history") {
-          if (m === "GET") return send(res, 200, browserStore.getHistory({ q: url.searchParams.get("q") || "", limit: url.searchParams.get("limit") || 200 }));
+          if (m === "GET")
+            return send(res, 200, browserStore.getHistory({ q: url.searchParams.get("q") || "", limit: url.searchParams.get("limit") || 200 }));
           if (m === "POST") {
             const body = await readBody(req, 32 * 1024);
             if (body?.private === true) return send(res, 200, { skipped: true });
@@ -3110,7 +3412,8 @@ export async function startServer({
         const body = await readBody(req, 8 * 1024);
         return send(res, 200, await hygiene.clean({ planId: body?.planId, categories: body?.categories, action: body?.action, confirm: body?.confirm === true }));
       }
-      if (m === "POST" && p === "/api/storage/config") return send(res, 200, hygiene.setConfig(await readBody(req, 4 * 1024)));
+      if (m === "POST" && p === "/api/storage/config")
+        return send(res, 200, hygiene.setConfig(await readBody(req, 4 * 1024)));
       // ---- v2.0 Pass 1B: encrypted .hmdbackup export / inspect / staged restore + immutable snapshot folder sync
       if (m === "POST" && (p.startsWith("/api/backup/") || p.startsWith("/api/sync/"))) {
         const body = await readBody(req, 16 * 1024);
@@ -3131,21 +3434,24 @@ export async function startServer({
         if (p === "/api/sync/publish") {
           return send(res, 200, await publishSyncForDataDir({ dataDir, db: store.db, syncDir: body?.syncDir, password: body?.password, includeVault: body?.includeVault === true, retain: body?.retain, appVersion: PKG.version, vaultExport, collectAttachmentRefs: () => hygiene.collectRefs() }));
         }
-        if (p === "/api/sync/status") return send(res, 200, syncStatusForDataDir({ dataDir, syncDir: body?.syncDir, db: store.db }));
+        if (p === "/api/sync/status")
+          return send(res, 200, syncStatusForDataDir({ dataDir, syncDir: body?.syncDir, db: store.db }));
         return send(res, 404, { error: "not found" });
       }
       if (m === "GET" && p === "/api/events") {
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
         res.write(`event: hello\ndata: ${JSON.stringify({ type: "hello", at: Date.now(), data: { protocol: store.getProtocol() } })}\n\n`);
         const curUpd = updates.status();
-        if (curUpd.updateAvailable) res.write(`event: update_status\ndata: ${JSON.stringify({ type: "update_status", at: Date.now(), data: updateView(curUpd) })}\n\n`);
+        if (curUpd.updateAvailable)
+          res.write(`event: update_status\ndata: ${JSON.stringify({ type: "update_status", at: Date.now(), data: updateView(curUpd) })}\n\n`);
         const curProg = updateInstaller.progress();
         if (curProg && curProg.stage !== "idle") res.write(`event: update_progress\ndata: ${JSON.stringify({ type: "update_progress", at: Date.now(), data: curProg })}\n\n`);
         clients.add(res);
         const isNativeHost = url.searchParams.get("host") === "native-browser"; // v2.3: the main window that hosts the native Browser
         if (isNativeHost) nativeHosts.add(res);
         res.write(sseFrame("tool_cooldowns", toolCooldowns.snapshot())); // v2.8.4: right after a reconnect too
-        for (const card of agentBrowser.listApprovals()) res.write(sseFrame("agent_browser_approval", card)); // cards survive a reconnect
+        for (const card of agentBrowser.listApprovals())
+          res.write(sseFrame("agent_browser_approval", card)); // cards survive a reconnect
         for (const live of agentBrowser.listActive()) res.write(sseFrame("agent_browser_active", live)); // v2.4.1 Watch Agent pill survives a reconnect
         req.on("close", () => { clients.delete(res); nativeHosts.delete(res); });
         return;
@@ -3172,12 +3478,17 @@ export async function startServer({
     }
   });
 
-  const heartbeat = setInterval(() => { for (const c of clients) { try { c.write(": ping\n\n"); } catch { /* gone */ } } }, 15_000);
+  const heartbeat = setInterval(() => {
+    for (const c of clients) { try { c.write(": ping\n\n"); } catch { /* gone */ } }
+  }, 15_000);
   heartbeat.unref();
 
   await new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(port, host, () => { server.off("error", reject); resolve(); });
+    server.listen(port, host, () => {
+      server.off("error", reject);
+      resolve();
+    });
   });
   boundPort = server.address().port;
   liveSync?.start();
@@ -3198,8 +3509,13 @@ export async function startServer({
   const url = `http://${host}:${boundPort}`;
 
   const close = async () => {
-    if (closed) return; closed = true;
-    try { await localImage.close(); toolCooldowns.close(); runners.configureLocalImage?.(null); } catch { /* best effort: v2.8.4 no render outlives the app */ }
+    if (closed) return;
+    closed = true;
+    try {
+      await localImage.close();
+      toolCooldowns.close();
+      runners.configureLocalImage?.(null);
+    } catch { /* best effort: v2.8.4 no render outlives the app */ }
     await Promise.race([jobRegistry.stopAll("shutdown"), new Promise((r) => setTimeout(r, 4000).unref?.())]); // v2.6.0: parked, resumed only by the user
     hive.close();
     hygiene.stop(); // v2.4.3: storage hygiene never runs on shutdown (DAT-02)
@@ -3214,10 +3530,18 @@ export async function startServer({
     try { updateGate?.dispose?.(); } catch { /* prevent recover() during shutdown */ }
     try { updateInstaller.cancel(); } catch { /* no download running */ }
     chatImportStop = true; // a running auto-import stops at its next chunk (and saves what it already inserted)
-    if (chatImportTimer) { clearTimeout(chatImportTimer); chatImportTimer = null; chatImportResolve?.(null); }
-    if (browserImportTimer) { clearTimeout(browserImportTimer); browserImportTimer = null; }
+    if (chatImportTimer) {
+      clearTimeout(chatImportTimer);
+      chatImportTimer = null;
+      chatImportResolve?.(null);
+    }
+    if (browserImportTimer) {
+      clearTimeout(browserImportTimer);
+      browserImportTimer = null;
+    }
     try { await chatImportDone; } catch { /* never rejects */ }
-    clearInterval(syncTimer); syncTimer = null;
+    clearInterval(syncTimer);
+    syncTimer = null;
     try { store.flushHandoffs(); } catch { /* best effort */ }
     try { store.flush?.(); } catch { /* best effort: flush any pending debounced state write */ }
     try { browserStore.flush(); } catch { /* best effort (DAT-07): pending debounced browser_data.json write */ }
@@ -3226,9 +3550,13 @@ export async function startServer({
     try { await terminal.stopAll(); } catch { /* best effort */ }
     try { agentBrowser.close(); runners.configureAgentBrowser?.(null); } catch { /* best effort: v2.3 settle pending bridge calls */ }
     try { await v2.close(); } catch { /* best effort: v2.0 stop every running worktree preview */ }
-    try { modelAutoRefresh?.stop(); if (runners.configureCliLock && runnerLockOwned) runners.configureCliLock(null); } catch { /* best effort */ }
+    try {
+      modelAutoRefresh?.stop();
+      if (runners.configureCliLock && runnerLockOwned) runners.configureCliLock(null);
+    } catch { /* best effort */ }
     for (const c of clients) { try { c.end(); } catch { /* gone */ } }
-    clients.clear(); nativeHosts.clear();
+    clients.clear();
+    nativeHosts.clear();
     const closeP = new Promise((r) => server.close(() => r()));
     server.closeIdleConnections?.();
     server.closeAllConnections?.();
@@ -3266,7 +3594,14 @@ if (isMain) {
   // Desktop shell: exit by ourselves if the parent (Tauri) process disappears without killing us.
   const parentPid = Number(process.env.HIVEMIND_PARENT_PID);
   if (Number.isInteger(parentPid) && parentPid > 0) {
-    const watch = setInterval(() => { try { process.kill(parentPid, 0); } catch { clearInterval(watch); shutdown("parent exited"); } }, 2000);
+    const watch = setInterval(() => {
+      try {
+        process.kill(parentPid, 0);
+      } catch {
+        clearInterval(watch);
+        shutdown("parent exited");
+      }
+    }, 2000);
     watch.unref();
   }
   // Last resort for any other exit path: synchronously kill the GPU helper (it also exits by itself via its PID watchdog).

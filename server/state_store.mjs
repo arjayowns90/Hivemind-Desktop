@@ -65,7 +65,10 @@ function cleanAttachments(list) {
   const out = [];
   for (const a of list.slice(0, 20)) {
     if (!a || typeof a !== "object") continue;
-    if (typeof a.url === "string" && ATTACHMENT_URL_RE.test(a.url)) { out.push({ name: cut(a.name || "Image", 200), kind: "image", url: a.url }); continue; }
+    if (typeof a.url === "string" && ATTACHMENT_URL_RE.test(a.url)) {
+      out.push({ name: cut(a.name || "Image", 200), kind: "image", url: a.url });
+      continue;
+    }
     const p = typeof a.path === "string" && a.path.length <= 2048 && !/[\0\r\n]/.test(a.path) ? a.path : null;
     out.push({ kind: a.kind === "image" ? "image" : "file", path: p, name: cut(a.name || (p ? p.split(/[\\/]/).pop() : "attachment"), 200) });
   }
@@ -78,7 +81,8 @@ export function cleanFileChanges(list) {
   if (!Array.isArray(list)) return null;
   const out = [];
   for (const c of list.slice(0, 50)) {
-    if (!c || typeof c !== "object" || typeof c.path !== "string" || !c.path || c.path.length > 2048 || /[\0\r\n]/.test(c.path)) continue;
+    if (!c || typeof c !== "object" || typeof c.path !== "string" || !c.path || c.path.length > 2048 || /[\0\r\n]/.test(c.path))
+      continue;
     out.push({ path: c.path, name: cut(c.name || c.path.split(/[\\/]/).pop(), 200), action: FILE_ACTIONS.has(c.action) ? c.action : "edited", added: lineNum(c.added), removed: lineNum(c.removed) });
   }
   return out.length ? out : null;
@@ -89,7 +93,8 @@ export function cleanVisualizations(list) {
   const out = [];
   for (const v of list.slice(0, 12)) {
     const p = cleanVizPath(v?.path);
-    if (p) out.push({ path: p, title: cut(v.title || "Visualization", 120), ...(v.lead === true ? { lead: true } : {}) });
+    if (p)
+      out.push({ path: p, title: cut(v.title || "Visualization", 120), ...(v.lead === true ? { lead: true } : {}) });
   }
   return out.length ? out : null;
 }
@@ -108,7 +113,8 @@ function importedMessageList(t, messages, now = Date.now()) {
     const viz = role === "assistant" ? cleanVisualizations(m?.visualizations) : null;
     if (files) meta.fileChanges = files;
     if (viz) meta.visualizations = viz;
-    if (role === "assistant" && Number.isFinite(m?.durationMs) && m.durationMs > 0) meta.durationMs = Math.round(m.durationMs);
+    if (role === "assistant" && Number.isFinite(m?.durationMs) && m.durationMs > 0)
+      meta.durationMs = Math.round(m.durationMs);
     if (role === "system" && Number.isInteger(m?.omitted)) meta.omitted = m.omitted;
     list.push({ id: newId("msg"), threadId: t.id, role, text: String(m?.text ?? ""), meta, at });
   }
@@ -132,7 +138,8 @@ export function isBogusProjectPath(p, { tmpDir = os.tmpdir() } = {}) {
   const norm = (x) => x.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
   if (tmpDir && (norm(s) === norm(tmpDir) || norm(s).startsWith(`${norm(tmpDir)}/`))) return true;
   const parts = segs(s);
-  if (parts.some((x) => x === "temp" || x === "tmp" || x === "appdata" || x === "program files" || x === "program files (x86)" || x === ".claude" || x === ".codex" || x === ".gemini")) return true;
+  if (parts.some((x) => x === "temp" || x === "tmp" || x === "appdata" || x === "program files" || x === "program files (x86)" || x === ".claude" || x === ".codex" || x === ".gemini"))
+    return true;
   for (let i = 0; i < parts.length - 1; i++) if (parts[i] === "documents" && parts[i + 1] === "codex") return true;
   return false;
 }
@@ -176,13 +183,19 @@ export function migrateImportCleanupV2(state, { cleanText = cleanUserTurn, tmpDi
       if (m?.meta?.imported === true && m.role === "user" && typeof m.text === "string") {
         const { text, attachments } = cleanText(m.text);
         if (text !== m.text) changed = true;
-        if (!text && !attachments.length) { changed = true; continue; }
+        if (!text && !attachments.length) {
+          changed = true;
+          continue;
+        }
         const next = { ...m, text };
         if (attachments.length && !m.meta.attachments) next.meta = { ...m.meta, attachments };
         out.push(next);
       } else out.push(m);
     }
-    if (changed) { msgs[t.id] = out; report.cleanedThreads++; }
+    if (changed) {
+      msgs[t.id] = out;
+      report.cleanedThreads++;
+    }
   }
   if (drop.size) {
     state.threads = threads.filter((t) => !drop.has(t.id));
@@ -195,7 +208,10 @@ export function migrateImportCleanupV2(state, { cleanText = cleanUserTurn, tmpDi
     if (!p || p.pinned) continue;
     const native = (state.threads || []).some((t) => t.projectId === p.id && !t.importedKey && (msgs[t.id] || []).length > 0);
     if (native) continue;
-    if (isBogusProjectPath(p.path, { tmpDir })) { remove.add(p.id); continue; }
+    if (isBogusProjectPath(p.path, { tmpDir })) {
+      remove.add(p.id);
+      continue;
+    }
     // Kept (continued or pinned) imported threads still live here: never pull their project (and cwd) out from under them.
     const holdsKeptImport = (state.threads || []).some((t) => t.projectId === p.id && t.importedKey);
     if (holdsKeptImport) continue;
@@ -276,7 +292,10 @@ export function leakedQueenIndexes(list) {
       return;
     }
     if (!inLeakedTurn) return;
-    if (m.role === "user" || (m.role === "queen" && !isImported(m))) { inLeakedTurn = false; return; }
+    if (m.role === "user" || (m.role === "queen" && !isImported(m))) {
+      inLeakedTurn = false;
+      return;
+    }
     if (m.role === "assistant" && isImported(m)) out.add(i);
   });
   return out;
@@ -285,7 +304,8 @@ export function leakedQueenIndexes(list) {
 /** How many leaked Queen internals the state holds (0 = the migration has nothing to do and needs no backup). */
 export function countQueenLeaks(state) {
   let n = 0;
-  for (const list of Object.values(state?.messages && typeof state.messages === "object" ? state.messages : {})) n += leakedQueenIndexes(list).size;
+  for (const list of Object.values(state?.messages && typeof state.messages === "object" ? state.messages : {}))
+    n += leakedQueenIndexes(list).size;
   return n;
 }
 
@@ -299,7 +319,9 @@ export function countQueenLeaks(state) {
 export function migrateQueenCleanV4(state, { now = Date.now() } = {}) {
   const threads = Array.isArray(state.threads) ? state.threads : [];
   const msgs = state.messages && typeof state.messages === "object" ? state.messages : (state.messages = {});
-  let removedMessages = 0; const dropThreads = new Set(); const touched = [];
+  let removedMessages = 0;
+  const dropThreads = new Set();
+  const touched = [];
   for (const t of threads) {
     if (!t?.id || !Array.isArray(msgs[t.id])) continue;
     const list = msgs[t.id];
@@ -334,7 +356,8 @@ export const FULL_CONTEXT_SCHEMA = 2;
 export function countLegacyContextThreads(state) {
   const threads = Array.isArray(state?.threads) ? state.threads : [];
   const msgsMap = state?.messages && typeof state.messages === "object" ? state.messages : {};
-  let staleSessions = 0; let unstamped = 0;
+  let staleSessions = 0;
+  let unstamped = 0;
   for (const t of threads) {
     if (!t || typeof t !== "object" || !t.id) continue;
     if (Number(t.contextSchema) >= FULL_CONTEXT_SCHEMA) continue;
@@ -413,14 +436,16 @@ const LIVE_SYNC_KEYS = Object.freeze(["enabled", "sources"]);
 /** Strict validation of a settings.liveSync patch ({ enabled?, sources?: { claude?, codex?, antigravity? } }). */
 export function normalizeLiveSync(v, cur) {
   if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("liveSync must be an object");
-  for (const k of Object.keys(v)) if (!LIVE_SYNC_KEYS.includes(k)) throw new Error(`liveSync keys must be ${LIVE_SYNC_KEYS.join(", ")}`);
+  for (const k of Object.keys(v))
+    if (!LIVE_SYNC_KEYS.includes(k)) throw new Error(`liveSync keys must be ${LIVE_SYNC_KEYS.join(", ")}`);
   const out = { enabled: cur?.enabled !== false, sources: { claude: false, codex: false, antigravity: false, ...(cur?.sources || {}) } };
   if ("enabled" in v) {
     if (typeof v.enabled !== "boolean") throw new Error("liveSync.enabled must be true or false");
     out.enabled = v.enabled;
   }
   if ("sources" in v) {
-    if (!v.sources || typeof v.sources !== "object" || Array.isArray(v.sources)) throw new Error("liveSync.sources must be an object");
+    if (!v.sources || typeof v.sources !== "object" || Array.isArray(v.sources))
+      throw new Error("liveSync.sources must be an object");
     for (const [k, val] of Object.entries(v.sources)) {
       if (!IMPORT_SOURCES.includes(k)) throw new Error(`liveSync.sources keys must be ${IMPORT_SOURCES.join(", ")}`);
       if (typeof val !== "boolean") throw new Error(`liveSync.sources.${k} must be true or false`);
@@ -436,7 +461,8 @@ const syncNorm = (s) => String(s ?? "").replace(/\s+/g, " ").trim().toLowerCase(
 function sameTurn(local, ext) {
   const lr = local.role === "user" ? "user" : ["queen", "worker", "assistant"].includes(local.role) ? "assistant" : null;
   if (!lr || lr !== (ext.role === "user" ? "user" : ext.role === "assistant" ? "assistant" : null)) return false;
-  const a = syncNorm(local.text); const b = syncNorm(ext.text);
+  const a = syncNorm(local.text);
+  const b = syncNorm(ext.text);
   if (!a || !b) return false;
   return a === b || (Math.min(a.length, b.length) >= 12 && (a.includes(b) || b.includes(a)));
 }
@@ -468,23 +494,41 @@ export function mergeSyncedMessages(current, fresh, { twoWay = false } = {}) {
   if (realTurns(fresh) < realTurns(oldImported)) return { list: cur, changed: false, refused: "shorter" };
   // keep ids of unchanged imported turns
   const ids = new Map();
-  for (const m of oldImported) { const k = `${m.role}\u0000${m.at}\u0000${m.text}`; if (!ids.has(k)) ids.set(k, []); ids.get(k).push(m.id); }
+  for (const m of oldImported) {
+    const k = `${m.role}\u0000${m.at}\u0000${m.text}`;
+    if (!ids.has(k)) ids.set(k, []);
+    ids.get(k).push(m.id);
+  }
   const inherited = new Set();
-  let ext = fresh.map((m, i) => { const q = ids.get(`${m.role}\u0000${m.at}\u0000${m.text}`); if (!q?.length) return m; inherited.add(i); return { ...m, id: q.shift() }; });
+  let ext = fresh.map((m, i) => {
+    const q = ids.get(`${m.role}\u0000${m.at}\u0000${m.text}`);
+    if (!q?.length) return m;
+    inherited.add(i);
+    return { ...m, id: q.shift() };
+  });
   if (twoWay && local.length) {
     // never match inside the already-synced prefix: start after the last entry that inherited an imported id
     const firstNew = inherited.size ? Math.max(...inherited) + 1 : 0;
-    const drop = new Set(); let from = firstNew;
+    const drop = new Set();
+    let from = firstNew;
     for (const l of local) {
-      for (let i = from; i < ext.length; i++) if (!drop.has(i) && !inherited.has(i) && withinWindow(l, ext[i]) && sameTurn(l, ext[i])) { drop.add(i); from = i + 1; break; }
+      for (let i = from; i < ext.length; i++)
+        if (!drop.has(i) && !inherited.has(i) && withinWindow(l, ext[i]) && sameTurn(l, ext[i])) {
+          drop.add(i);
+          from = i + 1;
+          break;
+        }
     }
     ext = ext.filter((_, i) => !drop.has(i));
   }
   // stable merge of the two ordered sequences by time (ties: transcript first); each keeps its own internal order
-  const list = []; let i = 0; let j = 0;
+  const list = [];
+  let i = 0;
+  let j = 0;
   const atOf = (m) => (Number.isFinite(m?.at) ? m.at : 0);
   while (i < ext.length || j < local.length) {
-    if (j >= local.length || (i < ext.length && atOf(ext[i]) <= atOf(local[j]))) list.push(ext[i++]); else list.push(local[j++]);
+    if (j >= local.length || (i < ext.length && atOf(ext[i]) <= atOf(local[j]))) list.push(ext[i++]);
+    else list.push(local[j++]);
   }
   // v2.4.5: compare full text + key-order-stable normalized meta (a serialized LENGTH missed same-length edits such as
   // durationMs 1200 -> 1500, while plain JSON.stringify would churn on key order). In-memory only, never persisted.
@@ -537,15 +581,23 @@ const SYSTEM_TOP_FOLDERS = Object.freeze(process.platform === "win32"
   ? ["windows", "program files", "program files (x86)", "programdata", "$recycle.bin", "system volume information", "recovery"]
   : ["etc", "bin", "sbin", "usr", "boot", "proc", "sys", "dev", "var", "lib", ...(process.platform === "darwin" ? ["system", "library", "private"] : [])]);
 
-const folderKey = (p) => { const r = path.resolve(String(p)).replace(/[\\/]+$/, ""); return process.platform === "win32" ? r.toLowerCase() : r; };
-const folderInside = (p, root) => { const a = folderKey(p); const b = folderKey(root); return a === b || a.startsWith(`${b}${path.sep}`); };
+const folderKey = (p) => {
+  const r = path.resolve(String(p)).replace(/[\\/]+$/, "");
+  return process.platform === "win32" ? r.toLowerCase() : r;
+};
+const folderInside = (p, root) => {
+  const a = folderKey(p);
+  const b = folderKey(root);
+  return a === b || a.startsWith(`${b}${path.sep}`);
+};
 
 const RESERVED_DEVICE_SEG_RE = /^(?:con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$)(?:\..*)?$/i;
 /** v1.2.26 audit R3: is this UNC host the local machine (localhost, 127.x.x.x, ::1 and its spellings)? */
 export function isLoopbackHost(host) {
   const h = String(host || "").trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
   if (!h) return false;
-  if (h === "localhost" || h.endsWith(".localhost") || h === "0.0.0.0" || h === "::1" || h === "0:0:0:0:0:0:0:1") return true;
+  if (h === "localhost" || h.endsWith(".localhost") || h === "0.0.0.0" || h === "::1" || h === "0:0:0:0:0:0:0:1")
+    return true;
   if (/^127(?:\.\d{1,3}){0,3}$/.test(h)) return true;
   if (/^0*:(?:0*:)*0*1$/.test(h) || h === "::ffff:127.0.0.1") return true;
   return /^(?:0+:){0,6}:?0*1$/.test(h) && h.includes(":");
@@ -591,7 +643,8 @@ export function antigravityWorkspaceRest(abs, home = os.homedir()) {
   if (!home) return null;
   for (const kind of ["scratch", "playground"]) {
     const base = path.join(home, ".gemini", "antigravity", kind);
-    if (folderInside(abs, base) && folderKey(abs) !== folderKey(base)) return folderKey(abs).slice(folderKey(base).length + 1).split(/[\\/]+/).filter(Boolean);
+    if (folderInside(abs, base) && folderKey(abs) !== folderKey(base))
+      return folderKey(abs).slice(folderKey(base).length + 1).split(/[\\/]+/).filter(Boolean);
   }
   return null;
 }
@@ -622,10 +675,12 @@ function folderReason(folder, { dataDir = null, home = os.homedir(), extra = fal
   if (shape) return shape;
   const abs = path.resolve(raw);
   const parsed = path.parse(abs);
-  if (parsed.root === abs || parsed.root.replace(/[\\/]+$/, "") === abs.replace(/[\\/]+$/, "")) return "a drive / filesystem root";
+  if (parsed.root === abs || parsed.root.replace(/[\\/]+$/, "") === abs.replace(/[\\/]+$/, ""))
+    return "a drive / filesystem root";
   const segs = abs.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean).map((s) => s.replace(/[. ]+$/, "").toLowerCase());
   if (segs.length === 1 && SYSTEM_TOP_FOLDERS.includes(segs[0])) return "a system folder";
-  for (const sysRoot of [env.SystemRoot, env.windir, env.WINDIR]) if (sysRoot && folderInside(abs, sysRoot)) return "a system folder";
+  for (const sysRoot of [env.SystemRoot, env.windir, env.WINDIR])
+    if (sysRoot && folderInside(abs, sysRoot)) return "a system folder";
   // v1.2.26 audit R3: a main project folder in an Antigravity workspace skips the .gemini rule (only for the part below
   // scratch / playground); .gemini itself, its other sub-folders and every extra folder stay blocked
   const agRest = !extra ? antigravityWorkspaceRest(abs, home) : null;
@@ -633,7 +688,8 @@ function folderReason(folder, { dataDir = null, home = os.homedir(), extra = fal
   if (credSegs.some((s) => SENSITIVE_FOLDER_SEGMENTS.includes(s))) return "a credential folder";
   if (segs.some((s, i) => s === "appdata" && segs[i + 2] === "microsoft")) return "a Windows credential / key folder";
   // a main project folder may CONTAIN the dataDir (e.g. the home folder); an extra folder / plan file may not
-  if (dataDir && (folderInside(abs, dataDir) || (extra && folderInside(dataDir, abs)))) return "Hivemind's own data folder";
+  if (dataDir && (folderInside(abs, dataDir) || (extra && folderInside(dataDir, abs))))
+    return "Hivemind's own data folder";
   if (extra && home && folderInside(home, abs)) return "the home folder (or a parent of it)";
   if (depth === 0) {
     // v1.2.26 audit R3: re-check the junction / symlink target
@@ -702,20 +758,40 @@ const hasStringId = (v) => isPlainObject(v) && typeof v.id === "string" && v.id.
 export function repairStateShape(state) {
   let n = 0;
   for (const k of ["projects", "threads", "workers"]) {
-    const seen = new Set(); const out = [];
+    const seen = new Set();
+    const out = [];
     for (const v of state[k]) {
-      if (!hasStringId(v) || seen.has(v.id)) { n++; continue; }
-      seen.add(v.id); out.push(v);
+      if (!hasStringId(v) || seen.has(v.id)) {
+        n++;
+        continue;
+      }
+      seen.add(v.id);
+      out.push(v);
     }
     state[k] = out;
   }
   for (const [tid, list] of Object.entries(state.messages)) {
-    if (!Array.isArray(list)) { state.messages[tid] = []; n++; continue; }
+    if (!Array.isArray(list)) {
+      state.messages[tid] = [];
+      n++;
+      continue;
+    }
     const clean = list.filter(isPlainObject);
-    if (clean.length !== list.length) { n += list.length - clean.length; state.messages[tid] = clean; }
+    if (clean.length !== list.length) {
+      n += list.length - clean.length;
+      state.messages[tid] = clean;
+    }
   }
-  if (!Array.isArray(state.order)) { state.order = []; n++; }
-  else { const clean = state.order.filter((x) => typeof x === "string"); if (clean.length !== state.order.length) { n += state.order.length - clean.length; state.order = clean; } }
+  if (!Array.isArray(state.order)) {
+    state.order = [];
+    n++;
+  } else {
+    const clean = state.order.filter((x) => typeof x === "string");
+    if (clean.length !== state.order.length) {
+      n += state.order.length - clean.length;
+      state.order = clean;
+    }
+  }
   return n;
 }
 
@@ -754,9 +830,15 @@ export function normalizeWorkerTimes(workers) {
     for (const k of WORKER_TIME_FIELDS) {
       if (typeof w[k] !== "string") continue;
       const ms = workerTimeMs(w[k]);
-      if (ms) { w[k] = ms; changed = true; }
+      if (ms) {
+        w[k] = ms;
+        changed = true;
+      }
     }
-    if (w.endedAt == null && typeof w.finishedAt === "number") { w.endedAt = w.finishedAt; changed = true; }
+    if (w.endedAt == null && typeof w.finishedAt === "number") {
+      w.endedAt = w.finishedAt;
+      changed = true;
+    }
     if (changed) n++;
   }
   return n;
@@ -790,9 +872,12 @@ export function compactWorkerForDisk(w) {
       if (!s || typeof s !== "object") continue;
       if (BLOAT_STEP_TYPES.has(s.type)) continue;
       const item = { ...s };
-      if (typeof item.text === "string" && item.text.length > WORKER_STEP_TEXT_MAX) item.text = `${item.text.slice(0, WORKER_STEP_TEXT_MAX)}…`;
-      if (typeof item.detail === "string" && item.detail.length > WORKER_STEP_TEXT_MAX) item.detail = `${item.detail.slice(0, WORKER_STEP_TEXT_MAX)}…`;
-      if (typeof item.summary === "string" && item.summary.length > WORKER_STEP_TEXT_MAX) item.summary = `${item.summary.slice(0, WORKER_STEP_TEXT_MAX)}…`;
+      if (typeof item.text === "string" && item.text.length > WORKER_STEP_TEXT_MAX)
+        item.text = `${item.text.slice(0, WORKER_STEP_TEXT_MAX)}…`;
+      if (typeof item.detail === "string" && item.detail.length > WORKER_STEP_TEXT_MAX)
+        item.detail = `${item.detail.slice(0, WORKER_STEP_TEXT_MAX)}…`;
+      if (typeof item.summary === "string" && item.summary.length > WORKER_STEP_TEXT_MAX)
+        item.summary = `${item.summary.slice(0, WORKER_STEP_TEXT_MAX)}…`;
       filtered.push(item);
     }
     const compact = filtered.slice(-WORKER_PERSIST_STEPS_MAX);
@@ -901,7 +986,8 @@ export function normalizePlanRuns(raw, { projects = null, threads = null, boot =
     if (validProjects && !validProjects.has(pid)) continue;
     const run = normalizePlanRun(entry, pid);
     if (!run || (validThreads && !validThreads.has(run.threadId))) continue;
-    if (boot && (run.active || PLAN_RUN_ARMED.includes(run.status))) Object.assign(run, { active: false, status: "paused_on_restart", reason: "app restarted - click Start to continue" });
+    if (boot && (run.active || PLAN_RUN_ARMED.includes(run.status)))
+      Object.assign(run, { active: false, status: "paused_on_restart", reason: "app restarted - click Start to continue" });
     out[pid] = run;
   }
   return out;
@@ -960,7 +1046,11 @@ export function cleanBeeName(v) {
   if (ID_LIKE_RE.test(v.trim())) return null; // never a raw worker id
   const words = v.normalize("NFKC").replace(/[^\p{L}\p{N} '&-]+/gu, " ").replace(/\s+/g, " ").trim().split(" ").filter(Boolean).slice(0, 3);
   let out = "";
-  for (const w of words) { const next = out ? `${out} ${w}` : w; if (next.length > BEE_NAME_MAX) break; out = next; }
+  for (const w of words) {
+    const next = out ? `${out} ${w}` : w;
+    if (next.length > BEE_NAME_MAX) break;
+    out = next;
+  }
   if (!out && words[0]) out = words[0].slice(0, BEE_NAME_MAX);
   return /\p{L}/u.test(out) ? out : null;
 }
@@ -1122,12 +1212,15 @@ export function normalizeDirectModel(v) {
   if (v === null || v === undefined) return null;
   if (typeof v !== "object" || Array.isArray(v)) throw new Error("directModel must be null or an object");
   const providerId = v.providerId;
-  if (typeof providerId !== "string" || !DIRECT_PROVIDER_RE.test(providerId)) throw new Error("directModel.providerId is invalid");
+  if (typeof providerId !== "string" || !DIRECT_PROVIDER_RE.test(providerId))
+    throw new Error("directModel.providerId is invalid");
   const model = v.model == null ? "" : v.model;
-  if (typeof model !== "string" || (model !== "" && (!DIRECT_MODEL_RE.test(model) || model.startsWith("-")))) throw new Error("directModel.model is invalid");
+  if (typeof model !== "string" || (model !== "" && (!DIRECT_MODEL_RE.test(model) || model.startsWith("-"))))
+    throw new Error("directModel.model is invalid");
   const label = typeof v.label === "string" ? v.label.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 80) : "";
   const effort = v.effort == null ? null : v.effort;
-  if (effort !== null && !DIRECT_EFFORTS.includes(effort)) throw new Error(`directModel.effort must be one of ${DIRECT_EFFORTS.join(", ")}`);
+  if (effort !== null && !DIRECT_EFFORTS.includes(effort))
+    throw new Error(`directModel.effort must be one of ${DIRECT_EFFORTS.join(", ")}`);
   return { providerId, model, label: label || model || providerId, effort };
 }
 
@@ -1140,7 +1233,8 @@ export function normalizeUsage(u) {
   if (u.costUsd != null && Number.isFinite(cost) && cost >= 0) out.costUsd = Math.round(cost * 1e6) / 1e6;
   const ctx = tokenCount(u.contextTokens); // v1.2.13: the last model call's own context window (see runners.usageContextTokens)
   if (ctx) out.contextTokens = ctx;
-  else if (u.cumulative === true) out.cumulative = true; // v2.1.7: multi-step cumulative sum (never a single-call window)
+  else if (u.cumulative === true)
+    out.cumulative = true; // v2.1.7: multi-step cumulative sum (never a single-call window)
   return out.inputTokens || out.outputTokens || out.cacheReadTokens || out.cacheWriteTokens || out.costUsd ? out : null;
 }
 
@@ -1175,17 +1269,32 @@ const MAX_SHARED_PATHS = 200;
 /** v2.6.0: project.studio merged over `prev`. strict (a user edit) throws on a bad value; otherwise it is dropped. */
 export function normalizeProjectStudio(raw, { prev = null, strict = false } = {}) {
   const out = { ...DEFAULT_PROJECT_STUDIO, sharedPaths: [], ...(prev || {}) };
-  if (!isPlainObject(raw)) { if (strict) throw new Error("studio must be an object"); return out; }
+  if (!isPlainObject(raw)) {
+    if (strict) throw new Error("studio must be an object");
+    return out;
+  }
   const bad = (msg) => { if (strict) throw new Error(msg); };
-  if (strict) for (const k of Object.keys(raw)) if (!Object.hasOwn(DEFAULT_PROJECT_STUDIO, k)) bad(`unknown studio setting: ${k.slice(0, 40)}`);
-  for (const k of STUDIO_FLAGS) if (k in raw) { if (typeof raw[k] === "boolean") out[k] = raw[k]; else bad(`studio.${k} must be true or false`); }
-  if ("workspace" in raw) { if (STUDIO_WORKSPACES.includes(raw.workspace)) out.workspace = raw.workspace; else bad(`studio.workspace must be one of ${STUDIO_WORKSPACES.join(", ")}`); }
-  if ("presetId" in raw) { if (raw.presetId === null || STUDIO_PRESET_IDS.includes(raw.presetId)) out.presetId = raw.presetId; else bad("unknown studio preset"); }
+  if (strict)
+    for (const k of Object.keys(raw))
+      if (!Object.hasOwn(DEFAULT_PROJECT_STUDIO, k)) bad(`unknown studio setting: ${k.slice(0, 40)}`);
+  for (const k of STUDIO_FLAGS)
+    if (k in raw) { if (typeof raw[k] === "boolean") out[k] = raw[k]; else bad(`studio.${k} must be true or false`); }
+  if ("workspace" in raw) {
+    if (STUDIO_WORKSPACES.includes(raw.workspace)) out.workspace = raw.workspace;
+    else bad(`studio.workspace must be one of ${STUDIO_WORKSPACES.join(", ")}`);
+  }
+  if ("presetId" in raw) {
+    if (raw.presetId === null || STUDIO_PRESET_IDS.includes(raw.presetId)) out.presetId = raw.presetId;
+    else bad("unknown studio preset");
+  }
   if ("sharedPaths" in raw) {
     if (!Array.isArray(raw.sharedPaths) || raw.sharedPaths.length > MAX_SHARED_PATHS) bad(`studio.sharedPaths must be a list of at most ${MAX_SHARED_PATHS} paths`);
     else {
       const list = [];
-      for (const p of raw.sharedPaths) { const n = normalizeDeptPath(p); if (n.ok) list.push(n.path); else bad(`studio.sharedPaths: ${n.message}`); }
+      for (const p of raw.sharedPaths) {
+        const n = normalizeDeptPath(p);
+        if (n.ok) list.push(n.path); else bad(`studio.sharedPaths: ${n.message}`);
+      }
       out.sharedPaths = [...new Set(list)];
     }
   }
@@ -1240,7 +1349,8 @@ export const PERMISSION_MODES = ["turbo", "review", "readonly"];
 /** v1.2.2 settings.context ({ autoCompactAt: "auto" | 1M | 500K | 400K | 300K }; a legacy 200K loads as 300K). Throws on bad values. */
 export const DEFAULT_CONTEXT_SETTINGS = Object.freeze({ autoCompactAt: "auto" });
 export function normalizeContextSettings(patch = {}, base = DEFAULT_CONTEXT_SETTINGS) {
-  if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("context settings must be an object");
+  if (!patch || typeof patch !== "object" || Array.isArray(patch))
+    throw new Error("context settings must be an object");
   const out = { ...DEFAULT_CONTEXT_SETTINGS, ...(base || {}) };
   for (const k of Object.keys(patch)) if (k !== "autoCompactAt") throw new Error(`unknown context setting '${k}'`);
   if ("autoCompactAt" in patch) out.autoCompactAt = normalizeAutoCompact(patch.autoCompactAt);
@@ -1286,12 +1396,14 @@ export function normalizeSafety(patch = {}, base = DEFAULT_SAFETY) {
   }
   if (patch == null || typeof patch !== "object") throw new Error("safety must be an object");
   if ("claudeMaxConcurrent" in patch) {
-    const n = patch.claudeMaxConcurrent; const [lo, hi] = SAFETY_RANGES.claudeMaxConcurrent;
+    const n = patch.claudeMaxConcurrent;
+    const [lo, hi] = SAFETY_RANGES.claudeMaxConcurrent;
     if (!intIn(n, lo, hi)) throw new Error(`claudeMaxConcurrent must be an integer >= ${lo} and <= ${hi}`);
     out.claudeMaxConcurrent = n;
   }
   if ("claudeCooldownSec" in patch) {
-    const n = patch.claudeCooldownSec; const [lo, hi] = SAFETY_RANGES.claudeCooldownSec;
+    const n = patch.claudeCooldownSec;
+    const [lo, hi] = SAFETY_RANGES.claudeCooldownSec;
     if (!intIn(n, lo, hi)) throw new Error(`claudeCooldownSec must be an integer >= ${lo} and <= ${hi}`);
     out.claudeCooldownSec = n;
   }
@@ -1303,14 +1415,16 @@ export function normalizeSafety(patch = {}, base = DEFAULT_SAFETY) {
   }
   for (const [k, [lo, hi]] of Object.entries(STALL_RANGES)) {
     if (!(k in patch)) continue;
-    if (patch[k] !== 0 && !intIn(patch[k], lo, hi)) throw new Error(`${k} must be 0 (off) or an integer from ${lo} to ${hi}`);
+    if (patch[k] !== 0 && !intIn(patch[k], lo, hi))
+      throw new Error(`${k} must be 0 (off) or an integer from ${lo} to ${hi}`);
     out[k] = patch[k];
   }
   // v2.8.3: a run ceiling is clamped, not refused: the only wrong choice is one that ends healthy bees after seconds
   for (const [k, [lo, hi]] of Object.entries(RUN_CEILING_RANGES)) {
     if (!(k in patch)) continue;
     const n = patch[k];
-    if (typeof n !== "number" || !Number.isFinite(n) || n < 0) throw new Error(`${k} must be 0 (off) or a number of seconds from ${lo} to ${hi}`);
+    if (typeof n !== "number" || !Number.isFinite(n) || n < 0)
+      throw new Error(`${k} must be 0 (off) or a number of seconds from ${lo} to ${hi}`);
     out[k] = n === 0 ? 0 : Math.min(hi, Math.max(lo, Math.round(n)));
   }
   for (const k of ["claudeApiKeyMode", "preferSafePoolsForLoops", "singleHeavyTask", "useGitWorktrees"]) {
@@ -1336,25 +1450,31 @@ export const STT_ENGINES = Object.freeze(["parakeet", "whisper", "zipformer", "m
 export const EDGE_VOICE_ID_RE = /^[a-z]{2,3}-[A-Z]{2}(?:-[A-Za-z]+)?-[A-Za-z]+Neural$/;
 export const DEFAULT_VOICE = Object.freeze({ mode: "realtime", realtimeModel: "gpt-realtime-mini", pushToTalk: true, pushToTalkKey: "Space", autoMuteSec: 20, ttsEngine: "gpt", readAloudEngine: "match", sttEngine: "windows", edgeVoice: "en-US-EmmaMultilingualNeural", inputDeviceId: "", autoReadAloud: false, singleAudioAutoPause: true });
 /** v1.2.34: keep mode and ttsEngine consistent (GPT Voice <-> realtime). */
-const syncVoiceMode = (out) => { out.mode = out.ttsEngine === "gpt" ? "realtime" : "local"; return out; };
+const syncVoiceMode = (out) => {
+  out.mode = out.ttsEngine === "gpt" ? "realtime" : "local";
+  return out;
+};
 export const VOICE_AUTO_MUTE_RANGE = Object.freeze([5, 300]);
 
 /** Bring a stored (possibly Milestone 2) voice object onto the Milestone 3 shape without throwing. */
 export function migrateVoice(v = {}) {
   const out = { ...DEFAULT_VOICE };
   if (!v || typeof v !== "object") return out;
-  if (v.mode === "openai" || v.mode === "realtime") out.mode = "realtime"; else if (v.mode === "local") out.mode = "local";
+  if (v.mode === "openai" || v.mode === "realtime") out.mode = "realtime";
+  else if (v.mode === "local") out.mode = "local";
   if (REALTIME_MODELS.includes(v.realtimeModel)) out.realtimeModel = v.realtimeModel;
   if (typeof v.pushToTalk === "boolean") out.pushToTalk = v.pushToTalk;
   if (typeof v.pushToTalkKey === "string" && PTT_KEY_RE.test(v.pushToTalkKey)) out.pushToTalkKey = v.pushToTalkKey;
-  if (Number.isInteger(v.autoMuteSec)) out.autoMuteSec = Math.max(VOICE_AUTO_MUTE_RANGE[0], Math.min(VOICE_AUTO_MUTE_RANGE[1], v.autoMuteSec));
+  if (Number.isInteger(v.autoMuteSec))
+    out.autoMuteSec = Math.max(VOICE_AUTO_MUTE_RANGE[0], Math.min(VOICE_AUTO_MUTE_RANGE[1], v.autoMuteSec));
   // v1.2.34: a pre-1.2.34 "local" user keeps the Windows voice they had; "realtime" stays GPT Voice.
   out.ttsEngine = TTS_ENGINES.includes(v.ttsEngine) ? v.ttsEngine : (out.mode === "local" ? "windows" : "gpt");
   if (READ_ALOUD_ENGINES.includes(v.readAloudEngine)) out.readAloudEngine = v.readAloudEngine;
   if (STT_ENGINES.includes(v.sttEngine)) out.sttEngine = v.sttEngine;
   if (typeof v.edgeVoice === "string" && EDGE_VOICE_ID_RE.test(v.edgeVoice)) out.edgeVoice = v.edgeVoice;
   const rawDev = typeof v.inputDeviceId === "string" ? v.inputDeviceId : (typeof v.voiceInputDeviceId === "string" ? v.voiceInputDeviceId : null);
-  if (rawDev != null && rawDev.length <= 256 && !/[\u0000-\u001f\u007f]/.test(rawDev)) out.inputDeviceId = rawDev.trim();
+  if (rawDev != null && rawDev.length <= 256 && !/[\u0000-\u001f\u007f]/.test(rawDev))
+    out.inputDeviceId = rawDev.trim();
   if (typeof v.autoReadAloud === "boolean") out.autoReadAloud = v.autoReadAloud;
   if (typeof v.singleAudioAutoPause === "boolean") out.singleAudioAutoPause = v.singleAudioAutoPause;
   return syncVoiceMode(out);
@@ -1364,7 +1484,8 @@ export const DEFAULT_COUNCIL = Object.freeze({ seats: Object.freeze(["fable", "c
 const LEGACY_COUNCIL_SEATS = "fable,codex,gclaude";
 
 const idList = (v, name) => {
-  if (!Array.isArray(v) || v.length > 12 || !v.every((x) => typeof x === "string" && /^[\w:.-]{1,64}$/.test(x))) throw new Error(`${name} must be a list of provider ids`);
+  if (!Array.isArray(v) || v.length > 12 || !v.every((x) => typeof x === "string" && /^[\w:.-]{1,64}$/.test(x)))
+    throw new Error(`${name} must be a list of provider ids`);
   return [...new Set(v)];
 };
 
@@ -1388,15 +1509,25 @@ export const normalizeAiHeadBreathingWave = (v) => (typeof v === "boolean" ? v :
 /** Validate the UI-level settings added in Milestone 2. Throws on bad values. Returns a clean patch. */
 export function normalizeUiSettings(patch = {}, cur = {}) {
   const out = {};
-  if ("style" in patch) { if (!STYLES.includes(patch.style)) throw new Error(`style must be one of ${STYLES.join(", ")}`); out.style = patch.style; }
-  if ("palette" in patch) { if (!PALETTES.includes(patch.palette)) throw new Error(`palette must be one of ${PALETTES.join(", ")}`); out.palette = patch.palette; }
+  if ("style" in patch) {
+    if (!STYLES.includes(patch.style)) throw new Error(`style must be one of ${STYLES.join(", ")}`);
+    out.style = patch.style;
+  }
+  if ("palette" in patch) {
+    if (!PALETTES.includes(patch.palette)) throw new Error(`palette must be one of ${PALETTES.join(", ")}`);
+    out.palette = patch.palette;
+  }
   if ("displayName" in patch) {
-    if (typeof patch.displayName !== "string" || patch.displayName.length > 40 || /[\r\n<>]/.test(patch.displayName)) throw new Error("displayName must be a short single line");
+    if (typeof patch.displayName !== "string" || patch.displayName.length > 40 || /[\r\n<>]/.test(patch.displayName))
+      throw new Error("displayName must be a short single line");
     out.displayName = patch.displayName.trim();
   }
   if ("metricsEnabled" in patch) { if (typeof patch.metricsEnabled !== "boolean") throw new Error("metricsEnabled must be true or false"); out.metricsEnabled = patch.metricsEnabled; }
   for (const k of Object.keys(DEFAULT_WINDOW_SETTINGS)) {
-    if (k in patch) { if (typeof patch[k] !== "boolean") throw new Error(`${k} must be true or false`); out[k] = patch[k]; }
+    if (k in patch) {
+      if (typeof patch[k] !== "boolean") throw new Error(`${k} must be true or false`);
+      out[k] = patch[k];
+    }
   }
   // v1.2.3 Wave 2: Discord-style keybinds (strict: unknown actions / malformed shortcuts are refused).
   if ("keybinds" in patch) out.keybinds = normalizeKeybinds(patch.keybinds);
@@ -1409,33 +1540,69 @@ export function normalizeUiSettings(patch = {}, cur = {}) {
   for (const k of ["aiHeadPrimaryColor", "aiHeadSecondaryColor", "aiHeadDotColor", "aiHeadGlowColor"]) {
     if (!(k in patch)) continue;
     const v = patch[k];
-    if (v !== "" && !(typeof v === "string" && HEX_COLOR.test(v.trim()))) throw new Error(`${k} must be "" or a #rrggbb colour`);
+    if (v !== "" && !(typeof v === "string" && HEX_COLOR.test(v.trim())))
+      throw new Error(`${k} must be "" or a #rrggbb colour`);
     out[k] = normalizeAiHeadColor(v);
   }
   if ("aiHeadGlowIntensity" in patch) {
-    if (typeof patch.aiHeadGlowIntensity !== "number" || !Number.isFinite(patch.aiHeadGlowIntensity)) throw new Error("aiHeadGlowIntensity must be a number from 0 to 100");
+    if (typeof patch.aiHeadGlowIntensity !== "number" || !Number.isFinite(patch.aiHeadGlowIntensity))
+      throw new Error("aiHeadGlowIntensity must be a number from 0 to 100");
     out.aiHeadGlowIntensity = normalizeAiHeadGlowIntensity(patch.aiHeadGlowIntensity); // out-of-range values are clamped
   }
   if ("aiHeadBreathingWave" in patch) { if (typeof patch.aiHeadBreathingWave !== "boolean") throw new Error("aiHeadBreathingWave must be true or false"); out.aiHeadBreathingWave = patch.aiHeadBreathingWave; }
   // v1.3.18: First-Time Setup flag (Options › General › Run First-Time Setup re-opens the wizard any time)
   if ("onboarding" in patch) out.onboarding = normalizeOnboarding(patch.onboarding, { strict: true });
   if ("voice" in patch) {
-    const v = patch.voice; const base = migrateVoice(cur.voice || {});
+    const v = patch.voice;
+    const base = migrateVoice(cur.voice || {});
     if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error("voice must be an object");
     for (const k of Object.keys(v)) {
-      if (/key$/i.test(k) && k !== "pushToTalkKey") throw new Error("voice API keys are never stored in settings (use the secure key store: POST /api/voice/key)");
+      if (/key$/i.test(k) && k !== "pushToTalkKey")
+        throw new Error("voice API keys are never stored in settings (use the secure key store: POST /api/voice/key)");
     }
-    if ("mode" in v) { if (!VOICE_MODES.includes(v.mode)) throw new Error(`voice.mode must be one of ${VOICE_MODES.join(", ")}`); base.mode = v.mode; }
+    if ("mode" in v) {
+      if (!VOICE_MODES.includes(v.mode)) throw new Error(`voice.mode must be one of ${VOICE_MODES.join(", ")}`);
+      base.mode = v.mode;
+    }
     // v1.2.34: an old client that only sends mode still flips GPT Voice on / off; an explicit ttsEngine wins.
-    if ("mode" in v && !("ttsEngine" in v)) { if (v.mode === "realtime") base.ttsEngine = "gpt"; else if (base.ttsEngine === "gpt") base.ttsEngine = "windows"; }
-    if ("ttsEngine" in v) { if (!TTS_ENGINES.includes(v.ttsEngine)) throw new Error(`voice.ttsEngine must be one of ${TTS_ENGINES.join(", ")}`); base.ttsEngine = v.ttsEngine; }
-    if ("readAloudEngine" in v) { if (!READ_ALOUD_ENGINES.includes(v.readAloudEngine)) throw new Error(`voice.readAloudEngine must be one of ${READ_ALOUD_ENGINES.join(", ")}`); base.readAloudEngine = v.readAloudEngine; }
-    if ("sttEngine" in v) { if (!STT_ENGINES.includes(v.sttEngine)) throw new Error(`voice.sttEngine must be one of ${STT_ENGINES.join(", ")}`); base.sttEngine = v.sttEngine; }
-    if ("edgeVoice" in v) { if (typeof v.edgeVoice !== "string" || !EDGE_VOICE_ID_RE.test(v.edgeVoice)) throw new Error("voice.edgeVoice must be an Edge neural voice id such as en-US-EmmaMultilingualNeural"); base.edgeVoice = v.edgeVoice; }
+    if ("mode" in v && !("ttsEngine" in v)) {
+      if (v.mode === "realtime") base.ttsEngine = "gpt"; else if (base.ttsEngine === "gpt") base.ttsEngine = "windows";
+    }
+    if ("ttsEngine" in v) {
+      if (!TTS_ENGINES.includes(v.ttsEngine))
+        throw new Error(`voice.ttsEngine must be one of ${TTS_ENGINES.join(", ")}`);
+      base.ttsEngine = v.ttsEngine;
+    }
+    if ("readAloudEngine" in v) {
+      if (!READ_ALOUD_ENGINES.includes(v.readAloudEngine))
+        throw new Error(`voice.readAloudEngine must be one of ${READ_ALOUD_ENGINES.join(", ")}`);
+      base.readAloudEngine = v.readAloudEngine;
+    }
+    if ("sttEngine" in v) {
+      if (!STT_ENGINES.includes(v.sttEngine))
+        throw new Error(`voice.sttEngine must be one of ${STT_ENGINES.join(", ")}`);
+      base.sttEngine = v.sttEngine;
+    }
+    if ("edgeVoice" in v) {
+      if (typeof v.edgeVoice !== "string" || !EDGE_VOICE_ID_RE.test(v.edgeVoice))
+        throw new Error("voice.edgeVoice must be an Edge neural voice id such as en-US-EmmaMultilingualNeural");
+      base.edgeVoice = v.edgeVoice;
+    }
     syncVoiceMode(base);
-    if ("realtimeModel" in v) { if (!REALTIME_MODELS.includes(v.realtimeModel)) throw new Error(`voice.realtimeModel must be one of ${REALTIME_MODELS.join(", ")}`); base.realtimeModel = v.realtimeModel; }
-    if ("pushToTalk" in v) { if (typeof v.pushToTalk !== "boolean") throw new Error("voice.pushToTalk must be true or false"); base.pushToTalk = v.pushToTalk; }
-    if ("pushToTalkKey" in v) { if (typeof v.pushToTalkKey !== "string" || !PTT_KEY_RE.test(v.pushToTalkKey)) throw new Error("voice.pushToTalkKey must be a key code such as Space, F8 or ControlRight"); base.pushToTalkKey = v.pushToTalkKey; }
+    if ("realtimeModel" in v) {
+      if (!REALTIME_MODELS.includes(v.realtimeModel))
+        throw new Error(`voice.realtimeModel must be one of ${REALTIME_MODELS.join(", ")}`);
+      base.realtimeModel = v.realtimeModel;
+    }
+    if ("pushToTalk" in v) {
+      if (typeof v.pushToTalk !== "boolean") throw new Error("voice.pushToTalk must be true or false");
+      base.pushToTalk = v.pushToTalk;
+    }
+    if ("pushToTalkKey" in v) {
+      if (typeof v.pushToTalkKey !== "string" || !PTT_KEY_RE.test(v.pushToTalkKey))
+        throw new Error("voice.pushToTalkKey must be a key code such as Space, F8 or ControlRight");
+      base.pushToTalkKey = v.pushToTalkKey;
+    }
     if ("autoMuteSec" in v) {
       const [lo, hi] = VOICE_AUTO_MUTE_RANGE;
       if (!intIn(v.autoMuteSec, lo, hi)) throw new Error(`voice.autoMuteSec must be an integer from ${lo} to ${hi}`);
@@ -1444,19 +1611,29 @@ export function normalizeUiSettings(patch = {}, cur = {}) {
     if ("inputDeviceId" in v || "voiceInputDeviceId" in v) {
       const raw = "inputDeviceId" in v ? v.inputDeviceId : v.voiceInputDeviceId;
       if (raw == null || raw === "") base.inputDeviceId = "";
-      else if (typeof raw === "string" && raw.length <= 256 && !/[\u0000-\u001f\u007f]/.test(raw)) base.inputDeviceId = raw.trim();
+      else if (typeof raw === "string" && raw.length <= 256 && !/[\u0000-\u001f\u007f]/.test(raw))
+        base.inputDeviceId = raw.trim();
       else throw new Error("voice.inputDeviceId must be a valid device id string");
     }
-    if ("autoReadAloud" in v) { if (typeof v.autoReadAloud !== "boolean") throw new Error("voice.autoReadAloud must be true or false"); base.autoReadAloud = v.autoReadAloud; }
-    if ("singleAudioAutoPause" in v) { if (typeof v.singleAudioAutoPause !== "boolean") throw new Error("voice.singleAudioAutoPause must be true or false"); base.singleAudioAutoPause = v.singleAudioAutoPause; }
+    if ("autoReadAloud" in v) {
+      if (typeof v.autoReadAloud !== "boolean") throw new Error("voice.autoReadAloud must be true or false");
+      base.autoReadAloud = v.autoReadAloud;
+    }
+    if ("singleAudioAutoPause" in v) {
+      if (typeof v.singleAudioAutoPause !== "boolean")
+        throw new Error("voice.singleAudioAutoPause must be true or false");
+      base.singleAudioAutoPause = v.singleAudioAutoPause;
+    }
     out.voice = base;
   }
   if ("council" in patch) {
-    const c = patch.council; const base = { seats: [...DEFAULT_COUNCIL.seats], quick: [...DEFAULT_COUNCIL.quick], ...(cur.council || {}) };
+    const c = patch.council;
+    const base = { seats: [...DEFAULT_COUNCIL.seats], quick: [...DEFAULT_COUNCIL.quick], ...(cur.council || {}) };
     if (!c || typeof c !== "object") throw new Error("council must be an object");
     if ("seats" in c) {
       const seats = idList(c.seats, "council.seats"); // Settings always sends the whole block: only a real change is a choice
-      if (cur.council && [...seats].sort().join() !== [...idList(base.seats, "council.seats")].sort().join()) out.councilSeatsUserEdited = true;
+      if (cur.council && [...seats].sort().join() !== [...idList(base.seats, "council.seats")].sort().join())
+        out.councilSeatsUserEdited = true;
       base.seats = seats;
     }
     if ("quick" in c) base.quick = idList(c.quick, "council.quick");
@@ -1562,16 +1739,25 @@ export function normalizeLocalImageSettings(patch, base = DEFAULT_LOCAL_IMAGE_SE
   const out = { ...DEFAULT_LOCAL_IMAGE_SETTINGS };
   const merge = (src, hard) => {
     for (const [k, v] of Object.entries(src)) {
-      if (k === "enabled") { if (typeof v === "boolean") out.enabled = v; else if (hard) throw new Error("localImage.enabled must be true or false"); continue; }
+      if (k === "enabled") {
+        if (typeof v === "boolean") out.enabled = v;
+        else if (hard) throw new Error("localImage.enabled must be true or false");
+        continue;
+      }
       const range = Object.hasOwn(LOCAL_IMAGE_RANGES, k) ? LOCAL_IMAGE_RANGES[k] : null;
-      if (!range) { if (hard) throw new Error(`localImage: unknown setting "${String(k).slice(0, 40)}"`); continue; }
+      if (!range) {
+        if (hard) throw new Error(`localImage: unknown setting "${String(k).slice(0, 40)}"`);
+        continue;
+      }
       if (v === null || v === "") out[k] = null;
       else if (typeof v === "number" && Number.isInteger(v) && v >= range[0] && v <= range[1]) out[k] = v;
       else if (hard) throw new Error(`localImage.${k} must be a whole number from ${range[0]} to ${range[1]}`);
     }
   };
   if (obj(base)) merge(base, false);
-  if (obj(patch)) merge(patch, strict); else if (patch != null && strict) throw new Error("localImage must be an object of { enabled, steps, width, height }");
+  if (obj(patch)) merge(patch, strict);
+  else if (patch != null && strict)
+    throw new Error("localImage must be an object of { enabled, steps, width, height }");
   return out;
 }
 
@@ -1589,12 +1775,17 @@ export function normalizeSpellDictionary(v, { strict = false } = {}) {
     return [];
   }
   if (strict && v.length > SPELL_DICT_MAX) throw new Error(`spellDictionary supports at most ${SPELL_DICT_MAX} words`);
-  const out = []; const seen = new Set();
+  const out = [];
+  const seen = new Set();
   for (const item of v) {
     const w = normalizeSpellWord(item);
-    if (!w) { if (strict) throw new Error("spellDictionary entries must be valid words"); continue; }
+    if (!w) {
+      if (strict) throw new Error("spellDictionary entries must be valid words");
+      continue;
+    }
     if (seen.has(w)) continue;
-    seen.add(w); out.push(w);
+    seen.add(w);
+    out.push(w);
     if (out.length >= SPELL_DICT_MAX) break;
   }
   return out;
@@ -1613,9 +1804,14 @@ export function normalizeSpellLearned(v, { strict = false } = {}) {
   if (strict && entries.length > SPELL_DICT_MAX) throw new Error(`spellLearned supports at most ${SPELL_DICT_MAX} pairs`);
   const out = new Map();
   for (const [rawTypo, rawFix] of entries) {
-    const typo = normalizeSpellWord(rawTypo); const fix = normalizeSpellWord(rawFix);
-    if (!typo || !fix || typo === fix) { if (strict) throw new Error("spellLearned entries must be two different valid words"); continue; }
-    out.delete(typo); out.set(typo, fix);
+    const typo = normalizeSpellWord(rawTypo);
+    const fix = normalizeSpellWord(rawFix);
+    if (!typo || !fix || typo === fix) {
+      if (strict) throw new Error("spellLearned entries must be two different valid words");
+      continue;
+    }
+    out.delete(typo);
+    out.set(typo, fix);
     if (out.size >= SPELL_DICT_MAX) break;
   }
   return Object.fromEntries(out);
@@ -1626,10 +1822,16 @@ export function normalizeSpellLearned(v, { strict = false } = {}) {
  * throws (PATCH /api/settings -> 400); lenient (loading a saved state): anything invalid is dropped.
  */
 export function normalizeMutedSignInClis(v, { strict = false } = {}) {
-  if (!Array.isArray(v)) { if (strict) throw new Error("mutedSignInClis must be an array of CLI names"); return []; }
+  if (!Array.isArray(v)) {
+    if (strict) throw new Error("mutedSignInClis must be an array of CLI names");
+    return [];
+  }
   const out = [];
   for (const x of v) {
-    if (typeof x !== "string" || !SIGNIN_CLIS.includes(x)) { if (strict) throw new Error(`mutedSignInClis: unknown CLI (use ${SIGNIN_CLIS.join(", ")})`); continue; }
+    if (typeof x !== "string" || !SIGNIN_CLIS.includes(x)) {
+      if (strict) throw new Error(`mutedSignInClis: unknown CLI (use ${SIGNIN_CLIS.join(", ")})`);
+      continue;
+    }
     if (!out.includes(x)) out.push(x);
   }
   return out;
@@ -1643,10 +1845,16 @@ export function normalizeMutedSignInClis(v, { strict = false } = {}) {
 export function normalizeModelPins(v, { strict = false } = {}) {
   const fail = (msg) => { if (strict) throw new Error(msg); };
   if (v == null) return {};
-  if (typeof v !== "object" || Array.isArray(v) || ![Object.prototype, null].includes(Object.getPrototypeOf(v))) { fail("modelPins must be an object of { seat: modelId }"); return {}; }
+  if (typeof v !== "object" || Array.isArray(v) || ![Object.prototype, null].includes(Object.getPrototypeOf(v))) {
+    fail("modelPins must be an object of { seat: modelId }");
+    return {};
+  }
   const out = {};
   for (const k of Object.keys(v)) {
-    if (!Object.hasOwn(PROVIDER_CATALOG, k) || !PROVIDER_CATALOG[k].cli) { fail(`modelPins: unknown CLI seat '${String(k).slice(0, 32)}'`); continue; }
+    if (!Object.hasOwn(PROVIDER_CATALOG, k) || !PROVIDER_CATALOG[k].cli) {
+      fail(`modelPins: unknown CLI seat '${String(k).slice(0, 32)}'`);
+      continue;
+    }
     const x = v[k];
     if (x === "" || x === null) continue;
     if (typeof x !== "string" || !DIRECT_MODEL_RE.test(x) || x.startsWith("-")) { fail(`modelPins.${k}: invalid model id`); continue; }
@@ -1667,16 +1875,41 @@ export function normalizeTaskModels(v, { strict = false, base = null } = {}) {
   const out = {};
   for (const k of TASK_MODEL_SLOTS) out[k] = { ...((base && base[k]) || DEFAULT_TASK_MODELS[k]) };
   if (v == null) return out;
-  if (typeof v !== "object" || Array.isArray(v) || ![Object.prototype, null].includes(Object.getPrototypeOf(v))) { fail("taskModels must be an object of { slot: { providerId, model, effort } }"); return out; }
+  if (typeof v !== "object" || Array.isArray(v) || ![Object.prototype, null].includes(Object.getPrototypeOf(v))) {
+    fail("taskModels must be an object of { slot: { providerId, model, effort } }");
+    return out;
+  }
   for (const k of Object.keys(v)) {
-    if (!TASK_MODEL_SLOTS.includes(k)) { fail(`taskModels: unknown slot '${String(k).slice(0, 32)}' (use ${TASK_MODEL_SLOTS.join(", ")})`); continue; }
+    if (!TASK_MODEL_SLOTS.includes(k)) {
+      fail(`taskModels: unknown slot '${String(k).slice(0, 32)}' (use ${TASK_MODEL_SLOTS.join(", ")})`);
+      continue;
+    }
     const x = v[k];
-    if (x === null || x === "") { out[k] = { ...DEFAULT_TASK_MODELS[k] }; continue; }
-    if (!x || typeof x !== "object" || Array.isArray(x)) { fail(`taskModels.${k} must be { providerId, model, effort }`); out[k] = { ...DEFAULT_TASK_MODELS[k] }; continue; }
+    if (x === null || x === "") {
+      out[k] = { ...DEFAULT_TASK_MODELS[k] };
+      continue;
+    }
+    if (!x || typeof x !== "object" || Array.isArray(x)) {
+      fail(`taskModels.${k} must be { providerId, model, effort }`);
+      out[k] = { ...DEFAULT_TASK_MODELS[k] };
+      continue;
+    }
     const pid = x.providerId, model = x.model ?? "", effort = x.effort ?? null;
-    if (typeof pid !== "string" || !DIRECT_PROVIDER_RE.test(pid) || pid === "__proto__") { fail(`taskModels.${k}.providerId: invalid provider id`); out[k] = { ...DEFAULT_TASK_MODELS[k] }; continue; }
-    if (typeof model !== "string" || (model !== "" && (!DIRECT_MODEL_RE.test(model) || model.startsWith("-")))) { fail(`taskModels.${k}.model: invalid model id`); out[k] = { ...DEFAULT_TASK_MODELS[k] }; continue; }
-    if (effort !== null && !MODEL_EFFORTS.includes(effort)) { fail(`taskModels.${k}.effort: use ${MODEL_EFFORTS.join(", ")} or null`); out[k] = { ...DEFAULT_TASK_MODELS[k] }; continue; }
+    if (typeof pid !== "string" || !DIRECT_PROVIDER_RE.test(pid) || pid === "__proto__") {
+      fail(`taskModels.${k}.providerId: invalid provider id`);
+      out[k] = { ...DEFAULT_TASK_MODELS[k] };
+      continue;
+    }
+    if (typeof model !== "string" || (model !== "" && (!DIRECT_MODEL_RE.test(model) || model.startsWith("-")))) {
+      fail(`taskModels.${k}.model: invalid model id`);
+      out[k] = { ...DEFAULT_TASK_MODELS[k] };
+      continue;
+    }
+    if (effort !== null && !MODEL_EFFORTS.includes(effort)) {
+      fail(`taskModels.${k}.effort: use ${MODEL_EFFORTS.join(", ")} or null`);
+      out[k] = { ...DEFAULT_TASK_MODELS[k] };
+      continue;
+    }
     out[k] = { providerId: pid, model, effort };
   }
   return out;
@@ -1694,10 +1927,12 @@ export const REMOVED_PROVIDER_IDS = Object.freeze(["gemini_cli"]);
 export function stripRemovedProviders(st) {
   if (!st || typeof st !== "object") return st;
   if (Array.isArray(st.order)) st.order = st.order.filter((id) => !REMOVED_PROVIDER_IDS.includes(id));
-  if (st.priorities && typeof st.priorities === "object") for (const id of REMOVED_PROVIDER_IDS) delete st.priorities[id];
+  if (st.priorities && typeof st.priorities === "object")
+    for (const id of REMOVED_PROVIDER_IDS) delete st.priorities[id];
   const set = st.settings && typeof st.settings === "object" ? st.settings : null;
   if (set?.enabled && typeof set.enabled === "object") for (const id of REMOVED_PROVIDER_IDS) delete set.enabled[id];
-  if (set?.cliOverrides && typeof set.cliOverrides === "object") delete set.cliOverrides.gemini; // the removed standalone `gemini` binary
+  if (set?.cliOverrides && typeof set.cliOverrides === "object")
+    delete set.cliOverrides.gemini; // the removed standalone `gemini` binary
   return st;
 }
 
@@ -1738,8 +1973,10 @@ export function parseInstallerPreset(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray(raw.selectedClis)) return null;
   const selectedClis = PRESET_CLI_KEYS.filter((k) => raw.selectedClis.includes(k)); // known ids only, canonical order, deduped
   const out = { selectedClis, localModels: raw.localModels === true, applied: raw.applied === true };
-  if (raw.upgrade === true) out.upgrade = true; // v1.2.3: in-place upgrade -> keep the user's routing, apply chatImport only
-  if (raw.chatImport && typeof raw.chatImport === "object" && !Array.isArray(raw.chatImport)) out.chatImport = migrateChatImportDirs(raw.chatImport);
+  if (raw.upgrade === true)
+    out.upgrade = true; // v1.2.3: in-place upgrade -> keep the user's routing, apply chatImport only
+  if (raw.chatImport && typeof raw.chatImport === "object" && !Array.isArray(raw.chatImport))
+    out.chatImport = migrateChatImportDirs(raw.chatImport);
   const bimp = normalizePresetBrowserImport(raw.browserImport);
   if (bimp && bimp.browsers.length && (bimp.bookmarks || bimp.history)) out.browserImport = bimp;
   return out;
@@ -1781,7 +2018,11 @@ export function normalizeSetupPreset(v) {
  */
 export function applyInstallerPreset(store, { presetPath = path.join(store.dataDir, INSTALLER_PRESET_FILE), now = Date.now } = {}) {
   let text;
-  try { text = decodePresetText(fs.readFileSync(presetPath)); } catch (e) { return { status: e?.code === "ENOENT" ? "missing" : "invalid", error: e?.code || "unreadable" }; }
+  try {
+    text = decodePresetText(fs.readFileSync(presetPath));
+  } catch (e) {
+    return { status: e?.code === "ENOENT" ? "missing" : "invalid", error: e?.code || "unreadable" };
+  }
   let raw = null;
   try { raw = JSON.parse(text.replace(/^﻿/, "")); } catch { return { status: "invalid", error: "not valid JSON" }; }
   const preset = parseInstallerPreset(raw);
@@ -1799,7 +2040,8 @@ export function applyInstallerPreset(store, { presetPath = path.join(store.dataD
     if (selectedProviders.size) { // nothing ticked = the user skipped the page: keep the defaults rather than SAVE everything
       for (const id of Object.keys(PROVIDER_CATALOG)) {
         if (!selectedProviders.has(id)) st.priorities[id] = "save";
-        else if (st.priorities[id] === "save" || (!st.priorities[id] && PROVIDER_CATALOG[id].defaultPrio === "save")) st.priorities[id] = "normal";
+        else if (st.priorities[id] === "save" || (!st.priorities[id] && PROVIDER_CATALOG[id].defaultPrio === "save"))
+          st.priorities[id] = "normal";
       }
       const order = [...st.order, ...DEFAULT_ORDER.filter((id) => !st.order.includes(id))];
       st.order = [...order.filter((id) => selectedProviders.has(id)), ...order.filter((id) => !selectedProviders.has(id))];
@@ -1820,7 +2062,11 @@ export function applyInstallerPreset(store, { presetPath = path.join(store.dataD
   const browserImport = preset.browserImport && preset.browserImport.browsers.length ? preset.browserImport : null;
   store.save();
   let markError = null;
-  try { writeJsonAtomic(presetPath, { ...raw, version: raw.version ?? 1, applied: true, appliedAt }); } catch (e) { markError = String(e?.message || e); }
+  try {
+    writeJsonAtomic(presetPath, { ...raw, version: raw.version ?? 1, applied: true, appliedAt });
+  } catch (e) {
+    markError = String(e?.message || e);
+  }
   return { status: "applied", selectedClis: preset.selectedClis, localModels: preset.localModels, providers: keepUserRouting ? [] : [...selectedProviders], upgrade: keepUserRouting, chatImport, ...(browserImport ? { browserImport } : {}), markError };
 }
 
@@ -1883,11 +2129,16 @@ export class StateStore {
       restored = this.migration.recovery || null;
       const load = () => {
         const opened = openDatabase(this.migration.dbPath);
-        this.db = opened.db; this.hasFts5 = opened.hasFts5;
+        this.db = opened.db;
+        this.hasFts5 = opened.hasFts5;
         try {
           const fromDb = readFullState(this.db);
           return { data: Object.keys(fromDb).length ? fromDb : null, status: Object.keys(fromDb).length ? "ok" : "missing" };
-        } catch (e) { try { this.db.close(); } catch { /* ignore */ } this.db = null; throw e; }
+        } catch (e) {
+          try { this.db.close(); } catch { /* ignore */ }
+          this.db = null;
+          throw e;
+        }
       };
       try { loaded = load(); } catch (e) {
         if (!isConfirmedDbCorruption(e)) throw e; // damage quick_check did not see, hit while reading every row
@@ -1913,14 +2164,19 @@ export class StateStore {
     // starting empty, so a damaged write never silently costs the user their chats.
     if (loaded.status === "corrupt") {
       const lastGood = loadJsonWithRecovery(`${this.statePath}${LAST_GOOD_SUFFIX}`);
-      if (lastGood.status === "ok") { loaded.data = lastGood.data; this.recovery.restoredFromLastGood = true; this.bootProvenance = { ...this.bootProvenance, gcAllowed: false, reason: "restored from last-good copy" }; }
+      if (lastGood.status === "ok") {
+        loaded.data = lastGood.data;
+        this.recovery.restoredFromLastGood = true;
+        this.bootProvenance = { ...this.bootProvenance, gcAllowed: false, reason: "restored from last-good copy" };
+      }
     }
     const saved = loaded.data;
     const base = freshState();
     // v1.2.26 audit R4: a non-object settings value ("abc" / [1, 2]) used to be spread in character by character
     const savedSettings = isPlainObject(saved?.settings) ? saved.settings : {};
     this.state = saved ? { ...base, ...saved, settings: { ...base.settings, ...savedSettings } } : base;
-    for (const k of ["projects", "threads", "workers", "order"]) if (!Array.isArray(this.state[k])) this.state[k] = base[k];
+    for (const k of ["projects", "threads", "workers", "order"])
+      if (!Array.isArray(this.state[k])) this.state[k] = base[k];
     for (const k of ["messages", "priorities"]) if (!isPlainObject(this.state[k])) this.state[k] = base[k];
     this.state.quotaPaused = normalizeQuotaPaused(this.state.quotaPaused, this.state.threads);
     // v2.3 WRK-12: a plan run that was auto-advancing before the restart loads paused (never spawns bees on boot)
@@ -1932,12 +2188,14 @@ export class StateStore {
     if (this.db) {
       try { archivesMoved = this.state.threads.some((t) => Array.isArray(t?.compactedArchive)) && (migrateCompactedArchives(this.db, this.state), true); } catch { archivesMoved = false; /* kept on the thread; retried next open */ }
     }
-    if (this.state.updateResume != null) this.state.updateResume = normalizeUpdateResume(this.state.updateResume, this.state.threads);
+    if (this.state.updateResume != null)
+      this.state.updateResume = normalizeUpdateResume(this.state.updateResume, this.state.threads);
     if (this.state.updateResume == null) delete this.state.updateResume;
     // v1.2.26 audit R4: repair damaged records (hand-edited / truncated-then-merged files) instead of crashing on them
     const repaired = repairStateShape(this.state);
     this.recovery.repaired = repaired;
-    if (repaired) this.bootProvenance = { ...this.bootProvenance, gcAllowed: false, reason: "records were auto-repaired at startup" };
+    if (repaired)
+      this.bootProvenance = { ...this.bootProvenance, gcAllowed: false, reason: "records were auto-repaired at startup" };
     if (repaired && saved) {
       this.repairBackupPath = this.cleanupBackupPath("repair");
       try { this.writeCleanupBackup(this.repairBackupPath); } catch { /* best effort */ }
@@ -1953,33 +2211,51 @@ export class StateStore {
     this.state.settings.voice = migrateVoice(this.state.settings.voice);
     // v2.6.0 one-time: a profile that still holds the old default seats gets the new ones; a different list was the user's choice
     if (saved && typeof savedSettings?.councilSeatsUserEdited !== "boolean") {
-      const seats = this.state.settings.council?.seats; const untouched = !Array.isArray(seats) || !seats.length || [LEGACY_COUNCIL_SEATS, DEFAULT_COUNCIL.seats.join()].includes(seats.join());
-      if (untouched) this.state.settings.council = { ...(this.state.settings.council || {}), seats: [...DEFAULT_COUNCIL.seats] };
+      const seats = this.state.settings.council?.seats;
+      const untouched = !Array.isArray(seats) || !seats.length || [LEGACY_COUNCIL_SEATS, DEFAULT_COUNCIL.seats.join()].includes(seats.join());
+      if (untouched)
+        this.state.settings.council = { ...(this.state.settings.council || {}), seats: [...DEFAULT_COUNCIL.seats] };
       this.state.settings.councilSeatsUserEdited = !untouched;
     }
-    try { Object.assign(this.state.settings, normalizeUiSettings({ style: this.state.settings.style, palette: this.state.settings.palette, voice: this.state.settings.voice || {}, council: this.state.settings.council || {} })); } catch {
+    try {
+      Object.assign(this.state.settings, normalizeUiSettings({ style: this.state.settings.style, palette: this.state.settings.palette, voice: this.state.settings.voice || {}, council: this.state.settings.council || {} }));
+    } catch {
       Object.assign(this.state.settings, { style: base.settings.style, palette: base.settings.palette, voice: base.settings.voice, council: base.settings.council });
     }
-    try { this.state.settings.safety = normalizeSafety(this.state.settings.safety || {}); } catch { this.state.settings.safety = { ...DEFAULT_SAFETY }; }
+    try {
+      this.state.settings.safety = normalizeSafety(this.state.settings.safety || {});
+    } catch {
+      this.state.settings.safety = { ...DEFAULT_SAFETY };
+    }
     this.state.settings.browserApprovals = normalizeBrowserApprovals(this.state.settings.browserApprovals); // v2.4.4
-    try { this.state.settings.localModel = normalizeLocalModel(this.state.settings.localModel ?? ""); } catch { this.state.settings.localModel = ""; }
+    try {
+      this.state.settings.localModel = normalizeLocalModel(this.state.settings.localModel ?? "");
+    } catch {
+      this.state.settings.localModel = "";
+    }
     this.state.settings.appearance = migrateAppearance(this.state.settings.appearance);
     Object.assign(this.state.settings, migrateBackgrounds(this.state.settings)); // v1.2.30
     // v1.3.x one-time: legacy Bees panel bg -> Right Sidebar zone, Chat panel bg -> Main Chat zone (image copied, never deleted)
     let bgZonesMoved = false;
     try {
       const z = migrateZoneBackgrounds(this.state.settings, { copyImage: (from, to) => copyPanelImage(this.dataDir, from, to) });
-      this.state.settings.zoneBackgrounds = z.zoneBackgrounds; this.state.settings.bgZonesMigrated = true;
+      this.state.settings.zoneBackgrounds = z.zoneBackgrounds;
+      this.state.settings.bgZonesMigrated = true;
       this.bgZoneMigration = z.moved;
       bgZonesMoved = z.moved.length > 0;
     } catch { /* keep the zones as loaded; retried on the next start */ }
     this.state.settings.layout = migrateLayout(this.state.settings.layout);
     this.state.settings.extensions = normalizeExtensions(this.state.settings.extensions);
-    try { this.state.settings.context = normalizeContextSettings(this.state.settings.context || {}); } catch { this.state.settings.context = { ...DEFAULT_CONTEXT_SETTINGS }; }
+    try {
+      this.state.settings.context = normalizeContextSettings(this.state.settings.context || {});
+    } catch {
+      this.state.settings.context = { ...DEFAULT_CONTEXT_SETTINGS };
+    }
     // v1.2.31: an existing saved list is offered newer default rows (e.g. Alt+Shift+G Fix grammar) once
     if (Array.isArray(saved?.settings?.keybinds)) {
       const kb = addLaterDefaults(migrateKeybinds(saved.settings.keybinds), saved.settings.keybindDefaultsSeen);
-      this.state.settings.keybinds = kb.rows; this.state.settings.keybindDefaultsSeen = kb.seen;
+      this.state.settings.keybinds = kb.rows;
+      this.state.settings.keybindDefaultsSeen = kb.seen;
     } else {
       this.state.settings.keybinds = migrateKeybinds(saved?.settings?.keybinds);
       this.state.settings.keybindDefaultsSeen = [...LATER_DEFAULT_IDS];
@@ -1988,14 +2264,19 @@ export class StateStore {
     if (typeof this.state.settings.promptSuggestions !== "boolean") this.state.settings.promptSuggestions = true;
     this.state.settings.mutedSignInClis = normalizeMutedSignInClis(this.state.settings.mutedSignInClis); // v1.2.22
     this.state.settings.modelPins = normalizeModelPins(this.state.settings.modelPins); // v1.2.28
-    if (typeof this.state.settings.autoRefreshModels !== "boolean") this.state.settings.autoRefreshModels = true; // v2.5.0
-    if (typeof this.state.settings.autoReconcileLocal !== "boolean") this.state.settings.autoReconcileLocal = true; // v2.5.0
+    if (typeof this.state.settings.autoRefreshModels !== "boolean")
+      this.state.settings.autoRefreshModels = true; // v2.5.0
+    if (typeof this.state.settings.autoReconcileLocal !== "boolean")
+      this.state.settings.autoReconcileLocal = true; // v2.5.0
     this.state.settings.planLabels = normalizePlanLabels(this.state.settings.planLabels); // v1.2.29 (corruption-safe)
     this.state.settings.workTimers = migrateWorkTimers(this.state.settings.workTimers); // v1.2.29 (corruption-safe) + v2.2.2 neutral Stop default
     this.state.settings.quickLaunch = normalizeQuickLaunch(this.state.settings.quickLaunch); // v1.2.34 (corruption-safe)
-    if (typeof this.state.settings.autoDelegateReads !== "boolean") this.state.settings.autoDelegateReads = true; // v1.2.30
-    for (const k of ["smartModelTiering", "specialtyRouting"]) if (typeof this.state.settings[k] !== "boolean") this.state.settings[k] = true; // v2.8.0
-    if (typeof this.state.settings.fastCoordinatorEnabled !== "boolean") this.state.settings.fastCoordinatorEnabled = true; // v1.2.32
+    if (typeof this.state.settings.autoDelegateReads !== "boolean")
+      this.state.settings.autoDelegateReads = true; // v1.2.30
+    for (const k of ["smartModelTiering", "specialtyRouting"])
+      if (typeof this.state.settings[k] !== "boolean") this.state.settings[k] = true; // v2.8.0
+    if (typeof this.state.settings.fastCoordinatorEnabled !== "boolean")
+      this.state.settings.fastCoordinatorEnabled = true; // v1.2.32
     // v2.5.4: preserve a v2.5.3 custom-wizard non-Claude Queen (which stored fable: "save" + chosen Queen first in order)
     // when upgrading from a state file that predates settings.taskModels.queen.
     const savedTaskModels = saved?.settings?.taskModels;
@@ -2024,9 +2305,15 @@ export class StateStore {
     this.state.settings.linkClick = normalizeLinkClick(null, this.state.settings.linkClick); // v2.3 (corruption-safe, every type present)
     this.state.settings.localImage = normalizeLocalImageSettings(null, this.state.settings.localImage); // v2.8.4 (corruption-safe)
     // v1.2.19: a thread's stored next-prompt suggestion is a short single line or null
-    for (const t of this.state.threads || []) if (t && "nextSuggestion" in t) t.nextSuggestion = cleanSuggestion(t.nextSuggestion);
-    try { this.state.settings.capabilityDefaults = normalizeCapabilityDefaults(this.state.settings.capabilityDefaults); } catch { this.state.settings.capabilityDefaults = {}; }
-    for (const [k, v] of Object.entries(DEFAULT_WINDOW_SETTINGS)) if (typeof this.state.settings[k] !== "boolean") this.state.settings[k] = v;
+    for (const t of this.state.threads || [])
+      if (t && "nextSuggestion" in t) t.nextSuggestion = cleanSuggestion(t.nextSuggestion);
+    try {
+      this.state.settings.capabilityDefaults = normalizeCapabilityDefaults(this.state.settings.capabilityDefaults);
+    } catch {
+      this.state.settings.capabilityDefaults = {};
+    }
+    for (const [k, v] of Object.entries(DEFAULT_WINDOW_SETTINGS))
+      if (typeof this.state.settings[k] !== "boolean") this.state.settings[k] = v;
     if (typeof this.state.settings.tourCompleted !== "boolean") this.state.settings.tourCompleted = false;
     this.state.settings.aiHeadMode = normalizeAiHeadMode(this.state.settings.aiHeadMode); // v2.0.0 Phase 5B
     this.state.settings.aiHeadPalette = normalizeAiHeadPalette(this.state.settings.aiHeadPalette);
@@ -2050,7 +2337,9 @@ export class StateStore {
     // Any worker still marked "working" belongs to a process that died with the previous app session.
     const stale = this.resetStaleWorkers();
     // v1.2.15: old worker records get a readable name (the raw id is never shown as a name)
-    for (const w of this.state.workers) if (w && typeof w === "object" && w.role !== "queen" && w.role !== "direct" && !cleanBeeName(w.name)) w.name = legacyBeeName(w);
+    for (const w of this.state.workers)
+      if (w && typeof w === "object" && w.role !== "queen" && w.role !== "direct" && !cleanBeeName(w.name))
+        w.name = legacyBeeName(w);
     // v1.2.3 importCleanupV2: one-time cleanup of the old chat import (state.json backed up first; fresh installs skip it).
     this.importMigration = null;
     let migrated = false;
@@ -2062,9 +2351,17 @@ export class StateStore {
         let backedUp = !needsWork;
         if (needsWork) {
           this.importBackupPath = this.cleanupBackupPath("import-v2");
-          try { this.writeCleanupBackup(this.importBackupPath); backedUp = true; } catch { backedUp = false; }
+          try {
+            this.writeCleanupBackup(this.importBackupPath);
+            backedUp = true;
+          } catch {
+            backedUp = false;
+          }
         }
-        if (backedUp) { this.importMigration = migrateImportCleanupV2(this.state); migrated = true; }
+        if (backedUp) {
+          this.importMigration = migrateImportCleanupV2(this.state);
+          migrated = true;
+        }
       }
       // v1.2.7 importCleanupV3: refresh untouched Claude Code / Codex imports for the rich display (backup first, once).
       if (Number(this.state.importSchema) === IMPORT_SCHEMA_V2) {
@@ -2072,9 +2369,17 @@ export class StateStore {
         let backedUp = !needsWork;
         if (needsWork) {
           this.importBackupV3Path = this.cleanupBackupPath("import-v3");
-          try { this.writeCleanupBackup(this.importBackupV3Path); backedUp = true; } catch { backedUp = false; }
+          try {
+            this.writeCleanupBackup(this.importBackupV3Path);
+            backedUp = true;
+          } catch {
+            backedUp = false;
+          }
         }
-        if (backedUp) { this.importMigrationV3 = migrateImportCleanupV3(this.state); migrated = true; }
+        if (backedUp) {
+          this.importMigrationV3 = migrateImportCleanupV3(this.state);
+          migrated = true;
+        }
       }
     }
     // v1.2.15 importQueenCleanV4: strip Queen Bee internals Live Folder Sync leaked into threads (backup first, once).
@@ -2084,9 +2389,17 @@ export class StateStore {
       let backedUp = leaks === 0;
       if (leaks > 0) {
         this.queenCleanV4BackupPath = this.cleanupBackupPath("queen-clean-v4");
-        try { this.writeCleanupBackup(this.queenCleanV4BackupPath); backedUp = true; } catch { backedUp = false; }
+        try {
+          this.writeCleanupBackup(this.queenCleanV4BackupPath);
+          backedUp = true;
+        } catch {
+          backedUp = false;
+        }
       }
-      if (backedUp) { this.queenCleanV4 = migrateQueenCleanV4(this.state); if (leaks > 0) migrated = true; }
+      if (backedUp) {
+        this.queenCleanV4 = migrateQueenCleanV4(this.state);
+        if (leaks > 0) migrated = true;
+      }
     }
     // v2.1.4 full-context migration: reset stale pre-v1.3.31 CLI sessions on existing / restored-backup threads
     // so every old chat automatically re-packs full thread history instead of resuming a 12-message truncated session.
@@ -2122,7 +2435,8 @@ export class StateStore {
         }
         if (backedUp) {
           this.contextMigrationV2 = migrateFullContextV2(this.state);
-          if (legacyCtx.staleSessions > 0 || legacyCtx.unstamped > 0 || Number(saved.contextSchema) !== FULL_CONTEXT_SCHEMA) migrated = true;
+          if (legacyCtx.staleSessions > 0 || legacyCtx.unstamped > 0 || Number(saved.contextSchema) !== FULL_CONTEXT_SCHEMA)
+            migrated = true;
         }
       }
     }
@@ -2141,7 +2455,10 @@ export class StateStore {
    */
   writeCleanupBackup(dest) {
     if (fs.existsSync(dest)) return;
-    if (this.storage !== "sqlite") { fs.copyFileSync(this.statePath, dest); return; }
+    if (this.storage !== "sqlite") {
+      fs.copyFileSync(this.statePath, dest);
+      return;
+    }
     const tmp = `${dest}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
     try {
       this.db.exec(`VACUUM INTO '${tmp.replace(/'/g, "''")}'`);
@@ -2161,17 +2478,31 @@ export class StateStore {
   syncShellSettings() {
     const key = JSON.stringify(shellSettingsOf(this.state.settings));
     if (key === this.shellSettingsKey && fs.existsSync(path.join(this.dataDir, SHELL_SETTINGS_FILE))) return;
-    try { writeShellSettingsAtomic(this.dataDir, this.state.settings); this.shellSettingsKey = key; } catch { this.shellSettingsKey = null; }
+    try {
+      writeShellSettingsAtomic(this.dataDir, this.state.settings);
+      this.shellSettingsKey = key;
+    } catch {
+      this.shellSettingsKey = null;
+    }
   }
 
   /** Mark workers left "working" by a previous session as stopped. Returns how many were reset. */
   resetStaleWorkers(reason = "Interrupted by shutdown") {
-    let n = 0; const now = Date.now();
+    let n = 0;
+    const now = Date.now();
     for (const w of this.state.workers) {
-      if (w && STALE_WORKER_STATUSES.includes(w.status)) { w.status = "stopped"; w.error = reason; w.endedAt = w.endedAt || now; w.updatedAt = now; n++; }
+      if (w && STALE_WORKER_STATUSES.includes(w.status)) {
+        w.status = "stopped";
+        w.error = reason;
+        w.endedAt = w.endedAt || now;
+        w.updatedAt = now;
+        n++;
+      }
     }
     // v1.2.34: a step checklist cut off by the shutdown stops spinning
-    for (const list of Object.values(this.state.messages || {})) for (const m of Array.isArray(list) ? list : []) if (m?.meta?.stepChecklist?.live) m.meta.stepChecklist = settleChecklist(m.meta.stepChecklist);
+    for (const list of Object.values(this.state.messages || {}))
+      for (const m of Array.isArray(list) ? list : [])
+        if (m?.meta?.stepChecklist?.live) m.meta.stepChecklist = settleChecklist(m.meta.stepChecklist);
     this.recovery.staleWorkersReset += n;
     return n;
   }
@@ -2188,7 +2519,12 @@ export class StateStore {
   setWorkTimers(next, { rollback = false } = {}) {
     const prev = this.state.settings.workTimers;
     this.state.settings.workTimers = normalizeWorkTimers(next);
-    try { this.saveRows({ kv: ["settings"] }); } catch (e) { if (rollback) this.state.settings.workTimers = prev; throw e; } // DAT-06: one kv row
+    try {
+      this.saveRows({ kv: ["settings"] });
+    } catch (e) {
+      if (rollback) this.state.settings.workTimers = prev;
+      throw e;
+    } // DAT-06: one kv row
     return this.getWorkTimers();
   }
 
@@ -2199,7 +2535,12 @@ export class StateStore {
     const next = normalizeContextSettings(patch, this.getContextSettings());
     const prev = this.state.settings.context;
     this.state.settings.context = next;
-    try { this.saveRows({ kv: ["settings"] }); } catch (e) { this.state.settings.context = prev; throw e; }
+    try {
+      this.saveRows({ kv: ["settings"] });
+    } catch (e) {
+      this.state.settings.context = prev;
+      throw e;
+    }
     this.emit("settings", { context: next });
     return { ...next };
   }
@@ -2233,7 +2574,12 @@ export class StateStore {
   setBrowserApprovals(next) {
     const prev = this.state.settings.browserApprovals;
     this.state.settings.browserApprovals = normalizeBrowserApprovals(next);
-    try { this.saveRows({ kv: ["settings"] }); } catch (e) { this.state.settings.browserApprovals = prev; throw e; }
+    try {
+      this.saveRows({ kv: ["settings"] });
+    } catch (e) {
+      this.state.settings.browserApprovals = prev;
+      throw e;
+    }
     this.emit("settings", { browserApprovals: this.getBrowserApprovals() });
     return this.getBrowserApprovals();
   }
@@ -2253,7 +2599,11 @@ export class StateStore {
   set saveDirty(v) { this.dirtyFull = Boolean(v); }
 
   clearDirtyRows() {
-    this.dirtyMessages.clear(); this.dirtyThreads.clear(); this.dirtyWorkers.clear(); this.dirtyKv.clear(); this.dirtyWorkerPrune = false;
+    this.dirtyMessages.clear();
+    this.dirtyThreads.clear();
+    this.dirtyWorkers.clear();
+    this.dirtyKv.clear();
+    this.dirtyWorkerPrune = false;
   }
 
   /**
@@ -2262,7 +2612,10 @@ export class StateStore {
    * `beforeCommit(db)` (SQLite only) runs inside the same transaction, so its changes commit or roll back with the state.
    */
   save({ beforeCommit = null } = {}) {
-    if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
     this.dirtyFull = false;
     this.clearDirtyRows(); // a whole-state write covers every pending row
     const diskState = { ...this.state, workers: (this.state.workers || []).map(compactWorkerForDisk) };
@@ -2271,7 +2624,10 @@ export class StateStore {
         if (!this.db) throw new Error("state store is closed");
         const db = this.db;
         // writeFullState() owns its transaction, so extra work joins it right before its COMMIT
-        const target = beforeCommit ? { prepare: (sql) => db.prepare(sql), exec: (sql) => { if (sql === "COMMIT") beforeCommit(db); return db.exec(sql); } } : db;
+        const target = beforeCommit ? { prepare: (sql) => db.prepare(sql), exec: (sql) => {
+          if (sql === "COMMIT") beforeCommit(db);
+          return db.exec(sql);
+        } } : db;
         writeFullState(target, JSON.parse(JSON.stringify(diskState)));
         this.dbTableKeys = null;
       } else writeStateJsonAtomic(this.statePath, diskState);
@@ -2293,7 +2649,10 @@ export class StateStore {
 
   /** v2.4.2 (DAT-06): persist just these rows now (SQLite), or the whole state (JSON mode). Throws on failure. */
   saveRows(spec) {
-    if (this.storage !== "sqlite") { this.save(); return; }
+    if (this.storage !== "sqlite") {
+      this.save();
+      return;
+    }
     this.markRows(spec);
     this.persistDirty();
   }
@@ -2302,7 +2661,10 @@ export class StateStore {
   scheduleRows(spec) {
     if (this.storage !== "sqlite") { this.scheduleSave(); return; }
     this.markRows(spec);
-    if (this.saveDebounceMs <= 0) { this.persistDirty(); return; }
+    if (this.saveDebounceMs <= 0) {
+      this.persistDirty();
+      return;
+    }
     this.armSaveTimer();
   }
 
@@ -2311,15 +2673,24 @@ export class StateStore {
    * Falls back to the whole-state save() when one is already due or the database has no table layout yet.
    */
   persistDirty() {
-    if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
-    if (this.dirtyFull || this.storage !== "sqlite") { this.save(); return; }
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    if (this.dirtyFull || this.storage !== "sqlite") {
+      this.save();
+      return;
+    }
     if (!this.saveDirty) return;
     if (!this.db) throw new Error("state store is closed");
     if (!this.dbTableKeys) this.dbTableKeys = tableBackedKeys(this.db);
     const need = [...(this.dirtyMessages.size ? ["messages"] : []), ...(this.dirtyThreads.size || this.dirtyMessages.size ? ["threads"] : []), ...(this.dirtyWorkers.size || this.dirtyWorkerPrune ? ["workers"] : [])];
     const tableShapedNow = (k) => (k === "messages" ? isPlainObject(this.state.messages) : Array.isArray(this.state[k]));
     const layoutOk = need.every((k) => this.dbTableKeys.has(k) && tableShapedNow(k)) && ![...this.dirtyKv].some((k) => ["projects", "threads", "workers", "messages"].includes(k));
-    if (!layoutOk) { this.save(); return; }
+    if (!layoutOk) {
+      this.save();
+      return;
+    }
     const messages = [];
     for (const { threadId, id } of this.dirtyMessages.values()) {
       const list = this.state.messages[threadId];
@@ -2362,7 +2733,10 @@ export class StateStore {
   /** Coalesce rapid non-transition disk writes into one whole-state flush (JSON mode). */
   scheduleSave() {
     this.dirtyFull = true;
-    if (this.saveDebounceMs <= 0) { this.save(); return; }
+    if (this.saveDebounceMs <= 0) {
+      this.save();
+      return;
+    }
     this.armSaveTimer();
   }
 
@@ -2371,7 +2745,10 @@ export class StateStore {
    * pending changed row in one transaction. Nothing waiting is ever dropped.
    */
   flush() {
-    if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
     if (this.dirtyFull) this.save();
     else if (this.saveDirty) this.persistDirty();
   }
@@ -2406,14 +2783,20 @@ export class StateStore {
   /** v2.6.0: the Studio rows of this database (null in JSON mode: Studio needs SQLite). */
   get studioStore() {
     if (this.storage !== "sqlite" || !this.db) return null;
-    if (this.studioDb !== this.db) { this.studioDb = this.db; this.studioRows = createStudioStore(this.db, { dataDir: this.dataDir }); }
+    if (this.studioDb !== this.db) {
+      this.studioDb = this.db;
+      this.studioRows = createStudioStore(this.db, { dataDir: this.dataDir });
+    }
     return this.studioRows;
   }
 
   /** v2.9.0: the production contract tables of this database (null in JSON mode: no contract, every project is a legacy one). */
   get methodStore() {
     if (this.storage !== "sqlite" || !this.db) return null;
-    if (this.methodDb !== this.db) { this.methodDb = this.db; this.methodRows = createMethodStore(this.db); }
+    if (this.methodDb !== this.db) {
+      this.methodDb = this.db;
+      this.methodRows = createMethodStore(this.db);
+    }
     return this.methodRows;
   }
 
@@ -2455,7 +2838,12 @@ export class StateStore {
     const prev = this.state.quotaPaused;
     if (JSON.stringify(next) === JSON.stringify(prev || {})) return next;
     this.state.quotaPaused = next;
-    try { this.saveRows({ kv: ["quotaPaused"] }); } catch (e) { this.state.quotaPaused = prev; throw e; }
+    try {
+      this.saveRows({ kv: ["quotaPaused"] });
+    } catch (e) {
+      this.state.quotaPaused = prev;
+      throw e;
+    }
     return next;
   }
 
@@ -2467,7 +2855,12 @@ export class StateStore {
     const next = normalizeUpdateResume(payload, this.state.threads);
     const prev = this.state.updateResume;
     if (next) this.state.updateResume = next; else delete this.state.updateResume;
-    try { this.save(); } catch (e) { if (prev) this.state.updateResume = prev; else delete this.state.updateResume; throw e; }
+    try {
+      this.save();
+    } catch (e) {
+      if (prev) this.state.updateResume = prev; else delete this.state.updateResume;
+      throw e;
+    }
     return next;
   }
 
@@ -2487,7 +2880,12 @@ export class StateStore {
     const raw = this.state.updateResume;
     const p = normalizeUpdateResume(raw, this.state.threads);
     delete this.state.updateResume;
-    try { this.save(); } catch (e) { this.state.updateResume = raw; return { payload: null, error: String(e?.message || e) }; }
+    try {
+      this.save();
+    } catch (e) {
+      this.state.updateResume = raw;
+      return { payload: null, error: String(e?.message || e) };
+    }
     if (!p) return { payload: null };
     if (now - p.at > UPDATE_RESUME_MAX_AGE_MS) return { payload: null, expired: true };
     return { payload: p };
@@ -2496,7 +2894,8 @@ export class StateStore {
   emit(type, data) {
     // v2.6.0: the UI never hears about a hidden department thread (its panel reloads on studio_update instead)
     if (type === "thread" && data?.kind === "dept") return;
-    if ((type === "message" || type === "message_meta") && data?.threadId && this.getThread(data.threadId)?.kind === "dept") return;
+    if ((type === "message" || type === "message_meta") && data?.threadId && this.getThread(data.threadId)?.kind === "dept")
+      return;
     try { this.onChange(type, data); } catch { /* listener error */ }
   }
 
@@ -2557,7 +2956,12 @@ export class StateStore {
     const run = next == null ? null : normalizePlanRun({ ...next, updatedAt: Date.now() }, projectId);
     if (run) map[projectId] = run; else delete map[projectId];
     this.state.planRuns = map;
-    try { this.saveRows({ kv: ["planRuns"] }); } catch (e) { this.state.planRuns = prev; throw e; }
+    try {
+      this.saveRows({ kv: ["planRuns"] });
+    } catch (e) {
+      this.state.planRuns = prev;
+      throw e;
+    }
     this.emit("plan_run", { projectId, planRun: run });
     return run;
   }
@@ -2568,8 +2972,15 @@ export class StateStore {
     let changed = false;
     for (const [pid, r] of Object.entries(runs)) {
       if (!r) continue;
-      if (protocol === "end_now" && (r.active || PLAN_RUN_ARMED.includes(r.status) || r.status === "paused")) { delete runs[pid]; changed = true; this.emit("plan_run", { projectId: pid, planRun: null }); }
-      else if (protocol === "wind_down" && r.active && PLAN_RUN_ARMED.includes(r.status)) { runs[pid] = { ...r, status: "paused", reason: "Wind Down - click Start to continue", updatedAt: Date.now() }; changed = true; this.emit("plan_run", { projectId: pid, planRun: runs[pid] }); }
+      if (protocol === "end_now" && (r.active || PLAN_RUN_ARMED.includes(r.status) || r.status === "paused")) {
+        delete runs[pid];
+        changed = true;
+        this.emit("plan_run", { projectId: pid, planRun: null });
+      } else if (protocol === "wind_down" && r.active && PLAN_RUN_ARMED.includes(r.status)) {
+        runs[pid] = { ...r, status: "paused", reason: "Wind Down - click Start to continue", updatedAt: Date.now() };
+        changed = true;
+        this.emit("plan_run", { projectId: pid, planRun: runs[pid] });
+      }
     }
     return changed;
   }
@@ -2614,7 +3025,8 @@ export class StateStore {
     this.state.protocolUpdatedAt = now;
     this.applyProtocolToPlanRuns(protocol); // v2.3 WRK-12: persisted by the save below
     this.save();
-    if (this.syncOn) this.writeSwarmState({ protocol, protocolUpdatedAt: now, protocolReason: reason || "set from Hivemind Desktop" });
+    if (this.syncOn)
+      this.writeSwarmState({ protocol, protocolUpdatedAt: now, protocolReason: reason || "set from Hivemind Desktop" });
     this.protocolOverride = null; // persisted: the normal (local / shared file) source is authoritative again
     this.emit("protocol", { protocol });
     return protocol;
@@ -2638,9 +3050,13 @@ export class StateStore {
 
   /** v1.3.18 First-Time Setup: replace the whole routing order + priorities in one save (validated ids / prios). */
   applyRouting({ order, priorities } = {}) {
-    if (!Array.isArray(order) || !order.every((x) => typeof x === "string" && /^[\w:.-]{1,64}$/.test(x))) throw new Error("order must be a list of provider ids");
-    if (!priorities || typeof priorities !== "object" || Array.isArray(priorities)) throw new Error("priorities must be an object");
-    for (const [id, prio] of Object.entries(priorities)) if (!PRIOS.includes(prio) || !/^[\w:.-]{1,64}$/.test(id)) throw new Error(`unknown priority '${prio}' (use ${PRIOS.join(", ")})`);
+    if (!Array.isArray(order) || !order.every((x) => typeof x === "string" && /^[\w:.-]{1,64}$/.test(x)))
+      throw new Error("order must be a list of provider ids");
+    if (!priorities || typeof priorities !== "object" || Array.isArray(priorities))
+      throw new Error("priorities must be an object");
+    for (const [id, prio] of Object.entries(priorities))
+      if (!PRIOS.includes(prio) || !/^[\w:.-]{1,64}$/.test(id))
+        throw new Error(`unknown priority '${prio}' (use ${PRIOS.join(", ")})`);
     const clean = [...new Set(order)];
     for (const x of this.state.order) if (!clean.includes(x)) clean.push(x);
     this.state.order = clean;
@@ -2657,7 +3073,10 @@ export class StateStore {
     const localModel = "localModel" in patch ? normalizeLocalModel(patch.localModel) : null;
     const ui = normalizeUiSettings(patch, this.state.settings);
     // v1.2.18 Wave 4: smartRouting (boolean) + capabilityDefaults (full replace; { capability: null } entries reset)
-    if ("smartRouting" in patch) { if (typeof patch.smartRouting !== "boolean") throw new Error("smartRouting must be true or false"); ui.smartRouting = patch.smartRouting; }
+    if ("smartRouting" in patch) {
+      if (typeof patch.smartRouting !== "boolean") throw new Error("smartRouting must be true or false");
+      ui.smartRouting = patch.smartRouting;
+    }
     if ("capabilityDefaults" in patch) ui.capabilityDefaults = normalizeCapabilityDefaults(patch.capabilityDefaults);
     // v1.2.26 audit: capabilityDefaultsPatch merges onto the CURRENT server-side defaults ({ capability: null } resets one),
     // so a Settings window opened from a stale snapshot can never erase a "Remember my choice" saved a moment earlier.
@@ -2670,24 +3089,46 @@ export class StateStore {
       ui.capabilityDefaults = normalizeCapabilityDefaults(merged);
     }
     // v1.2.19: Tab-to-accept next-prompt suggestions on / off
-    if ("promptSuggestions" in patch) { if (typeof patch.promptSuggestions !== "boolean") throw new Error("promptSuggestions must be true or false"); ui.promptSuggestions = patch.promptSuggestions; }
+    if ("promptSuggestions" in patch) {
+      if (typeof patch.promptSuggestions !== "boolean") throw new Error("promptSuggestions must be true or false");
+      ui.promptSuggestions = patch.promptSuggestions;
+    }
     // v1.2.22: muted "Sign in needed" reminders (full replace; [] unmutes all)
-    if ("mutedSignInClis" in patch) ui.mutedSignInClis = normalizeMutedSignInClis(patch.mutedSignInClis, { strict: true });
+    if ("mutedSignInClis" in patch)
+      ui.mutedSignInClis = normalizeMutedSignInClis(patch.mutedSignInClis, { strict: true });
     // v1.2.28: per-seat Default model pins (full replace; {} = every seat follows the latest flagship)
     if ("modelPins" in patch) ui.modelPins = normalizeModelPins(patch.modelPins, { strict: true });
     // v2.5.0: CLI & Model Updates toggles (booleans only)
-    for (const k of ["autoRefreshModels", "autoReconcileLocal"]) if (k in patch) { if (typeof patch[k] !== "boolean") throw new Error(`${k} must be true or false`); ui[k] = patch[k]; }
+    for (const k of ["autoRefreshModels", "autoReconcileLocal"]) if (k in patch) {
+      if (typeof patch[k] !== "boolean") throw new Error(`${k} must be true or false`);
+      ui[k] = patch[k];
+    }
     // v1.2.29: per-seat Plan label overrides (full replace; {} = every seat shows its detected / default plan)
     if ("planLabels" in patch) ui.planLabels = normalizePlanLabels(patch.planLabels, { strict: true });
     // v1.2.30: Queen Bee quota protection toggle + per-task routing slots (merged per slot; { scout: null } resets it)
-    if ("autoDelegateReads" in patch) { if (typeof patch.autoDelegateReads !== "boolean") throw new Error("autoDelegateReads must be true or false"); ui.autoDelegateReads = patch.autoDelegateReads; }
-    for (const k of ["smartModelTiering", "specialtyRouting"]) if (k in patch) { if (typeof patch[k] !== "boolean") throw new Error(`${k} must be true or false`); ui[k] = patch[k]; } // v2.8.0
-    if ("fastCoordinatorEnabled" in patch) { if (typeof patch.fastCoordinatorEnabled !== "boolean") throw new Error("fastCoordinatorEnabled must be true or false"); ui.fastCoordinatorEnabled = patch.fastCoordinatorEnabled; }
-    if ("taskModels" in patch) ui.taskModels = normalizeTaskModels(patch.taskModels, { strict: true, base: this.state.settings.taskModels });
+    if ("autoDelegateReads" in patch) {
+      if (typeof patch.autoDelegateReads !== "boolean") throw new Error("autoDelegateReads must be true or false");
+      ui.autoDelegateReads = patch.autoDelegateReads;
+    }
+    for (const k of ["smartModelTiering", "specialtyRouting"]) if (k in patch) {
+      if (typeof patch[k] !== "boolean") throw new Error(`${k} must be true or false`);
+      ui[k] = patch[k];
+    } // v2.8.0
+    if ("fastCoordinatorEnabled" in patch) {
+      if (typeof patch.fastCoordinatorEnabled !== "boolean")
+        throw new Error("fastCoordinatorEnabled must be true or false");
+      ui.fastCoordinatorEnabled = patch.fastCoordinatorEnabled;
+    }
+    if ("taskModels" in patch)
+      ui.taskModels = normalizeTaskModels(patch.taskModels, { strict: true, base: this.state.settings.taskModels });
     // Offline spelling auto-correct toggle + personal dictionary (full replace or server-side add/remove merge)
-    if ("spellAutoCorrect" in patch) { if (typeof patch.spellAutoCorrect !== "boolean") throw new Error("spellAutoCorrect must be true or false"); ui.spellAutoCorrect = patch.spellAutoCorrect; }
+    if ("spellAutoCorrect" in patch) {
+      if (typeof patch.spellAutoCorrect !== "boolean") throw new Error("spellAutoCorrect must be true or false");
+      ui.spellAutoCorrect = patch.spellAutoCorrect;
+    }
     if ("spellCheck" in patch) { if (typeof patch.spellCheck !== "boolean") throw new Error("spellCheck must be true or false"); ui.spellCheck = patch.spellCheck; }
-    if ("spellDictionary" in patch) ui.spellDictionary = normalizeSpellDictionary(patch.spellDictionary, { strict: true });
+    if ("spellDictionary" in patch)
+      ui.spellDictionary = normalizeSpellDictionary(patch.spellDictionary, { strict: true });
     if ("spellDictionaryAdd" in patch) {
       const w = normalizeSpellWord(patch.spellDictionaryAdd);
       if (!w) throw new Error("spellDictionaryAdd must be a valid word");
@@ -2704,8 +3145,10 @@ export class StateStore {
     if ("spellLearned" in patch) ui.spellLearned = normalizeSpellLearned(patch.spellLearned, { strict: true });
     if ("spellLearnedSet" in patch) {
       const p = patch.spellLearnedSet;
-      const typo = normalizeSpellWord(p?.typo); const fix = normalizeSpellWord(p?.correction);
-      if (!typo || !fix || typo === fix) throw new Error("spellLearnedSet needs a typo and a different correction word");
+      const typo = normalizeSpellWord(p?.typo);
+      const fix = normalizeSpellWord(p?.correction);
+      if (!typo || !fix || typo === fix)
+        throw new Error("spellLearnedSet needs a typo and a different correction word");
       const cur = { ...(ui.spellLearned || this.state.settings.spellLearned || {}) };
       delete cur[typo];
       cur[typo] = fix;
@@ -2719,24 +3162,35 @@ export class StateStore {
       ui.spellLearned = cur;
     }
     // v2.3 Chat Links: per-file-type left-click action (merged per type; null resets one type; unknown types / actions rejected)
-    if ("linkClick" in patch) ui.linkClick = normalizeLinkClick(patch.linkClick, this.state.settings.linkClick, { strict: true });
-    if ("localImage" in patch) ui.localImage = normalizeLocalImageSettings(patch.localImage, this.state.settings.localImage, { strict: true }); // v2.8.4
+    if ("linkClick" in patch)
+      ui.linkClick = normalizeLinkClick(patch.linkClick, this.state.settings.linkClick, { strict: true });
+    if ("localImage" in patch)
+      ui.localImage = normalizeLocalImageSettings(patch.localImage, this.state.settings.localImage, { strict: true }); // v2.8.4
     // v1.2.30 backgrounds: global mode, folder slideshow (folder must exist); v1.3.x whole-zone overrides (null = follow global)
     if ("bgMode" in patch) ui.bgMode = normalizeBgMode(patch.bgMode);
     if ("bgSlideshow" in patch) ui.bgSlideshow = normalizeSlideshow(patch.bgSlideshow, this.state.settings.bgSlideshow);
     if ("panelBackgrounds" in patch) throw Object.assign(new Error("per-panel backgrounds were replaced by zone backgrounds: use zoneBackgrounds (left_sidebar, right_sidebar, main_chat)"), { status: 400 });
-    if ("zoneBackgrounds" in patch) ui.zoneBackgrounds = normalizeZoneBackgrounds(patch.zoneBackgrounds, this.state.settings.zoneBackgrounds);
+    if ("zoneBackgrounds" in patch)
+      ui.zoneBackgrounds = normalizeZoneBackgrounds(patch.zoneBackgrounds, this.state.settings.zoneBackgrounds);
     // v1.2.30 Chat -> Project -> Global: per-project / per-chat overrides (merged per id; null = follow the next level)
-    if ("projectBackgrounds" in patch) ui.projectBackgrounds = normalizeScopedBackgrounds(patch.projectBackgrounds, this.state.settings.projectBackgrounds, { label: "projectBackgrounds" });
-    if ("threadBackgrounds" in patch) ui.threadBackgrounds = normalizeScopedBackgrounds(patch.threadBackgrounds, this.state.settings.threadBackgrounds, { label: "threadBackgrounds" });
-    if (ui.bgMode === "slideshow" && !(ui.bgSlideshow || this.state.settings.bgSlideshow)?.folder) throw new Error("pick a slideshow folder first");
+    if ("projectBackgrounds" in patch)
+      ui.projectBackgrounds = normalizeScopedBackgrounds(patch.projectBackgrounds, this.state.settings.projectBackgrounds, { label: "projectBackgrounds" });
+    if ("threadBackgrounds" in patch)
+      ui.threadBackgrounds = normalizeScopedBackgrounds(patch.threadBackgrounds, this.state.settings.threadBackgrounds, { label: "threadBackgrounds" });
+    if (ui.bgMode === "slideshow" && !(ui.bgSlideshow || this.state.settings.bgSlideshow)?.folder)
+      throw new Error("pick a slideshow folder first");
     if ("cliOverrides" in patch) {
       const o = patch.cliOverrides;
-      if (!o || typeof o !== "object" || Array.isArray(o) || !Object.entries(o).every(([k, v]) => /^[a-z_]{1,32}$/.test(k) && typeof v === "string" && v.length < 1024)) throw new Error("cliOverrides must map cli names to path strings");
+      if (!o || typeof o !== "object" || Array.isArray(o) || !Object.entries(o).every(([k, v]) => /^[a-z_]{1,32}$/.test(k) && typeof v === "string" && v.length < 1024))
+        throw new Error("cliOverrides must map cli names to path strings");
       for (const [k, v] of Object.entries(o)) {
         const trimmed = v.trim();
-        if (!trimmed) { delete o[k]; continue; }
-        if (/[\0\r\n"%^&|<>!;\x60$]/.test(trimmed)) throw new Error(`cliOverrides.${k} contains unsafe shell metacharacters`);
+        if (!trimmed) {
+          delete o[k];
+          continue;
+        }
+        if (/[\0\r\n"%^&|<>!;\x60$]/.test(trimmed))
+          throw new Error(`cliOverrides.${k} contains unsafe shell metacharacters`);
         o[k] = trimmed;
       }
     }
@@ -2774,14 +3228,23 @@ export class StateStore {
 
   /** v1.2.5 opt-in GitHub Releases update check settings ({ check, repo }). */
   getUpdateSettings() {
-    try { return normalizeUpdateSettings({}, this.state.settings.updates || DEFAULT_UPDATE_SETTINGS); } catch { return { ...DEFAULT_UPDATE_SETTINGS }; }
+    try {
+      return normalizeUpdateSettings({}, this.state.settings.updates || DEFAULT_UPDATE_SETTINGS);
+    } catch {
+      return { ...DEFAULT_UPDATE_SETTINGS };
+    }
   }
 
   setUpdateSettings(patch = {}, opts = {}) {
     const next = normalizeUpdateSettings(patch, this.getUpdateSettings(), opts);
     const prev = this.state.settings.updates;
     this.state.settings.updates = next;
-    try { this.save(); } catch (e) { this.state.settings.updates = prev; throw e; }
+    try {
+      this.save();
+    } catch (e) {
+      this.state.settings.updates = prev;
+      throw e;
+    }
     this.emit("settings", this.state.settings);
     return next;
   }
@@ -2791,7 +3254,8 @@ export class StateStore {
    * ({ imagePath, imageVersion }) -> mode "image"; null clears it (back to the next level). Returns that scope's map.
    */
   setPanelBackgroundImage(panelId, meta, scope = "zone") {
-    if (!["zone", "project", "thread"].includes(scope)) throw Object.assign(new Error("scope must be zone, project or thread"), { status: 400 });
+    if (!["zone", "project", "thread"].includes(scope))
+      throw Object.assign(new Error("scope must be zone, project or thread"), { status: 400 });
     const key = scope === "project" ? "projectBackgrounds" : scope === "thread" ? "threadBackgrounds" : "zoneBackgrounds";
     const id = scope === "zone" ? bgZoneId(panelId) : (bgImageKey(scope, panelId) ? String(panelId) : null);
     if (!id) throw Object.assign(new Error(`unknown ${scope}`), { status: 400 });
@@ -2801,7 +3265,11 @@ export class StateStore {
     const cur = all[id] || {};
     if (meta) all[id] = { ...cur, mode: "image", imagePath: meta.imagePath, imageVersion: meta.imageVersion };
     else if (cur.mode === "image") delete all[id];
-    else if (all[id]) { all[id] = { ...cur }; delete all[id].imagePath; delete all[id].imageVersion; }
+    else if (all[id]) {
+      all[id] = { ...cur };
+      delete all[id].imagePath;
+      delete all[id].imageVersion;
+    }
     this.state.settings[key] = all;
     this.save();
     this.emit("settings", this.state.settings);
@@ -2827,7 +3295,8 @@ export class StateStore {
     const out = [];
     const seen = new Set();
     for (const item of raw) {
-      if (typeof item !== "string" || !item.trim() || /[\r\n]/.test(item)) throw new Error("each extra folder must be a single-line folder path");
+      if (typeof item !== "string" || !item.trim() || /[\r\n]/.test(item))
+        throw new Error("each extra folder must be a single-line folder path");
       const trimmed = item.trim();
       if (!fs.existsSync(trimmed) || !fs.statSync(trimmed).isDirectory()) throw new Error(`extra folder not found: ${trimmed}`);
       const abs = path.resolve(trimmed);
@@ -2847,18 +3316,27 @@ export class StateStore {
    * plannedPath and then overwritten wholesale through POST /api/planned/save.
    */
   normalizePlannedPath(raw, roots = []) {
-    if (typeof raw !== "string" || !raw.trim() || /[\r\n\0]/.test(raw)) throw Object.assign(new Error("plannedPath must be null or an existing .md file path"), { status: 400 });
+    if (typeof raw !== "string" || !raw.trim() || /[\r\n\0]/.test(raw))
+      throw Object.assign(new Error("plannedPath must be null or an existing .md file path"), { status: 400 });
     const abs = path.resolve(raw.trim());
     let st = null;
     try { st = fs.statSync(abs); } catch { st = null; }
-    if (!st || !st.isFile()) throw Object.assign(new Error("plannedPath must be null or an existing .md file path"), { status: 400 });
+    if (!st || !st.isFile())
+      throw Object.assign(new Error("plannedPath must be null or an existing .md file path"), { status: 400 });
     if (!/\.(?:md|markdown)$/i.test(abs)) throw Object.assign(new Error("plannedPath must be a Markdown (.md) file"), { status: 400 });
-    if (unsafePathShape(raw.trim(), { allowUnc: true }) || unsafePathShape(abs, { allowUnc: true })) throw Object.assign(new Error("plannedPath must be a plain local .md file path"), { status: 400 });
-    if (!roots.some((r) => r && folderInside(abs, r) && folderKey(abs) !== folderKey(r))) throw Object.assign(new Error("plannedPath must be inside the project folder or one of its extra folders"), { status: 400 });
+    if (unsafePathShape(raw.trim(), { allowUnc: true }) || unsafePathShape(abs, { allowUnc: true }))
+      throw Object.assign(new Error("plannedPath must be a plain local .md file path"), { status: 400 });
+    if (!roots.some((r) => r && folderInside(abs, r) && folderKey(abs) !== folderKey(r)))
+      throw Object.assign(new Error("plannedPath must be inside the project folder or one of its extra folders"), { status: 400 });
     // v1.2.26 audit R3: the REAL .md (junctions / symlinks resolved) must stay inside the REAL path of a root too
     const realMd = realFolderPath(abs);
-    if (!realMd || !roots.some((r) => { const rr = r && realFolderPath(r); return rr && folderInside(realMd, rr) && folderKey(realMd) !== folderKey(rr); })) throw Object.assign(new Error("plannedPath must be inside the project folder or one of its extra folders"), { status: 400 });
-    if (sensitiveFolderReason(path.dirname(abs), { dataDir: this.dataDir, extra: true })) throw Object.assign(new Error("plannedPath is in a protected folder"), { status: 400 });
+    if (!realMd || !roots.some((r) => {
+      const rr = r && realFolderPath(r);
+      return rr && folderInside(realMd, rr) && folderKey(realMd) !== folderKey(rr);
+    }))
+      throw Object.assign(new Error("plannedPath must be inside the project folder or one of its extra folders"), { status: 400 });
+    if (sensitiveFolderReason(path.dirname(abs), { dataDir: this.dataDir, extra: true }))
+      throw Object.assign(new Error("plannedPath is in a protected folder"), { status: 400 });
     return abs;
   }
 
@@ -2946,7 +3424,12 @@ export class StateStore {
     if ((t.nextSuggestion ?? null) === next) return next;
     const prev = t.nextSuggestion;
     t.nextSuggestion = next;
-    try { this.saveRows({ threads: [threadId] }); } catch (e) { t.nextSuggestion = prev; throw e; }
+    try {
+      this.saveRows({ threads: [threadId] });
+    } catch (e) {
+      t.nextSuggestion = prev;
+      throw e;
+    }
     this.emit("thread", t);
     return next;
   }
@@ -2959,7 +3442,8 @@ export class StateStore {
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("patch must be an object");
     const patch = {};
     if ("title" in body) {
-      if (typeof body.title !== "string" || !body.title.trim() || /[\r\n]/.test(body.title)) throw new Error("title must be a non-empty single line");
+      if (typeof body.title !== "string" || !body.title.trim() || /[\r\n]/.test(body.title))
+        throw new Error("title must be a non-empty single line");
       patch.title = body.title.trim().slice(0, 200);
       patch.titleCustomized = true; // v1.2.8: a user rename is never overwritten by Live Folder Sync / Re-scan
     }
@@ -2969,12 +3453,14 @@ export class StateStore {
       patch[k] = body[k];
     }
     if ("projectId" in body) {
-      if (body.projectId !== null && (typeof body.projectId !== "string" || !this.getProject(body.projectId))) throw new Error("unknown project");
+      if (body.projectId !== null && (typeof body.projectId !== "string" || !this.getProject(body.projectId)))
+        throw new Error("unknown project");
       patch.projectId = body.projectId;
     }
     // v1.2.6: pin a Direct model on this thread (null = back to 👑 Queen Bee / Hive mode)
     if ("directModel" in body) patch.directModel = normalizeDirectModel(body.directModel);
-    if (!Object.keys(patch).length) throw new Error("nothing to update (title, pinned, unread, archived, projectId or directModel)");
+    if (!Object.keys(patch).length)
+      throw new Error("nothing to update (title, pinned, unread, archived, projectId or directModel)");
     return this.updateThread(id, patch);
   }
 
@@ -2988,7 +3474,8 @@ export class StateStore {
     const all = this.getMessages(id);
     let upTo = all.length - 1;
     if (upToMessageIndex !== undefined && upToMessageIndex !== null) {
-      if (!Number.isInteger(upToMessageIndex) || upToMessageIndex < 0 || upToMessageIndex >= all.length) throw new Error(`upToMessageIndex must be an integer from 0 to ${Math.max(0, all.length - 1)}`);
+      if (!Number.isInteger(upToMessageIndex) || upToMessageIndex < 0 || upToMessageIndex >= all.length)
+        throw new Error(`upToMessageIndex must be an integer from 0 to ${Math.max(0, all.length - 1)}`);
       upTo = upToMessageIndex;
     }
     const now = Date.now();
@@ -2998,7 +3485,9 @@ export class StateStore {
       ...(src.importedFrom ? { importedFrom: src.importedFrom } : {}),
     };
     const list = all.slice(0, upTo + 1).map((m) => ({ ...m, id: newId("msg"), threadId: t.id, meta: m.meta && typeof m.meta === "object" ? structuredClone(m.meta) : {} }));
-    for (const m of list) if (m.meta.stepChecklist) m.meta.stepChecklist = settleChecklist(m.meta.stepChecklist); // v1.2.34: the running bees belong to the original
+    for (const m of list)
+      if (m.meta.stepChecklist)
+        m.meta.stepChecklist = settleChecklist(m.meta.stepChecklist); // v1.2.34: the running bees belong to the original
     this.state.threads.push(t);
     this.state.messages[t.id] = list;
     try { this.save(); } catch (e) {
@@ -3049,7 +3538,8 @@ export class StateStore {
   assignThreadToProject(id, { path: folderPath } = {}) {
     const src = this.getThread(id);
     if (!src) throw Object.assign(new Error("unknown thread"), { status: 404 });
-    if (typeof folderPath !== "string" || !folderPath.trim()) throw Object.assign(new Error("path must be a folder path"), { status: 400 });
+    if (typeof folderPath !== "string" || !folderPath.trim())
+      throw Object.assign(new Error("path must be a folder path"), { status: 400 });
     const dir = folderPath.trim();
     let isDir = false;
     try { isDir = fs.statSync(dir).isDirectory(); } catch { isDir = false; }
@@ -3059,12 +3549,21 @@ export class StateStore {
     let project = this.state.projects.find((x) => String(x.path).toLowerCase() === abs.toLowerCase()) || null;
     const createdProject = !project;
     if (!project) project = this.addProject({ name: path.basename(abs) || abs, path: abs }, { save: false });
-    let thread; let copied = false;
+    let thread;
+    let copied = false;
     if (!src.importedFrom) {
       const prevProject = src.projectId;
-      src.projectId = project.id; src.updatedAt = Date.now();
+      src.projectId = project.id;
+      src.updatedAt = Date.now();
       this.state.activeProjectId = project.id;
-      try { this.save(); } catch (e) { src.projectId = prevProject; this.state.projects = before.projects; this.state.activeProjectId = before.active; throw e; }
+      try {
+        this.save();
+      } catch (e) {
+        src.projectId = prevProject;
+        this.state.projects = before.projects;
+        this.state.activeProjectId = before.active;
+        throw e;
+      }
       thread = src;
     } else {
       const now = Date.now();
@@ -3079,7 +3578,8 @@ export class StateStore {
       try { this.save(); } catch (e) {
         this.state.threads = this.state.threads.filter((x) => x.id !== thread.id);
         delete this.state.messages[thread.id];
-        this.state.projects = before.projects; this.state.activeProjectId = before.active;
+        this.state.projects = before.projects;
+        this.state.activeProjectId = before.active;
         throw e;
       }
       copied = true;
@@ -3095,11 +3595,15 @@ export class StateStore {
     if (!t) throw Object.assign(new Error("unknown thread"), { status: 404 });
     const msgs = this.state.messages[id];
     const qp = this.state.quotaPaused?.[id];
-    const bgs = this.state.settings.threadBackgrounds; const bg = bgs?.[id]; // v1.2.30: its chat background goes too
+    const bgs = this.state.settings.threadBackgrounds;
+    const bg = bgs?.[id]; // v1.2.30: its chat background goes too
     this.state.threads = this.state.threads.filter((x) => x.id !== id);
     delete this.state.messages[id];
     if (qp !== undefined && this.state.quotaPaused) delete this.state.quotaPaused[id];
-    if (bg) { this.state.settings.threadBackgrounds = { ...bgs }; delete this.state.settings.threadBackgrounds[id]; }
+    if (bg) {
+      this.state.settings.threadBackgrounds = { ...bgs };
+      delete this.state.settings.threadBackgrounds[id];
+    }
     try { this.save({ beforeCommit: (db) => db.prepare("DELETE FROM compacted_archives WHERE thread_id = ?").run(String(id)) }); } catch (e) {
       this.state.threads.push(t);
       if (msgs) this.state.messages[id] = msgs;
@@ -3120,7 +3624,8 @@ export class StateStore {
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("patch must be an object");
     const patch = {};
     if ("name" in body) {
-      if (typeof body.name !== "string" || !body.name.trim() || /[\r\n]/.test(body.name)) throw new Error("name must be a non-empty single line");
+      if (typeof body.name !== "string" || !body.name.trim() || /[\r\n]/.test(body.name))
+        throw new Error("name must be a non-empty single line");
       patch.name = body.name.trim().slice(0, 120);
     }
     if ("pinned" in body) {
@@ -3130,7 +3635,10 @@ export class StateStore {
     if ("extraFolders" in body) {
       patch.extraFolders = this.normalizeExtraFolders(body.extraFolders, p.path);
       if (!("plannedPath" in body) && !p.plannedPath) {
-        for (const f of patch.extraFolders) if (fs.existsSync(path.join(f, "planned.md"))) { patch.plannedPath = path.join(f, "planned.md"); break; }
+        for (const f of patch.extraFolders) if (fs.existsSync(path.join(f, "planned.md"))) {
+          patch.plannedPath = path.join(f, "planned.md");
+          break;
+        }
       }
     }
     if ("plannedPath" in body) {
@@ -3139,13 +3647,22 @@ export class StateStore {
     } else if ("extraFolders" in body && p.plannedPath && !folderInside(p.plannedPath, p.path) && !patch.extraFolders.some((f) => folderInside(p.plannedPath, f))) {
       // the plan file lived in an extra folder that was just removed: forget it (it would no longer be a granted folder)
       patch.plannedPath = null;
-      for (const f of patch.extraFolders) if (fs.existsSync(path.join(f, "planned.md"))) { patch.plannedPath = path.join(f, "planned.md"); break; }
+      for (const f of patch.extraFolders) if (fs.existsSync(path.join(f, "planned.md"))) {
+        patch.plannedPath = path.join(f, "planned.md");
+        break;
+      }
     }
     if ("studio" in body) patch.studio = normalizeProjectStudio(body.studio, { prev: p.studio, strict: true });
     if (!Object.keys(patch).length) throw new Error("nothing to update (name, pinned, extraFolders or plannedPath)");
     const previous = { ...p };
     Object.assign(p, patch);
-    try { this.save(); } catch (e) { for (const k of Object.keys(p)) delete p[k]; Object.assign(p, previous); throw e; }
+    try {
+      this.save();
+    } catch (e) {
+      for (const k of Object.keys(p)) delete p[k];
+      Object.assign(p, previous);
+      throw e;
+    }
     this.emit("project", p);
     return p;
   }
@@ -3158,13 +3675,18 @@ export class StateStore {
     const p = this.getProject(id);
     if (!p) throw Object.assign(new Error("unknown project"), { status: 404 });
     const before = { projects: [...this.state.projects], active: this.state.activeProjectId, threads: this.state.threads.filter((t) => t.projectId === id).map((t) => t.id) };
-    const bgs = this.state.settings.projectBackgrounds; const bg = bgs?.[id]; // v1.2.30: its project background goes too
+    const bgs = this.state.settings.projectBackgrounds;
+    const bg = bgs?.[id]; // v1.2.30: its project background goes too
     this.state.projects = this.state.projects.filter((x) => x.id !== id);
     for (const t of this.state.threads) if (t.projectId === id) t.projectId = null;
     if (this.state.activeProjectId === id) this.state.activeProjectId = this.state.projects[0]?.id || null;
-    if (bg) { this.state.settings.projectBackgrounds = { ...bgs }; delete this.state.settings.projectBackgrounds[id]; }
+    if (bg) {
+      this.state.settings.projectBackgrounds = { ...bgs };
+      delete this.state.settings.projectBackgrounds[id];
+    }
     try { this.save(); } catch (e) {
-      this.state.projects = before.projects; this.state.activeProjectId = before.active;
+      this.state.projects = before.projects;
+      this.state.activeProjectId = before.active;
       for (const t of this.state.threads) if (before.threads.includes(t.id)) t.projectId = id;
       if (bg) this.state.settings.projectBackgrounds = bgs;
       throw e;
@@ -3207,7 +3729,10 @@ export class StateStore {
     const list = importedMessageList(t, messages, now);
     // v1.2.3: real chat times (first / last turn), so the sidebar's CLI groups sort by when the chat really happened.
     const ats = list.map((m) => m.at).filter((x) => Number.isFinite(x) && x > 0);
-    if (ats.length) { t.createdAt = Math.min(...ats); t.updatedAt = Math.max(...ats); }
+    if (ats.length) {
+      t.createdAt = Math.min(...ats);
+      t.updatedAt = Math.max(...ats);
+    }
     this.state.threads.push(t);
     this.state.messages[t.id] = list;
     if (save) this.save();
@@ -3232,7 +3757,10 @@ export class StateStore {
     const list = importedMessageList(t, chat.messages, now);
     if (!list.length) return false;
     this.state.messages[t.id] = list;
-    if (chat.title && !keepTitle && !t.titleCustomized) { t.title = String(chat.title).slice(0, 200); t.syncedTitle = t.title; }
+    if (chat.title && !keepTitle && !t.titleCustomized) {
+      t.title = String(chat.title).slice(0, 200);
+      t.syncedTitle = t.title;
+    }
     const ats = list.map((m) => m.at).filter((x) => Number.isFinite(x) && x > 0);
     if (ats.length) t.updatedAt = Math.max(...ats);
     if (save) this.save();
@@ -3275,10 +3803,15 @@ export class StateStore {
    */
   getLiveSyncConfig() {
     const saved = this.state.settings.liveSync;
-    if (saved && typeof saved === "object") { try { return { ...normalizeLiveSync({}, saved), explicit: true }; } catch { /* derived below */ } }
+    if (saved && typeof saved === "object") {
+      try { return { ...normalizeLiveSync({}, saved), explicit: true }; } catch { /* derived below */ }
+    }
     const on = new Set();
     for (const s of this.state.setupPreset?.chatImport?.sources || []) if (IMPORT_SOURCES.includes(s)) on.add(s);
-    for (const t of this.state.threads) { const src = t?.importedKey ? String(t.importedKey).slice(0, String(t.importedKey).indexOf(":")) : ""; if (IMPORT_SOURCES.includes(src)) on.add(src); }
+    for (const t of this.state.threads) {
+      const src = t?.importedKey ? String(t.importedKey).slice(0, String(t.importedKey).indexOf(":")) : "";
+      if (IMPORT_SOURCES.includes(src)) on.add(src);
+    }
     const dirs = this.getChatImportDirs();
     for (const s of IMPORT_SOURCES) if (dirs[s]) on.add(s);
     return { enabled: true, sources: Object.fromEntries(IMPORT_SOURCES.map((s) => [s, on.has(s)])), explicit: false };
@@ -3290,7 +3823,12 @@ export class StateStore {
     const next = normalizeLiveSync(patch, cur);
     const prev = this.state.settings.liveSync;
     this.state.settings.liveSync = next;
-    try { this.save(); } catch (e) { if (prev === undefined) delete this.state.settings.liveSync; else this.state.settings.liveSync = prev; throw e; }
+    try {
+      this.save();
+    } catch (e) {
+      if (prev === undefined) delete this.state.settings.liveSync; else this.state.settings.liveSync = prev;
+      throw e;
+    }
     this.emit("settings", { liveSync: next });
     return { ...next, explicit: true };
   }
@@ -3300,7 +3838,12 @@ export class StateStore {
     const next = normalizeChatImportDirs(patch, this.state.settings.chatImportDirs);
     const prev = this.state.settings.chatImportDirs;
     this.state.settings.chatImportDirs = next;
-    try { this.save(); } catch (e) { this.state.settings.chatImportDirs = prev; throw e; }
+    try {
+      this.save();
+    } catch (e) {
+      this.state.settings.chatImportDirs = prev;
+      throw e;
+    }
     this.emit("settings", { chatImportDirs: next });
     return { ...next };
   }
@@ -3333,9 +3876,13 @@ export class StateStore {
     let titled = false;
     const diskTitle = typeof chat.title === "string" && chat.title.trim() ? chat.title.trim().slice(0, 200) : null;
     if (diskTitle) {
-      if (typeof t.syncedTitle !== "string") t.syncedTitle = diskTitle; // pre-1.2.8 thread: adopt as baseline, never retitle
+      if (typeof t.syncedTitle !== "string")
+        t.syncedTitle = diskTitle; // pre-1.2.8 thread: adopt as baseline, never retitle
       if (diskTitle !== t.syncedTitle) {
-        if (!t.titleCustomized && t.title === t.syncedTitle) { t.title = diskTitle; titled = true; }
+        if (!t.titleCustomized && t.title === t.syncedTitle) {
+          t.title = diskTitle;
+          titled = true;
+        }
         t.syncedTitle = diskTitle;
       }
     }
@@ -3366,12 +3913,18 @@ export class StateStore {
     // v1.2.7: the first user message of a "New chat" names the thread (never touches imported / renamed threads)
     if (role === "user" && !t.importedKey && isPlaceholderTitle(t.title) && !list.some((m) => m.role === "user")) {
       const title = autoTitleFrom(msg.text);
-      if (title) { t.title = title; this.emit("thread", t); }
+      if (title) {
+        t.title = title;
+        this.emit("thread", t);
+      }
     }
     list.push(msg);
     t.updatedAt = msg.at;
     // v1.2.19: the user moved on - the old next-prompt suggestion no longer applies
-    if (role === "user" && t.nextSuggestion != null) { t.nextSuggestion = null; this.emit("thread", t); }
+    if (role === "user" && t.nextSuggestion != null) {
+      t.nextSuggestion = null;
+      this.emit("thread", t);
+    }
     // v2.4.2 (DAT-06): O(1) - one message row + one thread header row, never a rewrite of every thread / message
     this.saveRows({ messages: [[threadId, msg.id]], threads: [threadId] });
     this.emit("message", msg);
@@ -3386,7 +3939,12 @@ export class StateStore {
     if (!msg) throw Object.assign(new Error("unknown message"), { status: 404 });
     const prev = msg.meta;
     msg.meta = { ...(msg.meta || {}), ...patch };
-    try { this.saveRows({ messages: [[threadId, messageId]] }); } catch (e) { msg.meta = prev; throw e; }
+    try {
+      this.saveRows({ messages: [[threadId, messageId]] });
+    } catch (e) {
+      msg.meta = prev;
+      throw e;
+    }
     this.emit("message_meta", { id: msg.id, threadId, meta: msg.meta });
     return msg;
   }
@@ -3397,13 +3955,19 @@ export class StateStore {
   queueHandoff(threadId) {
     this.handoffPending.add(threadId);
     if (this.handoffTimer) return;
-    this.handoffTimer = setTimeout(() => { this.handoffTimer = null; this.flushHandoffs(); }, this.handoffDelayMs);
+    this.handoffTimer = setTimeout(() => {
+      this.handoffTimer = null;
+      this.flushHandoffs();
+    }, this.handoffDelayMs);
     this.handoffTimer.unref?.();
   }
 
   /** Write every pending handoff now. Errors are swallowed per thread. Returns [{ threadId, ok, path?, error? }]. */
   flushHandoffs() {
-    if (this.handoffTimer) { clearTimeout(this.handoffTimer); this.handoffTimer = null; }
+    if (this.handoffTimer) {
+      clearTimeout(this.handoffTimer);
+      this.handoffTimer = null;
+    }
     const ids = [...this.handoffPending];
     this.handoffPending.clear();
     const out = [];
@@ -3466,7 +4030,13 @@ export class StateStore {
       // Ignore trailing user/system messages (the new prompt is persisted before runQueen), matching directResumeId().
       const list = this.getMessages(threadId);
       let lastReply = null;
-      for (let i = list.length - 1; i >= 0; i--) { const m = list[i]; if (m && m.role !== "user" && m.role !== "system") { lastReply = m; break; } }
+      for (let i = list.length - 1; i >= 0; i--) {
+        const m = list[i];
+        if (m && m.role !== "user" && m.role !== "system") {
+          lastReply = m;
+          break;
+        }
+      }
       if (!lastReply || lastReply.meta?.imported === true) return t.resumeSessionId;
     }
     return null;
@@ -3481,7 +4051,8 @@ export class StateStore {
     if (!t) throw Object.assign(new Error("unknown thread"), { status: 404 });
     if (t.pendingApproval) throw Object.assign(new Error("Resolve the pending plan first"), { status: 409 });
     const all = this.getMessages(threadId);
-    if (!Number.isInteger(index) || index < 0 || index >= all.length) throw new Error(`index must be an integer from 0 to ${Math.max(0, all.length - 1)}`);
+    if (!Number.isInteger(index) || index < 0 || index >= all.length)
+      throw new Error(`index must be an integer from 0 to ${Math.max(0, all.length - 1)}`);
     const orig = all[index];
     if (orig?.role !== "user") throw new Error("only a user message can be edited and resent");
     if (typeof text !== "string" || !text.trim()) throw new Error("text required");
@@ -3497,7 +4068,10 @@ export class StateStore {
     t.contextSchema = FULL_CONTEXT_SCHEMA;
     t.updatedAt = now;
     try { this.save(); } catch (e) {
-      this.state.messages[threadId] = prev.list; t.cliSessions = prev.cli; t.resumeSessionId = prev.resume; t.updatedAt = prev.updatedAt;
+      this.state.messages[threadId] = prev.list;
+      t.cliSessions = prev.cli;
+      t.resumeSessionId = prev.resume;
+      t.updatedAt = prev.updatedAt;
       this.unfreezeSync(t, prev.frozen);
       throw e;
     }
@@ -3527,8 +4101,14 @@ export class StateStore {
     if (!target) throw Object.assign(new Error("no fallback model was suggested for this run"), { status: 400 });
     if (typeof fallbackModel !== "string" || fallbackModel !== target) throw Object.assign(new Error("fallbackModel does not match the suggested model"), { status: 400 });
     let user = null;
-    for (let i = idx - 1; i >= 0; i--) { if (all[i]?.role === "user") { user = all[i]; break; } }
-    if (!user || !String(user.text || "").trim()) throw Object.assign(new Error("no prompt found for the failed run"), { status: 400 });
+    for (let i = idx - 1; i >= 0; i--) {
+      if (all[i]?.role === "user") {
+        user = all[i];
+        break;
+      }
+    }
+    if (!user || !String(user.text || "").trim())
+      throw Object.assign(new Error("no prompt found for the failed run"), { status: 400 });
     return { notice, info, user };
   }
 
@@ -3551,7 +4131,10 @@ export class StateStore {
    */
   freezeSync(t, now = Date.now()) {
     const prev = { syncFrozen: t.syncFrozen, syncCutoffAt: t.syncCutoffAt };
-    if (t.importedKey) { t.syncFrozen = true; t.syncCutoffAt = now; }
+    if (t.importedKey) {
+      t.syncFrozen = true;
+      t.syncCutoffAt = now;
+    }
     return prev;
   }
 
@@ -3745,35 +4328,57 @@ export function applyPlannedOps(plannedPath, payload, opts = {}) {
   const findItem = (match, checked) => {
     const re = checked ? /^(\s*[-*+]\s+)\[[xX]\](\s+)(.*)$/ : /^(\s*[-*+]\s+)\[ \](\s+)(.*)$/;
     const hits = [];
-    lines.forEach((l, i) => { const m = l.match(re); if (m && m[3].includes(match)) hits.push(i); });
+    lines.forEach((l, i) => {
+      const m = l.match(re);
+      if (m && m[3].includes(match)) hits.push(i);
+    });
     return hits;
   };
 
   for (const op of ops) {
     const kind = op?.op;
     if (kind === "tick" || kind === "untick") {
-      if (kind === "tick" && !signedOff) { result.skipped.push({ op, reason: "queenSignedOff is not true" }); continue; }
-      if (!op.match || typeof op.match !== "string") { result.skipped.push({ op, reason: "match text required" }); continue; }
+      if (kind === "tick" && !signedOff) {
+        result.skipped.push({ op, reason: "queenSignedOff is not true" });
+        continue;
+      }
+      if (!op.match || typeof op.match !== "string") {
+        result.skipped.push({ op, reason: "match text required" });
+        continue;
+      }
       const hits = findItem(op.match, kind === "untick");
-      if (hits.length !== 1) { result.skipped.push({ op, reason: hits.length ? `ambiguous (${hits.length} matches)` : "no matching item" }); continue; }
+      if (hits.length !== 1) {
+        result.skipped.push({ op, reason: hits.length ? `ambiguous (${hits.length} matches)` : "no matching item" });
+        continue;
+      }
       const i = hits[0];
       lines[i] = kind === "tick" ? lines[i].replace(/\[ \]/, "[x]") : lines[i].replace(/\[[xX]\]/, "[ ]");
       result.applied.push({ op, line: i + 1 });
     } else if (kind === "append_wave") {
-      if (!op.title || !Array.isArray(op.items)) { result.skipped.push({ op, reason: "title and items required" }); continue; }
+      if (!op.title || !Array.isArray(op.items)) {
+        result.skipped.push({ op, reason: "title and items required" });
+        continue;
+      }
       if (lines.length && lines[lines.length - 1].trim() !== "") lines.push("");
       lines.push(`## ${String(op.title).replace(/[\r\n]+/g, " ").trim()}`);
       for (const it of op.items) lines.push(`- [ ] ${String(it).replace(/[\r\n]+/g, " ").trim()}`);
       result.applied.push({ op });
     } else if (kind === "append_item") {
-      if (!op.text) { result.skipped.push({ op, reason: "text required" }); continue; }
+      if (!op.text) {
+        result.skipped.push({ op, reason: "text required" });
+        continue;
+      }
       const text = `- [ ] ${String(op.text).replace(/[\r\n]+/g, " ").trim()}`;
       if (op.heading) {
         const h = lines.findIndex((l) => /^#{1,6}\s/.test(l) && l.replace(/^#{1,6}\s+/, "").trim() === String(op.heading).trim());
-        if (h < 0) { result.skipped.push({ op, reason: "heading not found" }); continue; }
+        if (h < 0) {
+          result.skipped.push({ op, reason: "heading not found" });
+          continue;
+        }
         let j = h + 1;
         while (j < lines.length && !/^#{1,6}\s/.test(lines[j])) j++;
-        let k = j; while (k > h + 1 && lines[k - 1].trim() === "") k--;
+        let k = j;
+        while (k > h + 1 && lines[k - 1].trim() === "") k--;
         lines.splice(k, 0, text);
       } else {
         lines.push(text);
@@ -3795,8 +4400,10 @@ export function applyPlannedOps(plannedPath, payload, opts = {}) {
 
 /** v1.2.24: toggle one checkbox line (0-based index) in planned.md, preserving line endings and writing a .bak first. */
 export function togglePlannedLine(plannedPath, lineIndex, done, { expectText } = {}) {
-  if (!plannedPath || !fs.existsSync(plannedPath)) throw Object.assign(new Error("planned.md not found"), { status: 404 });
-  if (!Number.isInteger(lineIndex) || lineIndex < 0) throw Object.assign(new Error("line must be a non-negative integer"), { status: 400 });
+  if (!plannedPath || !fs.existsSync(plannedPath))
+    throw Object.assign(new Error("planned.md not found"), { status: 404 });
+  if (!Number.isInteger(lineIndex) || lineIndex < 0)
+    throw Object.assign(new Error("line must be a non-negative integer"), { status: 400 });
   if (typeof done !== "boolean") throw Object.assign(new Error("done must be true or false"), { status: 400 });
   const original = fs.readFileSync(plannedPath, "utf8");
   const eol = original.includes("\r\n") ? "\r\n" : "\n";
@@ -3808,7 +4415,8 @@ export function togglePlannedLine(plannedPath, lineIndex, done, { expectText } =
   const cm = /^\s*[-*+]\s+\[([ xX])\]\s+(.*)$/.exec(cur);
   if (!cm) throw Object.assign(new Error("selected line is not a checklist item"), { status: 400 });
   // v1.2.26 audit: the panel sends the item text it showed; lines shifted by a bee edit must not tick a neighbour
-  if (typeof expectText === "string" && cm[2].trim() !== expectText.trim()) throw Object.assign(new Error("planned.md changed on disk - reload the plan and try again"), { status: 409 });
+  if (typeof expectText === "string" && cm[2].trim() !== expectText.trim())
+    throw Object.assign(new Error("planned.md changed on disk - reload the plan and try again"), { status: 409 });
   lines[lineIndex] = done ? cur.replace(/\[[ xX]\]/, "[x]") : cur.replace(/\[[ xX]\]/, "[ ]");
   const next = lines.join(eol) + (trailing ? eol : "");
   if (next !== original) {
@@ -3840,12 +4448,18 @@ export function addPlannedItem(plannedPath, { waveTitle = "", text = "" } = {}) 
     h = lines.findIndex((l) => /^#{1,6}\s/.test(l) && l.replace(/^#{1,6}\s+/, "").trim().toLowerCase() === cleanWave.toLowerCase());
   } else {
     // Default to the last heading that already has checklist items (or the last heading overall)
-    for (let i = lines.length - 1; i >= 0; i--) { if (/^#{1,6}\s/.test(lines[i])) { h = i; break; } }
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (/^#{1,6}\s/.test(lines[i])) {
+        h = i;
+        break;
+      }
+    }
   }
   if (h >= 0) {
     let j = h + 1;
     while (j < lines.length && !/^#{1,6}\s/.test(lines[j])) j++;
-    let k = j; while (k > h + 1 && lines[k - 1].trim() === "") k--;
+    let k = j;
+    while (k > h + 1 && lines[k - 1].trim() === "") k--;
     lines.splice(k, 0, itemLine);
   } else {
     if (lines.length && lines[lines.length - 1].trim() !== "") lines.push("");
@@ -3863,12 +4477,14 @@ export function savePlannedText(plannedPath, content, { expectedRaw } = {}) {
   if (!plannedPath) throw Object.assign(new Error("active project required"), { status: 400 });
   if (typeof content !== "string") throw Object.assign(new Error("content must be text"), { status: 400 });
   if (content.includes("\0")) throw Object.assign(new Error("content contains invalid characters"), { status: 400 });
-  if (Buffer.byteLength(content, "utf8") > 512 * 1024) throw Object.assign(new Error("planned.md exceeds 512 KB limit"), { status: 413 });
+  if (Buffer.byteLength(content, "utf8") > 512 * 1024)
+    throw Object.assign(new Error("planned.md exceeds 512 KB limit"), { status: 413 });
   if (typeof expectedRaw === "string") {
     // v1.2.26 audit: optimistic concurrency - refuse to overwrite edits a bee (or another window) made since the editor opened
     let current = "";
     try { current = fs.readFileSync(plannedPath, "utf8"); } catch { current = ""; }
-    if (current !== expectedRaw && current.replace(/\r\n/g, "\n") !== expectedRaw.replace(/\r\n/g, "\n")) throw Object.assign(new Error("planned.md changed on disk since you opened the editor - copy your edits, reload and try again"), { status: 409 });
+    if (current !== expectedRaw && current.replace(/\r\n/g, "\n") !== expectedRaw.replace(/\r\n/g, "\n"))
+      throw Object.assign(new Error("planned.md changed on disk since you opened the editor - copy your edits, reload and try again"), { status: 409 });
   }
   if (fs.existsSync(plannedPath)) fs.copyFileSync(plannedPath, `${plannedPath}.bak`);
   writeFileAtomic(plannedPath, content);
