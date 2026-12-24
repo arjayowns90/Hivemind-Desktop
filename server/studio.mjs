@@ -19,12 +19,17 @@ import { createClimbArmory, createGitWorkspace, providerFamily, runEverBuzz, run
 import { runCheckCommand, runTrackedCommand } from "./hill_verify.mjs";
 import { git } from "./checkpoints.mjs";
 import { LEAD_NO_POPUP_RULE, NO_POPUP_RULES } from "./headless_rules.mjs";
+import { jsonEnd } from "./json_scan.mjs";
+import { OBLIGATION_ID_RE } from "./methods.mjs";
+import { describeHits, isAssetFile } from "./method_checks.mjs";
+import { productionGateOf } from "./production_gate.mjs";
+import { hashFiles } from "./proof_capture.mjs";
 import { hungRunFeedback } from "./run_watch.mjs";
-import { isScoutItem, pickForTask, pickLead, withRoutingPrefs } from "./router.mjs";
+import { isScoutItem, isToollessQueenRunner, pickForTask, pickLead, withRoutingPrefs } from "./router.mjs";
 import { effectiveSpecialty, normalizeSpecialty, specialtyChoices } from "./specialties.mjs";
 import { applyPlannedOps, normalizeProjectStudio } from "./state_store.mjs";
-import { effectiveAuditChanges, resolveOwner, scanRepoForSuggestions } from "./studio_ownership.mjs";
-import { STUDIO_ADDONS, STUDIO_ICON_PALETTE, STUDIO_PRESETS, buildDepartmentsFromPreset, createCustomDepartment } from "./studio_presets.mjs";
+import { detectGameEngine, effectiveAuditChanges, resolveOwner, scanRepoForSuggestions } from "./studio_ownership.mjs";
+import { STUDIO_ADDONS, STUDIO_ICON_PALETTE, STUDIO_PRESETS, buildDepartmentsFromPreset, createCustomDepartment, normalizeEngine, sharedPathsFor } from "./studio_presets.mjs";
 import { cleanOwns, normalizeOwnedPath, pathsOverlap } from "./wave_planner.mjs";
 
 export const STUDIO_MAX_TIER = 3;
@@ -56,7 +61,18 @@ const CLOSED_JOB = Object.freeze(["merged", "kept", "cancelled", "orphaned"]);
 /** One of these keeps a second job, and the next Start Work wave, from starting. */
 const HOLDING_JOB = Object.freeze([...RUNNING_JOB, ...PAUSED_JOB, "ready"]);
 const OPEN_TASK = Object.freeze(["queued", "working", "paused_on_restart"]);
-const LOST_TASK = Object.freeze(["failed", "blocked", "skipped", "cancelled"]);
+/** v2.9.0 (HST-12): "blocked_asset" = a picture task without a free generator, and the tasks that need it. Only they wait. */
+const LOST_TASK = Object.freeze(["failed", "blocked", "blocked_asset", "skipped", "cancelled"]);
+/** What a Lead may plan. Everything else becomes one of these, so no invented type ever reaches the router. */
+export const LEAD_TASK_TYPES = Object.freeze(["code", "test", "docs", "audit", "image_gen"]);
+const TASK_TYPE_ALIASES = Object.freeze({ tests: "test", doc: "docs", documentation: "docs", read: "audit", scout: "audit", review: "audit", image: "image_gen", images: "image_gen", art: "image_gen" });
+export const leadTaskType = (v) => { const t = typeof v === "string" ? v.trim().toLowerCase() : ""; return LEAD_TASK_TYPES.includes(t) ? t : Object.hasOwn(TASK_TYPE_ALIASES, t) ? TASK_TYPE_ALIASES[t] : "code"; };
+
+/** v2.9.0 (MTH-04): what a Lead is told when its job may only do part of the work. */
+const GATE_MODE_TEXT = Object.freeze({
+  read_only: "\n- The production gate is closed and this job is READ-ONLY: plan research and audits only. No task of this job can write.",
+  proof: "\n- The production gate is closed and this is a PROOF job: build only the smallest real example of the hardest case. The server limits the bee starts and the new asset files.",
+});
 
 const isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const oneLine = (s, max = 200) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
@@ -93,19 +109,6 @@ export function effortForAttempt(base, attempt) {
 
 // ------------------------------------------------------------------------------------------------ marker parsing
 
-/** End index (exclusive) of the JSON value that starts at `from`, or -1. Strings and escapes are respected. */
-function jsonEnd(text, from) {
-  let depth = 0; let inStr = false;
-  for (let i = from; i < text.length; i++) {
-    const c = text[i];
-    if (inStr) { if (c === "\\") i++; else if (c === '"') inStr = false; continue; }
-    if (c === '"') inStr = true;
-    else if (c === "{" || c === "[") depth++;
-    else if (c === "}" || c === "]") { depth--; if (!depth) return i + 1; }
-  }
-  return -1;
-}
-
 /**
  * Take every `MARKER:` + JSON section out of a reply. Only a marker at the start of a line counts, and only whitespace
  * or a code fence may stand between it and its JSON. -> { text (without those sections), values, error }
@@ -134,7 +137,11 @@ export function parseQueenDispatch(reply) {
   if (!r.values.length) return { text: r.text, entries: null, error: r.error };
   const entries = r.values.flatMap((v) => (Array.isArray(v) ? v : Array.isArray(v?.departments) ? v.departments : [v]))
     .filter((e) => isObj(e) && typeof (e.dept ?? e.deptId ?? e.department) === "string" && String(e.brief ?? e.task ?? "").trim())
-    .map((e) => ({ dept: String(e.dept ?? e.deptId ?? e.department).trim(), brief: String(e.brief ?? e.task).trim(), needs: strings(e.needs) }));
+    .map((e) => ({
+      dept: String(e.dept ?? e.deptId ?? e.department).trim(), brief: String(e.brief ?? e.task).trim(), needs: strings(e.needs),
+      // v2.9.0 (MTH-04): only a wish. The server decides what a closed production gate lets through, and it enforces the limits.
+      ...(typeof e.proof === "string" && OBLIGATION_ID_RE.test(e.proof) ? { proof: e.proof } : {}), ...(typeof e.method === "string" && OBLIGATION_ID_RE.test(e.method) ? { method: e.method } : {}), ...(e.readOnly === true ? { readOnly: true } : {}),
+    }));
   return { text: r.text, entries: entries.length ? entries : null, error: entries.length ? r.error : r.error || "DEPT_DISPATCH: no department with a brief" };
 }
 
@@ -149,9 +156,10 @@ export function parseLeadReply(reply) {
   const tasks = d.values.flatMap((v) => (Array.isArray(v) ? v : Array.isArray(v?.tasks) ? v.tasks : [v]))
     .filter((t) => isObj(t) && String(t.task ?? t.brief ?? "").trim()).slice(0, MAX_TASKS_PER_PLAN)
     .map((t) => ({
-      task: String(t.task ?? t.brief).trim(), name: oneLine(t.name, 60) || null, taskType: typeof t.taskType === "string" ? t.taskType : "code",
+      task: String(t.task ?? t.brief).trim(), name: oneLine(t.name, 60) || null, taskType: leadTaskType(t.taskType),
       owns: strings(t.owns), needs: strings(t.needs, 20), files: strings(t.files), readOnly: t.readOnly === true, effort: ["low", "medium", "high"].includes(t.effort) ? t.effort : null,
       provider: typeof t.provider === "string" && t.provider ? t.provider : null,
+      ...(typeof t.produces === "string" && OBLIGATION_ID_RE.test(t.produces.trim()) ? { produces: t.produces.trim() } : {}), // v2.9.0: the contract obligation this task delivers
     }));
   const sharedRequests = s.values.flat().filter((r) => isObj(r) && strings(r.paths).length && String(r.task ?? "").trim())
     .map((r) => ({ paths: strings(r.paths, 10), task: String(r.task).trim(), reason: oneLine(r.reason, 300) })).slice(0, 4);
@@ -270,6 +278,12 @@ export function detectSealChecks(cwd) {
   return { checks, skipped };
 }
 
+/** v2.9.0: the project's own checks plus the ones the user approved with the production contract, each command once. */
+export function sealChecksFor(cwd, approved = []) {
+  const found = detectSealChecks(cwd); const key = (c) => JSON.stringify([c.command.cmd, c.command.args || []]); const own = new Set(approved.map(key));
+  return { checks: [...approved, ...found.checks.filter((c) => !own.has(key(c)))], skipped: found.skipped };
+}
+
 /** Files that still hold an unresolved merge conflict. */
 export function findConflictMarkers(cwd, files) {
   const bad = [];
@@ -302,11 +316,13 @@ function mutex() {
 export function createStudio({
   store, orchestrator, registry, worktrees = null, snapshots = null, emit = () => {}, getRouterState = async () => ({ providers: {} }),
   queenProviderId = () => "fable", runCheck = runCheckCommand, now = Date.now, climbSummary = () => null, buzzSummary = () => null, proposeClimb = null,
+  prover = () => null, // v2.9.0: createProofService() of server/proof_capture.mjs; null = no pictures are taken
 }) {
   const live = new Map(); // jobId -> running context
   const locks = new Map(); // key -> mutex
   const lockFor = (key) => { if (!locks.has(key)) locks.set(key, mutex()); return locks.get(key); };
   const orch = () => orchestrator();
+  const gate = () => productionGateOf(store); // v2.9.0 (MTH-04): a project without a production contract passes everywhere
   const rows = () => store.studioStore || null;
   const needRows = () => rows() || (() => { throw httpError(409, "Hive Studio needs the SQLite database. This profile still runs in JSON mode."); })();
   const needProject = (id) => store.getProject(id) || (() => { throw httpError(404, "unknown project"); })();
@@ -364,6 +380,8 @@ export function createStudio({
       waxSeal: s.waxSeal || { status: "idle", summary: null, checkedAt: null }, pollenTotal: tasks.length, pollenDone: tasks.filter((t) => t.status === "done").length,
       snapshotId: s.snapshotId || null, integrationRef: job.integrationRef || null, integrationHead: s.integrationHead || null, outsideChanges: (s.outsideChanges || []).slice(0, 20), outsideCount: (s.outsideChanges || []).length, councilRunId: job.council?.runId || null, startedAt: s.startedAt || null,
       stopAfterCycle: Boolean(registry.get(job.id)?.stopAfterCycle),
+      ...(s.proofSeal ? { proofSeal: s.proofSeal } : {}), ...(s.gate ? { gate: s.gate } : {}),
+      ...(tasks.some((t) => t.status === "blocked_asset") ? { blockedAssets: tasks.filter((t) => t.status === "blocked_asset").slice(0, 20).map((t) => ({ taskId: t.id, resetsAt: s.blockedAssets?.[t.id]?.resetsAt || null, estimated: s.blockedAssets?.[t.id]?.estimated === true })) } : {}),
     };
   }
 
@@ -468,7 +486,7 @@ export function createStudio({
       // departments that finished before a restart are not in ctx.depts any more, but their launches still count
       byDept() { return { ...(job.spent?.byDept || {}), ...Object.fromEntries([...this.depts].map(([k, v]) => [k, v.launches])) }; },
       depts: new Map(), claims: new Map(), queued: new Set(), activeMs: job.spent?.activeMs || 0, since: now(), startedAt: job.spent?.startedAt || now(),
-      integration: job.spent?.integration || null, snapshotId: job.spent?.snapshotId || null, reports: job.spent?.reports || {}, outside: new Set(job.spent?.outsideChanges || []), notes: [], park: null, closed: false,
+      gateMode: job.spent?.gate?.mode || null, proof: job.spent?.gate?.pillarId || null, integration: job.spent?.integration || null, snapshotId: job.spent?.snapshotId || null, reports: job.spent?.reports || {}, makers: new Set(job.spent?.makers || []), blockedAssets: { ...(job.spent?.blockedAssets || {}) }, outside: new Set(job.spent?.outsideChanges || []), notes: [], park: null, closed: false,
     };
   }
   function setDept(ctx, deptId, patch) {
@@ -561,7 +579,7 @@ export function createStudio({
     } else {
       const cmp = await snapshots.compareSnapshot({ snapshotId });
       if (!cmp.ok) return { ok: false, files: [], violations: [], error: cmp.message || cmp.error || "the changes could not be compared" };
-      changedFiles = cmp.changedInOwns.map((c) => ({ path: c.relPath, afterHash: c.afterHash ?? null }));
+      changedFiles = cmp.changedInOwns.map((c) => ({ path: c.relPath, afterHash: c.afterHash ?? null, status: c.status }));
       outside = cmp.outsideChanges.map((c) => c.relPath);
     }
     const granted = new Set(grants);
@@ -571,7 +589,7 @@ export function createStudio({
       const bad = changedFiles.filter((c) => violations.some((v) => v.path === c.path));
       await snapshots.restoreSelectedFiles({ snapshotId, selectedPaths: bad.map((c) => c.path), expectedHashes: Object.fromEntries(bad.map((c) => [c.path, c.afterHash])) });
     }
-    return { ok: violations.length === 0, files: changedFiles.map((c) => c.path || c), violations, outside };
+    return { ok: violations.length === 0, files: changedFiles.map((c) => c.path || c), added: changedFiles.filter((c) => c.status === "A" || c.status === "added").map((c) => c.path), violations, outside };
   }
 
   function noteOutside(ctx, dept, outside) {
@@ -600,6 +618,44 @@ export function createStudio({
     return lockFor(`merge:${ctx.id}`)(() => worktrees.integrate({ fromBranch: wt.branch, intoBranch: ctx.integration.branch, root: ctx.project.path }));
   }
 
+  // ---------------------------------------------------------------------------------------------- production gate (v2.9.0)
+  /** MTH-04: may this one task start now? A task that cannot write always may. A proof task takes one start of the server's budget. */
+  function admitTask(ctx, dept, brief, readOnly) {
+    if (readOnly) return { ok: true, mode: "read_only" };
+    const a = gate().admit({ projectId: ctx.projectId, kind: "studio_task", paths: brief.sharedGrants?.length ? brief.sharedGrants : dept.owns, proof: ctx.proof ? { pillarId: ctx.proof } : null });
+    if (!a.ok || a.mode !== "proof") return a;
+    const room = gate().reserveProofLaunch(ctx.projectId, a.pillarId);
+    return room.ok ? { ...a, refund: room.refund } : { ok: false, code: room.code, reason: room.reason };
+  }
+
+  /**
+   * MTH-05: look at a worker's files before they are taken over. Isolated: a clear stand-in is refused (the worker tries again).
+   * Checkpointed work is already in the folder, so everything found becomes a visible debt that keeps the gate closed.
+   * -> { reject: reason | null, settle(): remember debts, new assets and a delivery once the work is really in }
+   */
+  function checkMethods(ctx, dept, task, brief, wt, audit) {
+    const g = gate();
+    if (!audit.files.length || !g.hasContract(ctx.projectId)) return { reject: null, settle() {} };
+    const root = wt ? wt.cwd : ctx.project.path;
+    const inProject = (list) => (wt ? list.map((f) => path.relative(wt.cwd, path.join(wt.path, f)).replace(/\\/g, "/")).filter((f) => f && !f.startsWith("..")) : list);
+    const files = inProject(audit.files); const added = inProject(audit.added || []);
+    const room = ctx.proof ? g.noteProofAssets(ctx.projectId, ctx.proof, added, { record: false }) : { ok: true };
+    const r = g.checkFiles(ctx.projectId, root, files) || { hits: [], blocks: [], flags: [] };
+    if (wt && !room.ok) return { reject: room.reason, settle() {} };
+    if (wt && r.blocks.length) return { reject: `Not taken over, the production contract does not allow this: ${describeHits(r.blocks)}`, settle() {} };
+    const over = room.ok ? [] : [{ key: `MTH-04|${ctx.proof}|assets`, ruleId: "MTH-04", pillarId: ctx.proof, tier: "block", file: added.find(isAssetFile) || added[0], line: null, detail: room.reason }];
+    const hits = [...r.hits, ...over];
+    return {
+      reject: null,
+      settle() {
+        g.noteDebt(ctx.projectId, hits, { checked: files, jobId: ctx.id });
+        if (ctx.proof && room.ok) g.noteProofAssets(ctx.projectId, ctx.proof, added);
+        if (brief.produces) g.noteDelivery(ctx.projectId, brief.produces, { files, taskId: task.id });
+        if (hits.length) ctx.notes.push(`${dept.name}: open production debt, the gate stays closed until it is settled: ${describeHits(hits)}`);
+      },
+    };
+  }
+
   // ---------------------------------------------------------------------------------------------- workers
   const NOT_NOW = /\b(?:protocol|wind_down|end_now|update restart|quota|cap|rate[- ]?limit|exhausted|save|no eligible)\b/i;
 
@@ -618,6 +674,7 @@ export function createStudio({
       `Files you may change: ${(isReadOnly(brief) ? "" : [...(brief.sharedGrants?.length ? brief.sharedGrants : dept.owns)].join(", ")) || "none (read-only task)"}. A change anywhere else is rejected.`,
       extra.length ? `Read-only reference folders (never write there): ${extra.join(", ")}` : "",
       inPlace ? "You work in the project folder itself. Other people may be editing it: leave files you did not need to change alone. Do not use git." : "",
+      gate().roleCard(ctx.projectId, dept.name) && `\n${gate().roleCard(ctx.projectId, dept.name)}`,
       `\n## Task\n${brief.task}`,
       `\n${NO_POPUP_RULES}`,
       feedback ? `\n## ${attempt > 1 ? `Attempt ${attempt}: what went wrong before` : "Once more: what happened before"}\n${feedback}` : "",
@@ -633,6 +690,7 @@ export function createStudio({
     const dept = rows().getDepartment(task.deptId);
     if (!dept) return finishTask(ctx, task, null, { status: "blocked", summary: "This department no longer exists." });
     const brief = readBrief(task);
+    if (ctx.gateMode === "read_only") brief.readOnly = true; // MTH-04: enforced here, whatever the Lead planned
     const grants = brief.sharedGrants || [];
     const readOnly = isReadOnly(brief);
     return lockIf(!parallelJob(ctx), `dept:${dept.id}`)(() => lockIf(grants.length > 0, `shared:${ctx.projectId}`)(() => lockIf(!ctx.isolated && !readOnly, `write:${ctx.projectId}`)(async () => {
@@ -642,16 +700,20 @@ export function createStudio({
       try {
         for (let n = 1; n <= maxAttempts;) {
           if (noMore(ctx)) return { task, ok: false, halted: true };
+          const pass = admitTask(ctx, dept, brief, readOnly);
+          if (!pass.ok) { ctx.notes.push(`${dept.name}: a task was not started. ${pass.reason}`); return finishTask(ctx, task, null, { status: "blocked", summary: oneLine(pass.reason, SUMMARY_CHARS) }); }
           const room = reserveAttempt({ jobBudget: ctx.budget, estimatedCalls: 1 });
+          if (!room.ok) pass.refund?.();
           if (!room.ok) return finishTask(ctx, task, null, { status: "blocked", summary: `The job reached its limit of ${ctx.budget.maxLaunches} AI launches.` });
           const workerId = `w_${newId(ctx.id.slice(-6))}`;
           const claim = rows().claimTask(task.id, workerId);
-          if (!claim.ok) { room.reservation.release(); return { task, ok: false, status: "skipped", summary: claim.error }; }
+          if (!claim.ok) { pass.refund?.(); room.reservation.release(); return { task, ok: false, status: "skipped", summary: claim.error }; }
           ctx.claims.set(task.id, claim.claimToken); ctx.queued.add(workerId);
           const attempt = claim.task.attempt;
           const giveBack = (patch) => { if (ctx.claims.get(task.id) === claim.claimToken) { ctx.claims.delete(task.id); rows().releaseTask(task.id, claim.claimToken, patch); pollenChanged(ctx, dept.id); } };
           pollenChanged(ctx, dept.id);
-          let r = null; let conflict = false;
+          let r = null; let conflict = false; let launched = false;
+          const onHandle = launchHook(ctx, dept.id, room.reservation);
           try {
             if (!ctx.isolated && !readOnly && !snapshotId) {
               const snap = await takeSnapshot(ctx.project, { owns: [...new Set([...dept.owns, ...grants])], jobId: ctx.id, runId: workerId, attempt });
@@ -668,15 +730,16 @@ export function createStudio({
             if (noMore(ctx)) { giveBack({ status: halted(ctx) ? "paused_on_restart" : "queued", attempt: attempt - 1 }); return { task, ok: false, halted: true }; }
             const item = {
               task: workerPrompt(ctx, dept, brief, { attempt: n, feedback }), name: brief.name || `${oneLine(dept.name, 24)} bee`, taskType: brief.taskType || "code",
-              provider: brief.provider || null, effort: effortForAttempt(brief.effort, n), readOnly, deptId: dept.id, specialty: effectiveSpecialty(dept), ...(grants.length ? { sharedGrants: grants } : {}),
+              provider: brief.taskType === "image_gen" ? null : brief.provider || null, effort: effortForAttempt(brief.effort, n), readOnly, deptId: dept.id, specialty: effectiveSpecialty(dept), ...(grants.length ? { sharedGrants: grants } : {}),
               ...(ctx.isolated ? (readOnly ? { reviewCwd: ctx.integration.cwd } : { worktree: true }) : {}),
-              studio: { workerId, jobId: ctx.id, taskId: task.id, deptId: dept.id, attempt: n, title: oneLine(brief.task, 400), files: brief.files || [], directive: ctx.directive, snapshotId, onHandle: launchHook(ctx, dept.id, room.reservation) },
+              studio: { workerId, jobId: ctx.id, taskId: task.id, deptId: dept.id, attempt: n, title: oneLine(brief.task, 400), files: brief.files || [], directive: ctx.directive, snapshotId, ...(ctx.proof ? { proof: ctx.proof } : {}), paths: grants.length ? grants : dept.owns, onHandle: (h) => { launched = true; onHandle(h); } },
             };
             const res = await orch().runWorkers({ threadId: ctx.threadId, items: [item], project: ctx.project, turn: ctx.turn, ...(ctx.isolated && !readOnly ? { baseRef: ctx.integration.branch, reuseWorktree: wt } : {}) });
             r = res[0] || { ok: false, error: "the worker did not start" };
             if (r.failureKind === "quota") refundQuota(ctx, dept.id, room.reservation);
-          } catch (e) { r = { ok: false, error: String(e?.message || e) }; } finally { room.reservation.release(); ctx.queued.delete(workerId); }
+          } catch (e) { r = { ok: false, error: String(e?.message || e) }; } finally { room.reservation.release(); ctx.queued.delete(workerId); if (!launched || r?.failureKind === "quota") pass.refund?.(); }
           if (r.worktree) wt = { ...r.worktree };
+          if (launched && !readOnly && r.providerId && !ctx.makers.has(providerFamily(r.providerId))) { ctx.makers.add(providerFamily(r.providerId)); save(ctx, { spent: { makers: [...ctx.makers] } }); } // whoever built it never reviews its proof
           const said = String(r.text || "").trim();
           if (said || r.usage) { try { store.addMessage(dept.threadId, { role: "worker", text: said || r.error || "No answer.", meta: { studio: true, jobId: ctx.id, workerId, providerId: r.providerId || null, model: store.getWorker?.(workerId)?.model || null }, usage: r.usage }); } catch { /* the thread was removed meanwhile */ } }
           if (r.blocked && r.userStopped && !halted(ctx) && noMore(ctx)) { // it never started: the job is pausing, so the task waits for Resume
@@ -689,6 +752,8 @@ export function createStudio({
           }
           if (r.blocked && !r.blockedByWorker) {
             const why = r.reason || r.error || "not started";
+            if (r.blockedAsset) return waitForAsset(ctx, dept, task, giveBack, { why, attempt, resetsAt: r.resetsAt || null, estimated: r.resetEstimated === true, workerId });
+            if (r.gateBlocked) { giveBack({ status: "blocked", summary: oneLine(why, SUMMARY_CHARS), attempt: attempt - 1 }); ctx.notes.push(`${dept.name}: a task was not started. ${why}`); return { task, ok: false, status: "blocked", summary: why, workerId }; }
             if (r.quotaExhausted) ctx.quotaOut = true;
             if ((r.quotaExhausted || NOT_NOW.test(why) || why.startsWith(STUDIO_ISOLATION_LOST)) && !r.directiveBlocked) { parkJob(ctx, why); giveBack({ status: "paused_on_restart", summary: why, attempt: attempt - 1 }); return { task, ok: false, halted: true }; }
             giveBack({ status: "blocked", summary: why });
@@ -711,7 +776,10 @@ export function createStudio({
               if (!audit.ok) {
                 last = audit.error || `Changed files this department does not own: ${audit.violations.slice(0, 8).map((v) => `${v.path} (${v.deptId ? `owned by ${rows().getDepartment(v.deptId)?.name || v.deptId}` : v.reason})`).join(", ")}`;
               } else {
+                const methods = checkMethods(ctx, dept, task, brief, wt, audit);
+                if (methods.reject) throw new Error(methods.reject);
                 const merged = wt ? await integrateWorker(ctx, wt) : null;
+                methods.settle();
                 if (merged?.commit) save(ctx, { spent: { integrationHead: merged.commit } });
                 giveBack({ status: "done", summary: oneLine(said, SUMMARY_CHARS), verdict: null, snapshotId, ...(merged ? { baseCommit: merged.before || null, headCommit: merged.commit || null } : {}) });
                 return { task, ok: true, status: "done", summary: said, files: audit.files, workerId };
@@ -740,6 +808,16 @@ export function createStudio({
     })));
   }
 
+  /** v2.9.0 (HST-12): no picture generator is free. This one task waits (no attempt is used); the job and every unrelated task go on. */
+  function waitForAsset(ctx, dept, task, giveBack, { why, attempt, resetsAt, estimated, workerId }) {
+    const summary = oneLine(`${why}.${resetsAt ? ` The generator is back ${estimated ? "at about" : "at"} ${new Date(resetsAt).toISOString()}.` : ""} No paid service was used.`, SUMMARY_CHARS);
+    giveBack({ status: "blocked_asset", summary, attempt: attempt - 1 });
+    ctx.blockedAssets[task.id] = { resetsAt, estimated, reason: oneLine(why, 300), at: now() };
+    save(ctx, { spent: { blockedAssets: ctx.blockedAssets } });
+    ctx.notes.push(`${dept.name}: a picture waits for a generator${resetsAt ? ` (${estimated ? "about " : ""}${new Date(resetsAt).toISOString()})` : ""}. Nothing drawn in code may stand in for it`);
+    return { task, ok: false, status: "blocked_asset", summary, workerId };
+  }
+
   function finishTask(ctx, task, token, patch) {
     rows().updateTask(task.id, patch); pollenChanged(ctx, task.deptId);
     return { task, ok: patch.status === "done", status: patch.status, summary: patch.summary };
@@ -759,6 +837,7 @@ export function createStudio({
       dept.scope ? `Scope: ${dept.scope}` : "",
       `Folders you own: ${dept.owns.join(", ") || "none yet (your workers can only read)"}`,
       others.length ? `Other departments (never plan work in their folders): ${others.map((d) => `${d.name} [${d.owns.join(", ") || "none"}]`).join("; ")}` : "",
+      gate().roleCard(ctx.projectId, dept.name) && `\n${gate().roleCard(ctx.projectId, dept.name)}${GATE_MODE_TEXT[ctx.gateMode] || ""}`,
       mem.length ? `\n## Department memory\n${mem.map((m) => `- (${m.kind}) ${m.text}`).join("\n")}` : "",
       `\n${NO_POPUP_RULES}`,
       `\n## Brief from Queen Bee\n${brief}`,
@@ -769,7 +848,8 @@ export function createStudio({
     'A task that builds on another one lists that task in "needs" by name: it starts only after it is done and then sees its result. In "files" list the files or folders a task will change: tasks that share one run one after the other. Split the work so that most tasks need neither. A read-only task without "needs" waits for the writing tasks listed before it.',
     'Only a task that really gains from Fable 5.2 (story or creative writing, game design systems, dense documents) may add "provider": "fable". Never use it for routine code, builds or bulk reads.',
     LEAD_NO_POPUP_RULE,
-    "DEPT_DISPATCH:", "```json", '{"tasks": [{"name": "<short, unique>", "task": "<complete instructions and how to check them>", "taskType": "code|test|docs|audit", "effort": "low|medium|high", "readOnly": false, "needs": ["<task name>"], "files": ["<file or folder>"]}]}', "```",
+    "DEPT_DISPATCH:", "```json", '{"tasks": [{"name": "<short, unique>", "task": "<complete instructions and how to check them>", "taskType": "code|test|docs|audit|image_gen", "effort": "low|medium|high", "readOnly": false, "needs": ["<task name>"], "files": ["<file or folder>"], "produces": "<optional: the obligation id of the production contract this task delivers>"}]}', "```",
+    'Final pictures and textures are "image_gen" tasks: they go to a real picture generator, never to code that draws shapes. When no generator is free, only that task and the tasks that need it wait.',
     "When a file nobody in your department owns must change (a shared path or an unowned file), ask for it separately:",
     "SHARED_FILE_REQUEST:", "```json", '{"paths": ["<file>"], "task": "<exact change>", "reason": "<why>"}', "```",
   ].join("\n");
@@ -873,7 +953,10 @@ export function createStudio({
         const open = tasks.map((t, i) => ({ t, w: waits[i] })).filter(({ t }) => t.status === "queued" && !running.has(t.id));
         const lost = open.filter(({ w }) => w.needs.some((id) => over(id) && LOST_TASK.includes(status.get(id))));
         if (lost.length) { // their own dependents are found in the next pass
-          for (const { t } of lost) results.push(finishTask(ctx, t, null, { status: "skipped", summary: "Skipped: a task it needs did not finish." }));
+          for (const { t, w } of lost) {
+            const asset = w.needs.every((id) => !LOST_TASK.includes(status.get(id)) || status.get(id) === "blocked_asset");
+            results.push(finishTask(ctx, t, null, asset ? { status: "blocked_asset", summary: "Waits for a picture task it needs: no generator is free yet." } : { status: "skipped", summary: "Skipped: a task it needs did not finish." }));
+          }
           continue;
         }
         const cap = parallelJob(ctx) ? Math.max(1, orch().maxWorkers()) : 1;
@@ -924,7 +1007,7 @@ export function createStudio({
       const before = mine().length;
       if (round < LEAD_REWORK_ROUNDS) { if (report.status === "rework") enqueue(rep.tasks); arbitrateShared(ctx, dept, leadTask, rep.sharedRequests); }
       if (mine().length > before) continue;
-      const failed = mine().some((t) => ["failed", "blocked", "skipped"].includes(t.status));
+      const failed = mine().some((t) => ["failed", "blocked", "blocked_asset", "skipped"].includes(t.status));
       const status = report.status === "done" ? "done" : "blocked"; // "rework" without any new task cannot go on by itself
       rows().updateTask(leadTask.id, { status, summary: oneLine(report.summary, SUMMARY_CHARS) });
       setDept(ctx, dept.id, { status });
@@ -1012,21 +1095,82 @@ export function createStudio({
       const conflicts = findConflictMarkers(root, files);
       if (conflicts.length) return done("failed", `Unresolved conflict markers in ${conflicts.slice(0, 5).join(", ")}`);
       const cwd = ctx.isolated ? ctx.integration.cwd : ctx.project.path;
-      const { checks, skipped } = detectSealChecks(cwd);
-      const passed = [];
+      const { checks, skipped } = sealChecksFor(cwd, gate().approvedChecks(ctx.projectId));
+      const passed = []; const optional = [];
       for (const c of checks) {
         if (signal?.aborted) return done("idle", "Stopped before all checks ran.");
         const r = await runCheck(c.command, { cwd, signal, runCmd: (cmd, o) => runTrackedCommand(cmd, { ...o, ...(track ? { onRun: track } : {}) }) });
         if (signal?.aborted) return done("idle", "Stopped before all checks ran.");
-        if (!r.ok && /not found|not installed/i.test(String(r.reason)) && !r.result) { skipped.push(`${c.label}: ${oneLine(r.reason, 80)}`); continue; }
+        if (!r.ok && /not found|not installed/i.test(String(r.reason)) && !r.result) { (c.mandatory === false ? optional : skipped).push(`${c.label}: ${oneLine(r.reason, 80)}`); continue; }
         if (!r.ok) return done("failed", `${c.label} failed: ${oneLine(r.reason, 200)}`);
         passed.push(c.label);
       }
+      const mandatory = skipped.length; skipped.push(...optional); // v2.9.0 (MTH-08): a required check that did not run is never "passed"
       if (!passed.length) return done("unverified", `No project check ran, so nothing proves this work builds${skipped.length ? ` · not run: ${skipped.join("; ")}` : " · this project has no check Hivemind knows"}`, skipped);
       const ran = `${passed.join(", ")} passed`;
-      return done("passed", skipped.length ? `${ran} · not run: ${skipped.join("; ")}` : ran, skipped);
+      return done(mandatory ? "unverified" : "passed", skipped.length ? `${ran} · not run: ${skipped.join("; ")}` : ran, skipped);
     } catch (e) { return done("failed", `The check could not run: ${oneLine(e?.message || e, 200)}`); }
   }
+
+  /** What the work of a job is right now: its commit, or a hash over the changed files of a Checkpointed one. */
+  async function workHash(ctx) {
+    if (ctx.isolated) { await changedInJob(ctx); return integrationHead(ctx.id); }
+    const cmp = await snapshots.compareSnapshot({ snapshotId: ctx.snapshotId });
+    if (!cmp.ok) throw new Error(cmp.message || cmp.error || "the changes could not be compared");
+    return hashFiles(ctx.project.path, cmp.changedInOwns.map((c) => c.relPath));
+  }
+  /**
+   * v2.9.0 (MTH-06, MTH-07): between the Wax Seal and the Queen's review the server takes the proof of a proof job itself, and a
+   * reviewer who built none of it looks at it. Every other job, and a project without a contract, skips this (null).
+   */
+  async function captureProof(ctx, { signal = null, track = null } = {}) {
+    const p = prover(); const g = gate();
+    if (!p || !ctx.proof || !g.hasContract(ctx.projectId)) return null;
+    const spentNow = () => rows().getJob(ctx.id)?.spent || {};
+    if (spentNow().waxSeal?.status === "failed") { ctx.notes.push("No proof was taken, because the Wax Seal failed."); return null; }
+    rows().updateJob(ctx.id, { spent: { ...spentNow(), proofSeal: { status: "running", summary: "Taking and reviewing the proof…", checkedAt: null, pillars: [], exceptions: [], debt: 0 } } }); changed(ctx.projectId);
+    try {
+      const { seats, makers } = proofSeats(await getRouterState());
+      const ask = async ({ seat, prompt, files }) => p.withFolder(ctx.projectId, files, async (dir) => {
+        const room = reserveAttempt({ jobBudget: ctx.budget, estimatedCalls: 1 });
+        if (!room.ok) throw new Error(`the job reached its limit of ${ctx.budget.maxLaunches} AI launches`);
+        try {
+          const r = await orch().runJobSeat({
+            provider: seat.provider, readOnly: true, cwd: dir, projectId: ctx.projectId, threadId: ctx.threadId, role: "council", signal, prompt, task: "Review the proof", record: { name: "Proof reviewer", studioJobId: ctx.id, taskType: "review" },
+            onHandle: (h) => { room.reservation.charge(); rows().updateJob(ctx.id, { spent: { ...spentNow(), launches: ctx.budget.used } }); if (track) track(jobRun(orch(), h)); },
+          });
+          store.recordDetachedUsage({ projectId: ctx.projectId, threadId: ctx.threadId, workerId: r.workerId, provider: seat.id, model: seat.provider.model, taskType: "review", durationMs: r.durationMs, usage: r.usage });
+          if (!r.ok) throw new Error(r.error || "no answer");
+          return r.text;
+        } finally { room.reservation.release(); }
+      });
+      const r = await p.prove({ projectId: ctx.projectId, pillarId: ctx.proof, cwd: ctx.isolated ? ctx.integration.cwd : ctx.project.path, integrationHash: () => workHash(ctx), seats, workerMakers: [...ctx.makers], makersConnected: makers, ask, signal, onRun: track });
+      if (r.skipped) ctx.notes.push(`No proof was taken: ${r.reason}`);
+      ctx.notes.push(...(r.notes || []));
+      return r;
+    } catch (e) { ctx.notes.push(`The proof could not be taken: ${oneLine(e?.message || e, 200)}`); return null; }
+  }
+
+  /**
+   * v2.9.0 (MTH-08): the second seal. The Wax Seal says that the work builds; this one says whether the hard parts are proven and
+   * their real assets exist. A project without a production contract has no such seal (null). It never opens or closes a gate.
+   */
+  function runProofSeal(ctx) {
+    const g = gate(); if (!g.hasContract(ctx.projectId)) return null;
+    const set = (proofSeal) => { rows().updateJob(ctx.id, { spent: { ...(rows().getJob(ctx.id)?.spent || {}), proofSeal } }); changed(ctx.projectId); return proofSeal; };
+    try {
+      const root = ctx.isolated ? ctx.integration.cwd : ctx.project.path;
+      g.refreshDebt(ctx.projectId, root);
+      const st = g.status(ctx.projectId); const owed = g.obligations(ctx.projectId, root).filter((o) => o.required && o.state !== "final");
+      const debt = [...new Map(st.pillars.flatMap((p) => p.debt).map((d) => [d.key, d])).values()]; const locked = st.pillars.filter((p) => !p.open);
+      const [status, text] = !st.approved ? ["unverified", "The production contract is not approved yet"] : st.stale ? ["unverified", "The exported contract was edited and is not approved"]
+        : debt.some((d) => d.tier === "block") ? ["failed", `Open production debt: ${describeHits(debt)}`] : owed.length ? ["missing_asset", `Final assets are missing: ${owed.slice(0, 5).map((o) => `${o.id} (${o.reason || o.state})`).join(", ")}`]
+          : locked.length && locked.every((p) => p.awaitingApproval) ? ["awaiting_approval", `The proof passed and waits for your approval: ${locked.slice(0, 5).map((p) => p.title).join(", ")}`] : locked.length ? ["unverified", `Not proven yet: ${locked.slice(0, 5).map((p) => `${p.title}${p.message ? ` (${p.message})` : ""}`).join("; ")}`]
+            : st.pillars.some((p) => p.state === "open_accepted_unproven") ? ["accepted_unproven", "You accepted this work without proof"] : ["proven", "Every hard part is proven and its assets are real"];
+      return set({ status, summary: oneLine(text, 400), checkedAt: now(), revision: st.revision, pillars: st.pillars.slice(0, 40).map((p) => ({ id: p.id, title: oneLine(p.title, 80), state: p.state, verdict: p.verdict || "UNVERIFIED" })), exceptions: g.exceptionLines(ctx.projectId).slice(0, 20), debt: debt.length });
+    } catch (e) { return set({ status: "unverified", summary: `The proof could not be checked: ${oneLine(e?.message || e, 200)}`, checkedAt: now(), pillars: [], exceptions: [], debt: 0 }); }
+  }
+  const proofText = (p) => (p ? `${p.status}: ${p.summary}${p.pillars?.length ? `\nParts: ${p.pillars.map((x) => `${x.title}: ${x.verdict} (${x.state})`).join("; ")}` : ""}\nExceptions in force: ${p.exceptions?.length ? p.exceptions.join("; ") : "none"}` : "");
 
   // ---------------------------------------------------------------------------------------------- Queen review
   /** The job a council should audit: the one on this branch (targetHash), else the job the UI shows. */
@@ -1050,6 +1194,7 @@ export function createStudio({
     const directive = rows().getDirective(job.directiveId); const seal = job.spent?.waxSeal;
     const text = [
       directive ? directiveBlock(directive) : "", `Job status: ${job.status}. 🍯 Wax Seal: ${seal ? `${seal.status} (${seal.summary || "no details"})` : "not run"}`,
+      job.spent?.proofSeal ? `Production proof: ${proofText(job.spent.proofSeal)}` : null,
       "Department reports (claims, not proof):", ...Object.entries(job.spent?.reports || {}).map(([id, r]) => `- ${names.get(id) || id}: ${r.status}. ${r.summary}`), "", "Changes of the job:", changes || "none",
     ].filter((x) => x !== null).join("\n");
     return { text, cwd: it && fs.existsSync(it.cwd) ? it.cwd : project.path };
@@ -1062,15 +1207,18 @@ export function createStudio({
   /** Remember ticks until the work is accepted. Everything else in PLANNED_OPS may be written at once. */
   function deferTicks(ctx, plannedOps) {
     const { ticks, other, signed } = splitOps(plannedOps);
-    if (ticks.length && signed) rows().savePlanTick({ projectId: ctx.projectId, jobId: ctx.id, items: ticks, status: "pending" });
+    if (ticks.length && !gate().isOpen(ctx.projectId)) say(ctx.threadId, "The plan items were not ticked: the production gate is still closed, so nothing counts as proven yet.", { studioJobId: ctx.id }); // MTH-08
+    else if (ticks.length && signed) rows().savePlanTick({ projectId: ctx.projectId, jobId: ctx.id, items: ticks, status: "pending" });
     if (other.length) orch().applyOps(ctx.project, { queenSignedOff: signed, ops: other }, ctx.threadId);
   }
 
   async function queenReview(ctx, seal) {
+    const proof = rows().getJob(ctx.id)?.spent?.proofSeal || null;
     const names = new Map(rows().listDepartments(ctx.projectId, { includeArchived: true }).map((d) => [d.id, d.name]));
     const reports = Object.entries(ctx.reports).map(([id, r]) => `### ${names.get(id) || id} (${id}): ${r.status}\n${r.summary}${r.openTasks ? "\n(some of its tasks failed or are blocked)" : ""}`).join("\n\n");
     const tail = [
       "## Studio job finished: review it for the user", directiveBlock(ctx.directive), `\n## Department reports\n${reports || "none"}`, `\n## 🍯 Wax Seal\n${seal.status}: ${seal.summary || "no details"}`,
+      proof ? `\n## Production proof\n${proofText(proof)}\nThe Wax Seal only says that the work builds. Never call a part finished or proven that is not proven here, and name the exceptions in force.` : "",
       ctx.notes.length ? `\n## Notes\n${[...new Set(ctx.notes)].slice(0, 12).map((n) => `- ${n}`).join("\n")}` : "",
       `\nThe work is ${ctx.isolated ? `on branch ${ctx.integration.branch}, not merged yet: the user decides with Merge or Keep` : "in the project folder; the user accepts it or puts files back from the snapshot"}. Tell the user in plain words what was done, what was checked and what is still open. Never claim more than the reports and the Wax Seal show.`,
       "If planned.md items are now finished, append PLANNED_OPS (ticks are written when the user accepts the work). If something required is missing, append one DEPT_DISPATCH section with only the missing work.",
@@ -1094,7 +1242,9 @@ export function createStudio({
     for (const e of entries) {
       const d = find(e.dept);
       if (!d) { unknown.push(e.dept); continue; }
-      const cur = byDept.get(d.id) || { deptId: d.id, brief: "", needs: [] };
+      const cur = byDept.get(d.id) || { deptId: d.id, brief: "", needs: [], ...(e.proof ? { proof: e.proof } : {}), ...(e.method ? { method: e.method } : {}), readOnly: true };
+      if ((cur.proof || null) !== (e.proof || null)) delete cur.proof; // two briefs for one department: only a shared wish counts
+      cur.readOnly = cur.readOnly && e.readOnly === true;
       cur.brief = cur.brief ? `${cur.brief}\n\n${e.brief}` : e.brief;
       cur.needs = [...new Set([...cur.needs, ...e.needs.map((n) => find(n)?.id).filter((n) => n && n !== d.id)])];
       byDept.set(d.id, cur);
@@ -1108,12 +1258,38 @@ export function createStudio({
     rows().updateDepartment(deptId, { threadId: t.id });
     return t.id;
   }
-  const addLeadTasks = (ctx, entries) => entries.map((e) => { ensureThread(ctx.project, e.deptId); return { ...e, leadTask: enqueueTask({ jobId: ctx.id, deptId: e.deptId, brief: { task: e.brief, needs: e.needs } }) }; });
+  /** MTH-04: why this brief may not be handed out: it asks for a method that already failed, or the gate is closed for it. null = it may. */
+  function refusedEntry(projectId, e, { mode = null, pillarId = null } = {}) {
+    const st = gate().status(projectId); if (!st) return null;
+    const failed = st.pillars.find((p) => (!pillarId || p.id === pillarId) && p.rejectedMethods.includes(e.method || (pillarId ? p.methodId : null)));
+    if (failed) return `The method "${oneLine(e.method || failed.methodId, 60)}" already failed for "${oneLine(failed.title, 80)}". It is not tried again; approve a contract with another method.`;
+    if (mode === "read_only") return null; // its tasks cannot write
+    const a = gate().admit({ projectId, kind: "studio_brief", paths: rows().getDepartment(e.deptId)?.owns || [], proof: pillarId ? { pillarId } : null });
+    return a.ok ? null : a.reason;
+  }
+  const allowEntries = (ctx, entries) => entries.filter((e) => { const why = refusedEntry(ctx.projectId, e, { mode: ctx.gateMode, pillarId: ctx.proof }); if (why) ctx.notes.push(`A brief for ${rows().getDepartment(e.deptId)?.name || e.deptId} was not handed out. ${why}`); return !why; });
+  const addLeadTasks = (ctx, entries) => allowEntries(ctx, entries).map((e) => { ensureThread(ctx.project, e.deptId); return { ...e, leadTask: enqueueTask({ jobId: ctx.id, deptId: e.deptId, brief: { task: e.brief, needs: e.needs } }) }; });
 
-  /** A second job, and the next Start Work wave, wait for this one. */
-  function holdFor(projectId) {
+  /**
+   * A second job, and the next Start Work wave, wait for this one. dispatch (v2.9.0, MTH-04): the caller wants to start automatic
+   * work, so a closed production gate holds it too. { waveZero: true } = the proof wave, whose job is limited when it starts.
+   */
+  function holdFor(projectId, { dispatch = false, waveZero = false } = {}) {
     const j = (rows()?.listJobs(projectId) || []).find((x) => HOLDING_JOB.includes(x.status));
-    return j ? { jobId: j.id, status: j.status, live: live.has(j.id) } : null;
+    if (j) return { jobId: j.id, status: j.status, live: live.has(j.id) };
+    const a = dispatch ? gate().admit({ projectId, kind: "plan_wave", discovery: waveZero }) : null;
+    return a && !a.ok ? { jobId: null, status: "gate_locked", live: false, code: a.code, reason: a.reason } : null;
+  }
+
+  /** How a new job may run: { ok, gate: null | { mode, pillarId } } or { ok: false, message }. Labels only ask; the limits are the server's. */
+  function admitJob(projectId, list) {
+    const pillars = new Set(list.map((e) => e.proof || null)); const pillarId = pillars.size === 1 ? [...pillars][0] : null;
+    const readOnly = list.every((e) => e.readOnly === true);
+    const a = gate().admit({ projectId, kind: "studio_job", items: readOnly ? list.map(() => ({ readOnly: true })) : null, paths: list.flatMap((e) => { const o = rows().getDepartment(e.deptId)?.owns || []; return o.length ? o : [""]; }), proof: pillarId ? { pillarId } : null });
+    if (!a.ok) return { ok: false, code: a.code, message: `${a.reason} ${a.code === "gate_locked" ? "Ask for research (read-only) or for the proof job of one part." : "Only research (read-only) can start."}` };
+    const mode = { mode: a.mode, pillarId: a.pillarId || null }; const limited = ["read_only", "proof", "exception"].includes(a.mode);
+    const why = list.map((e) => refusedEntry(projectId, e, mode)).find(Boolean);
+    return why ? { ok: false, code: "method_rejected", message: why } : { ok: true, gate: limited ? mode : null };
   }
 
   /** Start a job from a Queen DEPT_DISPATCH. Returns { ok, jobId } or { ok: false, message }; the work goes on in the background. */
@@ -1126,9 +1302,11 @@ export function createStudio({
     if (hold) return { ok: false, message: hold.status === "ready" ? "The last Studio job is finished and waits for your Merge or Keep. Decide that first." : hold.status.startsWith("pa") ? "A paused Studio job is still open. Resume or stop it first." : "A Studio job is already running in this project." };
     const { entries: list, unknown } = resolveEntries(project.id, entries);
     if (!list.length) return { ok: false, message: `No such department: ${unknown.join(", ") || "none named"}.` };
+    const pass = admitJob(project.id, list);
+    if (!pass.ok) return { ok: false, code: pass.code, message: pass.message };
     const id = newId("job"); const at = now();
     const dir = must(rows().addDirective({ projectId: project.id, jobId: id, messageId, text: directiveText })).directive;
-    const job = must(rows().createJob({ id, projectId: project.id, threadId, status: "planning", workspace: isInPlace(project) ? "in_place_checkpointed" : "isolated_worktrees", directiveId: dir.id, planRunId, limits: { maxLaunches: studioLaunchLimit(list.length), maxMinutes: studioMinuteLimit(list.length) }, spent: { launches: 0, startedAt: at, activeMs: 0 } })).job;
+    const job = must(rows().createJob({ id, projectId: project.id, threadId, status: "planning", workspace: isInPlace(project) ? "in_place_checkpointed" : "isolated_worktrees", directiveId: dir.id, planRunId, limits: { maxLaunches: studioLaunchLimit(list.length), maxMinutes: studioMinuteLimit(list.length) }, spent: { launches: 0, startedAt: at, activeMs: 0, ...(pass.gate ? { gate: pass.gate } : {}) } })).job;
     const ctx = newContext(job, { project, directive: dir });
     if (unknown.length) ctx.notes.push(`Queen Bee named departments that do not exist: ${unknown.join(", ")}`);
     registry.register({ id, kind: "studio", label: `Studio: ${oneLine(directiveText, 80)}`, maxMinutes: job.limits.maxMinutes });
@@ -1180,6 +1358,8 @@ export function createStudio({
       if (registry.get(ctx.id)?.stopAfterCycle) { closeJob(ctx, "stopped", "Studio job stopped after the running step, as you asked."); return; }
       save(ctx, { status: "reviewing" });
       const seal = await runWaxSeal(ctx, { signal, track: (h) => registry.trackRun(ctx.id, h) });
+      if (ctx.proof && !noMore(ctx)) await captureProof(ctx, { signal, track: (h) => registry.trackRun(ctx.id, h) });
+      const proof = runProofSeal(ctx);
       if (halted(ctx)) { closeJob(ctx, "stopped", "Studio job stopped."); return; }
       if (noMore(ctx) && ctx.park) { closeJob(ctx, "parked", `Studio job paused before the Queen's review: ${oneLine(ctx.park, 300)}. Click Resume when it can go on.`); return; }
       const rv = await queenReview(ctx, seal);
@@ -1192,7 +1372,7 @@ export function createStudio({
         return;
       }
       const how = ctx.isolated ? "Merge it into your branch or keep it on its own branch." : "Keep the changes, or put single files back from the snapshot.";
-      closeJob(ctx, "ready", `Studio job finished. 🍯 Wax Seal: ${seal.status}${seal.summary ? ` (${seal.summary})` : ""}. ${rv.ok ? "" : "The Queen review did not run. "}${how}`);
+      closeJob(ctx, "ready", `Studio job finished. 🍯 Wax Seal: ${seal.status}${seal.summary ? ` (${seal.summary})` : ""}. ${proof ? `Production proof: ${proof.status.replace(/_/g, " ")} (${proof.summary}). ` : ""}${rv.ok ? "" : "The Queen review did not run. "}${how}`);
       return;
     }
   }
@@ -1224,20 +1404,26 @@ export function createStudio({
   function resumeJob(jobId, { userInitiated = false } = {}) {
     if (userInitiated !== true) throw httpError(403, "only the user can resume a Studio job");
     const job = needJob(jobId);
-    if (!PAUSED_JOB.includes(job.status) || live.has(jobId)) throw httpError(409, "This job is not paused.");
+    const pictures = job.status === "ready" ? rows().listTasks(jobId).filter((t) => t.status === "blocked_asset") : []; // v2.9.0: a finished job whose pictures still wait may go on with just those
+    if ((!PAUSED_JOB.includes(job.status) && !pictures.length) || live.has(jobId)) throw httpError(409, "This job is not paused.");
     const project = needProject(job.projectId);
     if (!studioOn(project)) throw httpError(409, "Switch Hive Studio on first.");
     if (!["normal", "full_tilt"].includes(store.getProtocol()) || orch().updateHold) throw httpError(409, orch().updateHold ? "An update is waiting. Resume after the restart." : "Switch to Normal or Full Tilt first.");
+    const mode = job.spent?.gate || null;
+    const pass = gate().admit({ projectId: job.projectId, kind: "studio_resume", items: mode?.mode === "read_only" ? [{ readOnly: true }] : null, paths: rows().listTasks(jobId).filter((t) => t.tier === 2).flatMap((t) => rows().getDepartment(t.deptId)?.owns || [""]), proof: mode?.pillarId ? { pillarId: mode.pillarId } : null });
+    if (!pass.ok) throw httpError(409, `${pass.reason} This job stays as it is.`, { code: pass.code }); // MTH-04
     if ((job.workspace === "in_place_checkpointed") !== isInPlace(project)) throw httpError(409, "The project's workspace mode changed since this job was paused. Switch it back or stop the job.");
     if (job.workspace !== "in_place_checkpointed" && !orch().worktreesAllowed(project)) throw httpError(409, "Git worktrees are switched off, and this job only works in its own isolated copy. Switch them back on in Settings › Safety, or stop the job.");
     const minutes = studioMinuteLimit(deptCount(jobId), job.limits?.maxMinutes); // a job from before v2.7.2 gets the scaled limit
     if (registry.get(jobId)) registry.unregister(jobId);
     registry.restore([{ id: jobId, kind: "studio", label: "Studio", startedAt: now() - (job.spent?.activeMs || 0), maxMinutes: minutes, status: "parked" }]);
     const r = registry.resumeJob(jobId, { userInitiated: true, source: "user" });
+    if (!r.ok && pictures.length) { registry.unregister(jobId); throw httpError(409, "This job already used its whole time limit. Its finished work is safe: merge or keep it, and ask for the missing pictures in a new job."); }
     if (!r.ok) { endPaused(job, "Stopped: the time limit was reached."); throw httpError(409, "This job already used its whole time limit, so it was stopped."); }
     rows().requeuePausedTasks(jobId);
+    for (const t of pictures) { rows().updateTask(t.id, { status: "queued" }); if (t.parentId) rows().updateTask(t.parentId, { status: "queued" }); }
     if (job.spent?.quotaParked) orch().clearQuotaCooldowns?.(); // every seat was out: the user's click means "try them again"
-    rows().updateJob(jobId, { status: "working", reason: null });
+    rows().updateJob(jobId, { status: "working", reason: null, ...(pictures.length ? { spent: { ...job.spent, blockedAssets: {} } } : {}) });
     const ctx = newContext(rows().getJob(jobId), { project, directive: rows().getDirective(job.directiveId) });
     live.set(jobId, ctx);
     launch(ctx, () => rows().listTasks(jobId).filter((t) => t.tier === 2 && OPEN_TASK.includes(t.status)).map((t) => { const b = readBrief(t); ensureThread(project, t.deptId); return { deptId: t.deptId, brief: b.task, needs: b.needs || [], leadTask: t }; }));
@@ -1252,9 +1438,20 @@ export function createStudio({
     const project = needProject(job.projectId);
     if (sealing.has(jobId)) throw httpError(409, "The Wax Seal is already checking this job.");
     const ac = new AbortController(); sealing.set(jobId, ac);
-    try { return await runWaxSeal(newContext(job, { project, directive: null }), { signal: ac.signal }); } finally { sealing.delete(jobId); }
+    const ctx = newContext(job, { project, directive: null });
+    try { const seal = await runWaxSeal(ctx, { signal: ac.signal }); if (!ac.signal.aborted) await captureProof(ctx, { signal: ac.signal }); runProofSeal(ctx); return seal; } finally { sealing.delete(jobId); }
   }
   const sealing = new Map();
+  /** Before a method is given up: nothing may be working, and what the open job made is committed on its own branch, so nothing is lost. */
+  async function checkpointWork(projectId) {
+    needProject(projectId);
+    const job = rows() ? currentJob(projectId) : null;
+    if ([...live.values()].some((c) => c.projectId === projectId) || (job && sealing.has(job.id))) throw httpError(409, "A Studio job of this project is still running. Stop it first.", { code: "job_running", ...(job ? { jobId: job.id } : {}) });
+    const it = job?.spent?.integration;
+    if (!it || CLOSED_JOB.includes(job.status) || !fs.existsSync(it.path)) return { jobId: job?.id || null, branch: null, commit: null };
+    await worktrees.commitSnapshot(needProject(projectId).path, it.ownerId, "Studio: saved before the method was changed");
+    return { jobId: job.id, branch: it.branch, commit: await integrationHead(job.id) };
+  }
 
   /** Write the ticks into the planned.md of one folder. Returns false when that folder has none. */
   function writeTicks(dir, ticks) {
@@ -1267,7 +1464,7 @@ export function createStudio({
   }
 
   /** The user's Merge or Keep. planned.md ticks travel with the work: in the merge itself, or when it is kept. */
-  async function acceptJob(jobId, action, { confirmUnverified = false } = {}) {
+  async function acceptJob(jobId, action, { confirmUnverified = false, confirmQualityUnproven = false } = {}) {
     if (!["merge", "keep"].includes(action)) throw httpError(400, "action must be merge or keep");
     return lockFor(`accept:${jobId}`)(async () => {
       const job = needJob(jobId);
@@ -1278,7 +1475,12 @@ export function createStudio({
       const seal = job.spent?.waxSeal?.status;
       if (merge && seal === "unverified" && confirmUnverified !== true) throw httpError(409, "The 🍯 Wax Seal is unverified: no project check ran, so nothing proves this work builds. Confirm the merge, or keep the branch.", { code: "seal_unverified" });
       if (merge && seal !== "passed" && seal !== "unverified") throw httpError(409, "The 🍯 Wax Seal has not passed, so this job cannot be merged. Run the Wax Seal again, or keep the branch.");
-      const ticks = rows().listPlanTicks(jobId).filter((t) => t.status === "pending");
+      // v2.9.0 (MTH-08): taking over working code is one decision, calling it proven another. The gate is never changed here.
+      const gateOpen = gate().isOpen(job.projectId); const qualityUnproven = !gateOpen || ["missing_asset", "failed"].includes(job.spent?.proofSeal?.status);
+      if (merge && qualityUnproven && confirmQualityUnproven !== true) throw httpError(409, "The production gate is closed: the hard parts of this work are not proven yet. You can still merge the code that works; the gate stays closed. Confirm that, or keep the branch.", { code: "quality_unproven" });
+      const pending = rows().listPlanTicks(jobId).filter((t) => t.status === "pending");
+      if (!gateOpen) for (const t of pending) rows().savePlanTick({ ...t, status: "refused" });
+      const ticks = gateOpen ? pending : [];
       const mark = (status) => { for (const t of ticks) rows().savePlanTick({ ...t, status }); };
       const onBranch = it && fs.existsSync(it.path) && (await git(["ls-files", "--error-unmatch", "--", "planned.md"], { cwd: it.cwd })).ok;
       if (ticks.length && onBranch && writeTicks(it.cwd, ticks)) {
@@ -1286,7 +1488,7 @@ export function createStudio({
         mark("on_branch");
       }
       let merged = null;
-      if (merge) merged = await worktrees.merge(project.path, it.ownerId, { message: `Studio job ${jobId}` });
+      if (merge) merged = await worktrees.merge(project.path, it.ownerId, { message: `Studio job ${jobId}`, ownFiles: gate().ownFiles(job.projectId, project.path) });
       if (ticks.length && !onBranch) { orch().applyOps(project, { queenSignedOff: true, ops: ticks.flatMap((t) => t.items || []) }, job.threadId); mark("applied"); }
       if (merge) { for (const t of rows().listPlanTicks(jobId)) if (t.status === "on_branch") rows().savePlanTick({ ...t, status: "applied" }); }
       rows().updateJob(jobId, { status: merge ? "merged" : "kept", reason: null });
@@ -1295,7 +1497,7 @@ export function createStudio({
       changed(job.projectId);
       if (it && !merge) orch().stopPlanRunFor?.(job.threadId, "the Studio work was kept on its own branch");
       else orch().planTurnExit?.(job.threadId, { result: { ok: true } });
-      return { job: jobView(rows().getJob(jobId)), merged };
+      return { job: jobView(rows().getJob(jobId)), merged, ...(qualityUnproven ? { qualityUnproven: true } : {}) };
     });
   }
 
@@ -1349,12 +1551,13 @@ export function createStudio({
   }
   const openIn = (d) => [...live.values()].some((c) => c.projectId === d.projectId && ["planning", "working", "reviewing"].includes(c.depts.get(d.id)?.status));
 
-  function applyPreset({ projectId, presetId, selectedKeys = null, repoScan = null }) {
+  function applyPreset({ projectId, presetId, selectedKeys = null, repoScan = null, engine = null }) {
     const project = needProject(projectId); needRows();
-    const built = buildDepartmentsFromPreset(presetId, { selectedKeys, repoScan });
+    const found = detectGameEngine(project.path); // v2.9.0: the project's own files win; `engine` helps a brand new, still empty project
+    const engineIs = found.engine !== "generic" ? found.engine : normalizeEngine(engine);
+    const built = buildDepartmentsFromPreset(presetId, { selectedKeys, repoScan, engine: engineIs, engineRoot: found.root });
     const list = Array.isArray(built) ? built : built.departments;
-    const preset = (Array.isArray(STUDIO_PRESETS) ? STUDIO_PRESETS : Object.values(STUDIO_PRESETS)).find((p) => p.id === presetId);
-    const sharedPaths = [...new Set([...sharedOf(project), ...(preset?.sharedPaths || [])])];
+    const sharedPaths = [...new Set([...sharedOf(project), ...sharedPathsFor(presetId, { engine: engineIs, root: found.root, repoScan })])];
     const have = new Set(rows().listDepartments(projectId, { includeArchived: true }).map((d) => d.name.toLowerCase()));
     const made = []; const skipped = [];
     for (const d of list) {
@@ -1436,11 +1639,23 @@ export function createStudio({
 
   // ---------------------------------------------------------------------------------------------- Queen prompt hook
   /** Text for the Queen's prompt; "" whenever Studio is off, so her prompt stays byte-identical. */
+  /** v2.9.0 (MTH-04): what the Queen may still start while the production gate is closed. "" for an open gate or a legacy project. */
+  function gateNote(projectId) {
+    let st = null; try { st = gate().status(projectId); } catch { return "## Production gate: it could not be read, so no automatic work starts. Tell the user."; }
+    if (!st || st.open) return "";
+    const why = gate().admit({ projectId, kind: "studio_job" });
+    return [
+      `## Production gate: CLOSED. ${why.ok ? "" : why.reason}`,
+      ...st.pillars.filter((p) => !p.open).slice(0, 12).map((p) => `- ${p.id} | ${oneLine(p.title, 80)} | ${p.verdict || "UNVERIFIED"}${p.message ? ` | ${oneLine(p.message, 160)}` : ""} | proof starts used ${p.proof.launches} of ${p.proof.maxLaunches}${p.rejectedMethods.length ? ` | failed methods: ${p.rejectedMethods.join(", ")}` : ""}`),
+      !why.ok && why.code !== "gate_locked" ? 'The server only starts research now (add "readOnly": true to every department entry). Everything else, proof work too, is refused, whatever it is called.' : 'The server only starts two kinds of department work now: research (add "readOnly": true to every department entry) or the proof of ONE part (add "proof": "<part id>" to every department entry). Everything else is refused, whatever it is called.',
+    ].join("\n");
+  }
   function queenBlock(project, { full = true } = {}) {
     if (!studioOn(project) || !rows()) return "";
     const depts = rows().listDepartments(project.id);
     if (!depts.length) return "";
-    return full ? studioQueenBlock(depts, sharedOf(project)) : studioRoutingIndex(depts, sharedOf(project));
+    const note = gateNote(project.id);
+    return `${full ? studioQueenBlock(depts, sharedOf(project)) : studioRoutingIndex(depts, sharedOf(project))}${note ? `\n\n${note}` : ""}`;
   }
 
   return {
@@ -1450,7 +1665,7 @@ export function createStudio({
     liveJobOf: (threadId) => [...live.values()].find((c) => c.threadId === threadId)?.id || null,
     whenDone: (jobId) => live.get(jobId)?.done || Promise.resolve(),
     jobs: (projectId) => needRows().listJobs(projectId).slice(0, 50).map(jobView), job: (id) => jobView(needJob(id)),
-    auditTarget, jobEvidence, integrationHead,
+    auditTarget, jobEvidence, integrationHead, checkpointWork,
     linkCouncil: (jobId, runId) => { rows()?.updateJob(jobId, { council: { runId } }); const j = rows()?.getJob(jobId); if (j) changed(j.projectId); },
     setConfig, applyPreset, suggestFromRepo, presets: () => ({ presets: STUDIO_PRESETS, addons: STUDIO_ADDONS, icons: STUDIO_ICON_PALETTE, specialties: specialtyChoices() }), settings: (projectId) => settingsOf(needProject(projectId)),
     departments: (projectId, o) => { needProject(projectId); return needRows().listDepartments(projectId, o).map(deptView); }, createDept, updateDept, detail, memoryAction, split, merge, remove,
@@ -1489,7 +1704,10 @@ const MAX_CAPTURE_BYTES = 64 * 1024 * 1024;
 const RUN_DIR_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
 /** Why the app refuses to start another seat of a climb or marathon right now, or null (PST-01: that is a pause, not a failure). */
-const holdReason = (store, orch) => (store.getProtocol() === "wind_down" ? "wind_down" : orch().updateHold ? "update_hold" : null);
+/** v2.9.0 (MTH-04): a climb and a marathon scale work by themselves, so a closed production gate stops them too. */
+const gateRefusal = (store, projectId, kind, paths) => { const a = productionGateOf(store).admit({ projectId, kind, paths: paths?.length ? paths : [""] }); return a.ok ? null : a; };
+const needOpenGate = (store, projectId, kind, paths) => { const no = gateRefusal(store, projectId, kind, paths); if (no) throw httpError(409, no.reason, { code: no.code }); };
+const holdReason = (store, orch, gated = null) => (store.getProtocol() === "wind_down" ? "wind_down" : orch().updateHold ? "update_hold" : gated && gateRefusal(store, ...gated) ? "production_gate" : null);
 /** A seat that was refused before it started never counts as an attempt or a cycle. */
 const orHeld = (r) => { if (r?.held) throw heldError(/wind_down/.test(r.error || "") ? "wind_down" : "update_hold", r.error); return r; };
 
@@ -1502,6 +1720,18 @@ const QUOTA_TEXT = Object.freeze({
 });
 
 /** Seats a climb or marathon may use: worker, plus a critic from another maker. */
+/** Reviewers for a proof, one per maker, best first, and how many makers could review at all. The same kind of seat as a climb's critic. */
+export function proofSeats(state) {
+  const able = Object.fromEntries(Object.entries(state?.providers || {}).filter(([, p]) => !p.queenOnly && p.available !== false && p.enabled !== false && (p.capabilities || []).includes("review") && !isToollessQueenRunner(p)).map(([id, p]) => [id, { ...p, agyPlanMode: false }]));
+  const makers = new Set(Object.keys(able).map(providerFamily)); const seats = [];
+  for (const left = { ...able }; Object.keys(left).length;) {
+    const c = pickLead({ ...state, providers: left }, { explain: false }); if (!c.ok) break;
+    seats.push({ id: c.provider.id, provider: c.provider });
+    for (const id of Object.keys(left)) if (providerFamily(id) === providerFamily(c.provider.id)) delete left[id];
+  }
+  return { seats, makers: makers.size };
+}
+
 function pickSeats(state, { critic = false } = {}) {
   const w = pickForTask("code", state);
   if (!w.ok) throw httpError(409, `No worker seat is free: ${w.reason}`);
@@ -1607,6 +1837,7 @@ export function createHoneyClimbService({ store, orchestrator, registry, worktre
   async function arm({ runId, spec = null, revisionHash, handsOffConsent, namedFiles }) {
     const run = need(runId);
     if (!isMine(run) || run.status !== "awaiting_arm") throw httpError(409, "This climb is not waiting to be armed.");
+    needOpenGate(store, run.projectId, "honey_climb", (spec || run.spec).owns);
     if (!["normal", "full_tilt"].includes(store.getProtocol()) || orch().updateHold) throw httpError(409, "Switch to Normal or Full Tilt first.");
     const wt = run.spent.worktree; const workspace = createGitWorkspace({ root: wt.path, isolated: true });
     const wanted = spec || run.spec;
@@ -1664,7 +1895,7 @@ export function createHoneyClimbService({ store, orchestrator, registry, worktre
     const p = runClimb({
       armory, registry, workspace: createGitWorkspace({ root: wt.path, isolated: true }), cwd: wt.cwd, worker, workerProvider: seats.worker.id, ...(critic ? { critic, criticProvider: seats.critic.id } : {}),
       getUsage, quotaPools: [seats.worker.id, seats.critic?.id].filter(Boolean), jobId: run.id, ...(armToken ? { armToken } : {}), ...(resume ? { resume } : {}),
-      launchHold: () => holdReason(store, orch),
+      launchHold: () => holdReason(store, orch, [run.projectId, "honey_climb", spec.owns]),
       onEvent: (e) => { if (e.type === "rendered" && !need(run.id).spent?.state?.firstRenderReviewed) saveCapture(run.id, e); if (e.type === "decision") patchSpent(run.id, { guardsOk: e.reason !== "guard_failed" }); push(run.id); },
     }).then(async (r) => {
       persistState(run.id, r.state);
@@ -1715,6 +1946,7 @@ export function createHoneyClimbService({ store, orchestrator, registry, worktre
       if (!PAUSED_JOB.includes(run.status)) throw httpError(409, "This climb is not paused.");
       if (running.has(runId)) throw httpError(409, "This climb is still closing. Try again in a moment.");
       if (!project) throw httpError(404, "unknown project");
+      needOpenGate(store, run.projectId, "honey_climb", run.spec.owns);
       if (!climbAllowed(project, run.deptId ? rows().getDepartment(run.deptId) : null)) throw httpError(409, "Honey Climb is switched off. Turn it on in Studio Setup.");
       if (!["normal", "full_tilt"].includes(store.getProtocol()) || orch().updateHold) throw httpError(409, orch().updateHold ? "An update is waiting. Resume after the restart." : "Switch to Normal or Full Tilt first.");
       if (!fs.existsSync(run.spent?.worktree?.path || "")) throw httpError(409, "The folder this climb worked in is gone, so it cannot go on. Stop it.");
@@ -1832,6 +2064,7 @@ export function createEverBuzzService({ store, orchestrator, registry, worktrees
     if (!Number.isFinite(fiveHCeiling) || fiveHCeiling < 1 || fiveHCeiling > CYCLE_CEILINGS.AUTONOMOUS_5H_LAUNCH_CEILING) throw httpError(400, `The 5h ceiling must be between 1 and ${CYCLE_CEILINGS.AUTONOMOUS_5H_LAUNCH_CEILING} %.`);
     const dept = deptId ? studio.needDept(deptId) : null;
     if (dept && dept.projectId !== projectId) throw httpError(400, "That department belongs to another project.");
+    needOpenGate(store, projectId, "ever_buzz", dept?.owns);
     const v = validateEverBuzzSpec({ goal, stopCondition, limits: { ...(maxHours != null ? { hours: maxHours } : {}), ...(maxCycles != null ? { maxCycles } : {}) } }, { cwd: project.path });
     if (!v.ok) throw httpError(400, v.errors.slice(0, 4).join("; "), { errors: v.errors });
     const busy = registry.busyJob();
@@ -1873,6 +2106,7 @@ export function createEverBuzzService({ store, orchestrator, registry, worktrees
       if (!project) throw httpError(404, "unknown project");
       if (!studioOn(project) || project.studio.everBuzzEnabled !== true) throw httpError(409, "Ever-Buzz is switched off for this project. Turn it on in Studio Setup.");
       if (!["normal", "full_tilt"].includes(store.getProtocol()) || orch().updateHold) throw httpError(409, "Switch to Normal or Full Tilt first.");
+      needOpenGate(store, run.projectId, "ever_buzz", run.deptId ? rows().getDepartment(run.deptId)?.owns : null);
       if (!run.spent?.state) throw httpError(409, "This run was closed before it saved anything. Stop it and start a new one.");
       if (run.spent.worktree ? !fs.existsSync(run.spent.worktree.path) : !isInPlace(project)) throw httpError(409, "The folder this run worked in is gone or the workspace mode changed. Stop it and start a new one.");
       const busy = registry.busyJob();
@@ -1925,7 +2159,7 @@ export function createEverBuzzService({ store, orchestrator, registry, worktrees
     const p = runBuzz({
       registry, cwd, runCycle, spec: run.spec, jobId: run.id, userInitiated: true, launchesPerCycle: 1, quotaPools: [seats.worker.id],
       measureProgress: async () => plannedMark() ?? (workspace ? workspace.checkpoint() : `changes:${changes}`),
-      getUsage: usageFor(run), launchHold: () => holdReason(store, orch), ...(resumeFrom ? { resume: resumeFrom } : {}), onEvent: () => push(run.id),
+      getUsage: usageFor(run), launchHold: () => holdReason(store, orch, [run.projectId, "ever_buzz", dept?.owns]), ...(resumeFrom ? { resume: resumeFrom } : {}), onEvent: () => push(run.id),
     }).then(async (r) => {
       patchSpent(run.id, { state: r.state }, { status: r.status, reason: r.outcome || null });
       if (r.status !== "parked") await settle(run, r);

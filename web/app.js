@@ -14,6 +14,7 @@ import { createStudioTab } from "./studio_hive_view.js"; // v2.6.0 Studio tab: H
 import { createStudioSetup, askMidJob, studioError } from "./studio_setup.js";
 import { createProjectWizard } from "./project_wizard.js";
 import { createStudioCards } from "./hill_card.js";
+import { createPivotCard } from "./pivot_card.js";
 import { createSettings, settingsSearchIndex } from "./settings_modal.js";
 import { createSeasons, SEASON_ICON, SEASON_LABEL, SEASON_TIP, isSeason } from "./seasons.js";
 import { createDock, observeShape } from "./flex_dock.js";
@@ -220,6 +221,12 @@ const studioCards = createStudioCards({
   api, toast: (t, o) => toast(t, o), confirmBox: (o) => confirmBox(o), getContext: () => studioCtx(), rerender: () => renderStudioCards(), refresh: () => refreshSoon(),
   openCouncil: (runId) => { setTab("board"); studioTab.openCouncil(runId); },
   imageUrlOf: (c) => (typeof c?.previewUrl === "string" && c.previewUrl.startsWith("/api/") ? withToken(c.previewUrl) : ""),
+});
+/** v2.9.0: the proof gate card of a project with a production contract. */
+const pivotCard = createPivotCard({
+  api, toast: (t, o) => toast(t, o), confirmBox: (o) => confirmBox(o), getContext: () => studioCtx(), rerender: () => renderStudioCards(), refresh: () => refreshSoon(),
+  urlOf: (u) => withToken(u), openImage: (u, from) => openLightbox(u, from),
+  prefill: (text) => { const box = $("#composer"); box.value = box.value.trim() ? `${box.value.trimEnd()}\n\n${text}` : text; box.dispatchEvent(new Event("input", { bubbles: true })); box.focus(); box.setSelectionRange(box.value.length, box.value.length); },
 });
 const studioSetup = createStudioSetup({
   modal: (h, o) => modal(h, o), confirmBox: (o) => confirmBox(o), toast: (t, o) => toast(t, o), api, apiPatch, apiDelete, storage: localStorage,
@@ -2078,6 +2085,7 @@ function renderChat(force = false) {
   }
   // v2.3 (BRW-04): inline approval cards for agent browser actions (new site, password field, download, purchase)
   for (const card of S.browserApprovals.values()) if (!card.threadId || card.threadId === S.threadId) html.push(browserApprovalCardHtml(card));
+  if (S.threadId) html.push(...pivotCard.cards(S.threadId)); // v2.9.0 proof gate
   if (S.threadId) html.push(...studioCards.cards(S.threadId)); // v2.6.0 Honey Climb / Ever-Buzz / file picker / finished job
   const plan = currentThread()?.pendingApproval;
   if (plan) html.push(`<section class="approval-card"><strong>Review planned work</strong><p>${esc(plan.summary)}</p><ol>${plan.items.map(it => `<li><b>${esc(it.provider || it.taskType)}</b> · ${esc(it.task)}</li>`).join("")}</ol>${plan.plannedOps?.ops?.length ? `<pre>${esc(JSON.stringify(plan.plannedOps.ops, null, 2))}</pre>` : ""}<button data-plan="${esc(plan.id)}" data-decision="approve">✓ Approve &amp; Run</button><button data-plan="${esc(plan.id)}" data-decision="reject">✕ Reject</button></section>`);
@@ -2651,8 +2659,9 @@ function bindChoiceDock(dockEl, getThreadId) {
 bindChoiceDock($("#choiceDock"), () => S.threadId);
 $("#chatList").addEventListener("submit", (e) => { if (e.target.closest("[data-edit-form]")) { e.preventDefault(); submitEdit(); } });
 attachRichChat($("#chatList"), { onToggle: () => chatBackdrop.sync() }); // v2.0.0 Int 4A: rich chat folds + preview cards
-$("#chatList").addEventListener("change", (e) => { if (e.target.closest(".hs-card")) studioCards.onChange(e); });
+$("#chatList").addEventListener("change", (e) => { if (e.target.closest(".pv-card")) pivotCard.onChange(e); else if (e.target.closest(".hs-card")) studioCards.onChange(e); });
 $("#chatList").addEventListener("click", (e) => {
+  if (e.target.closest(".pv-card")) { pivotCard.onClick(e); return; } // v2.9.0
   if (e.target.closest(".hs-card")) { studioCards.onClick(e); return; } // v2.6.0
   // v1.2.5 Wave 3 checkpoint pills
   const cpd = e.target.closest("[data-cp-diff]");
@@ -2802,7 +2811,7 @@ $("#lightboxAnnotate").addEventListener("keydown", (e) => { if (e.key === "Enter
 // executables / scripts never opened, UNC paths refused).
 const linkProjectId = () => currentProjectId() || undefined; // v2.3 CTX-02: a fresh New Chat never inherits another project
 const linkQuery = (p) => new URLSearchParams({ path: p, ...(linkProjectId() ? { projectId: linkProjectId() } : {}) });
-const previewUrl = (t) => withToken(String(t).startsWith("/api/attachments/") ? t : `/api/file/preview?${linkQuery(t)}`);
+const previewUrl = (t) => withToken(/^\/api\/(?:attachments\/|projects\/[^/?#]+\/production-gate\/evidence\/)/.test(String(t)) ? t : `/api/file/preview?${linkQuery(t)}`);
 const failToast = (e) => toast(e.message, { error: true });
 async function openExternal(url) { try { await api("/api/open/external", { url }); toast("Opened in your browser", { ms: 1200 }); } catch (e) { failToast(e); } }
 async function openExplorer(p, projectId = linkProjectId()) { try { await api("/api/open/explorer", { path: p, projectId }); } catch (e) { failToast(e); } }
@@ -5748,7 +5757,7 @@ function connect() {
   on("update_resumed", (d) => { if (!POPOUT && d?.resumed?.length) toast(`Updated — resumed work in ${d.resumed.length} chat${d.resumed.length === 1 ? "" : "s"}`, { ms: 3200 }); });
   on("update_status", (d) => { if (!POPOUT) renderUpdatePill(d); }); // v1.3.5 live SSE push when a new release lands
   // v2.6.0 Hive Studio
-  on("studio_update", (d) => { if (!d?.projectId || !S.st) return; (S.st.studioSummary ||= {})[d.projectId] = d.summary || null; const p = (S.st.projects || []).find((x) => x.id === d.projectId); if (p && d.summary && p.studio && p.studio.enabled !== d.summary.enabled) refreshSoon(); studioChanged(d.projectId); refreshPeek(); });
+  on("studio_update", (d) => { if (!d?.projectId || !S.st) return; if (d.projectId === studioCtx().projectId) pivotCard.load(); (S.st.studioSummary ||= {})[d.projectId] = d.summary || null; const p = (S.st.projects || []).find((x) => x.id === d.projectId); if (p && d.summary && p.studio && p.studio.enabled !== d.summary.enabled) refreshSoon(); studioChanged(d.projectId); refreshPeek(); });
   on("pollen_update", (d) => { if (d?.projectId === studioCtx().projectId) studioTab.onPollen(d); });
   on("honey_climb_update", (d) => applyStudioRun("climb", d));
   on("ever_buzz_update", (d) => applyStudioRun("everBuzz", d));

@@ -1,7 +1,10 @@
 // v2.7.0 Guided Project Creator: a step-by-step wizard that turns a few clicks and up to three approved concept images
-// into a new project folder with a design bible, visual targets, a wave plan, a local git commit and mapped Studio
-// departments. Everything above createProjectWizardService() is pure; nothing here ever starts work on its own: the
-// only model calls are the two the user clicks (follow-up questions, concept image).
+// into a new project folder with a design bible, visual targets, an approved production method, a local git commit and mapped
+// Studio departments. Everything above createProjectWizardService() is pure; nothing here ever starts work on its own: the
+// only model calls are the three the user clicks (follow-up questions, concept image, method investigation).
+//
+// v2.9.0: the plan is no longer a template. planned.md holds Wave 0 of the production contract (server/method_architect.mjs)
+// and nothing else: later waves are planned after the proof. An undecided method gives one blocking discovery task.
 //
 // Safety (DAT-11 in docs/DESIGN_RULES.md):
 //   - the target folder is validated before anything is written, and existing non-empty folders are never touched;
@@ -14,11 +17,20 @@ import path from "node:path";
 import { API_OPTIONS, buildCapabilityPromptPrefix, capabilityOptions, imageToolOption } from "./capabilities.mjs";
 import { git } from "./checkpoints.mjs";
 import { sniffImage } from "./local_open.mjs";
+import { DISCOVERY_ID, MISSING_ART_ID, TOOL_LABELS, assetMath, buildOfflineUnresolvedContract, contractFromProposal, contractSummary, discoverMethods, waveZeroItems } from "./method_architect.mjs";
+import { hashInputs, renderExports } from "./methods.mjs";
+import { productionGateOf } from "./production_gate.mjs";
+import { probeToolchain } from "./proof_capture.mjs";
 import { isExhausted, pickCoordinator, pickForTask } from "./router.mjs";
 import { realFolderPath, sensitiveFolderReason, unsafePathShape } from "./state_store.mjs";
 import { STUDIO_PRESETS } from "./studio_presets.mjs";
 import { execHiddenAsync } from "./subprocess.mjs";
+import { makerOf } from "./visual_critic.mjs";
 
+/** The steps of the dialog, by name. web/project_wizard.js uses the same ids. */
+export const WIZARD_STEP_IDS = Object.freeze(["type", "design", "concept", "method", "build", "launch"]);
+export const METHOD_TIMEOUT_MS = 240_000; // for each of the at most three questions of one investigation
+export const WEB_PROOF_URL = "http://127.0.0.1:4173/"; // where a web project shows itself for its proof picture
 export const REFERENCES_DIR = "docs/references";
 export const CONCEPT_MAX_BYTES = 25 * 1024 * 1024;
 export const QUESTIONS_TIMEOUT_MS = 120_000;
@@ -52,7 +64,7 @@ export function moduleName(title) {
 
 function gameFolders(answers = {}) {
   const engine = answerText(answers, "engine").toLowerCase();
-  if (engine.includes("unreal")) return withDocs([...GAME_FOLDERS.map((f) => `Source/${moduleName(answers.title)}/${f}`), "Tools", "Tests", "Config", "Content"]);
+  if (engine.includes("unreal")) return withDocs([...GAME_FOLDERS.map((f) => `Source/${moduleName(answers.title)}/${f}`), "Tools", "Tests", "Config", "Content", "ArtSource"]); // v2.9.0: Content stays Queen-only, so Art & Assets works in ArtSource
   if (engine.includes("unity")) return withDocs([...GAME_FOLDERS.map((f) => `Assets/Scripts/${f}`), "Assets/Editor", "Assets/Tests", "Assets/Scenes", "Assets/Art"]);
   if (engine.includes("godot")) return withDocs([...GAME_FOLDERS.map((f) => `scripts/${f.toLowerCase()}`), "tools", "tests", "scenes", "assets"]);
   return withDocs([...GAME_FOLDERS.map((f) => `src/${f.toLowerCase()}`), "tools", "tests", "assets"]);
@@ -76,10 +88,11 @@ const freezeDeep = (v) => {
   if (v && typeof v === "object" && !Object.isFrozen(v)) { Object.freeze(v); for (const x of Object.values(v)) freezeDeep(x); }
   return v;
 };
+/** `hints` only say what kind of proof is likely when the description is silent; no type ever names a method. */
 /** Type id -> the question deck, the three concept slots and the starting folders. `styleKey` / `kindKey` name the fields the prompts lead with. */
 export const WIZARD_TYPES = freezeDeep({
   game_dev: {
-    id: "game_dev", presetId: "game_dev", icon: STUDIO_PRESETS.game_dev.icon, label: "Game", noun: "game", tagline: "Characters, combat, worlds and a playable first slice.",
+    id: "game_dev", presetId: "game_dev", hints: { hasVisualOutput: true, hasMotion: true, interactiveInput: true }, icon: STUDIO_PRESETS.game_dev.icon, label: "Game", noun: "game", tagline: "Characters, combat, worlds and a playable first slice.",
     pitchHint: "A lone courier crosses a storm-torn desert, bargaining with machines to bring the rain back.",
     kindKey: "genre", styleKey: "artStyle",
     fields: [
@@ -98,7 +111,7 @@ export const WIZARD_TYPES = freezeDeep({
     scaffoldFolders: gameFolders,
   },
   desktop_app: {
-    id: "desktop_app", presetId: "desktop_app", icon: STUDIO_PRESETS.desktop_app.icon, label: "Desktop App", noun: "desktop app", tagline: "A native window, a local core and a clean installer.",
+    id: "desktop_app", presetId: "desktop_app", hints: { hasVisualOutput: true, interactiveInput: true }, icon: STUDIO_PRESETS.desktop_app.icon, label: "Desktop App", noun: "desktop app", tagline: "A native window, a local core and a clean installer.",
     pitchHint: "A calm writing studio that keeps every draft, note and source in one window.",
     kindKey: "appKind", styleKey: "visualStyle",
     fields: [
@@ -110,7 +123,7 @@ export const WIZARD_TYPES = freezeDeep({
     conceptSlots: APP_SLOTS, scaffoldFolders: desktopFolders,
   },
   web_app: {
-    id: "web_app", presetId: "web_app", icon: STUDIO_PRESETS.web_app.icon, label: "Web App", noun: "web app", tagline: "Pages, an API, data and a deployable first version.",
+    id: "web_app", presetId: "web_app", hints: { hasVisualOutput: true, interactiveInput: true }, icon: STUDIO_PRESETS.web_app.icon, label: "Web App", noun: "web app", tagline: "Pages, an API, data and a deployable first version.",
     pitchHint: "A neighborhood tool library where people lend, borrow and review each other's gear.",
     kindKey: "appKind", styleKey: "visualStyle",
     fields: [
@@ -122,7 +135,7 @@ export const WIZARD_TYPES = freezeDeep({
     conceptSlots: APP_SLOTS, scaffoldFolders: webFolders,
   },
   blank: {
-    id: "blank", presetId: "blank", icon: "✨", label: "Custom", noun: "project", tagline: "Anything else: a tool, a library, a story, an experiment.",
+    id: "blank", presetId: "blank", hints: {}, icon: "✨", label: "Custom", noun: "project", tagline: "Anything else: a tool, a library, a story, an experiment.",
     pitchHint: "Say in a sentence or two what this is and who it is for.",
     kindKey: "kind", styleKey: "visualStyle",
     fields: [
@@ -332,37 +345,9 @@ const BUILTIN_QUESTIONS = freezeDeep({
 export const builtinFollowUps = (typeId) => structuredClone(BUILTIN_QUESTIONS[wizardType(typeId).id]);
 
 // ------------------------------------------------------------------------------------------------ blueprint files
-const CONTRACT = Object.freeze({
+const LOOK_RULES = Object.freeze({
   game_dev: ["Match the camera angle, distance and framing of the gameplay picture.", "Take the color palette, light direction and material treatment from the pictures, not from engine defaults.", "Keep hero and enemy silhouettes readable at gameplay distance.", "Place HUD elements where the HUD picture places them, with the same shapes and spacing."],
   app: ["Rebuild the layout regions of the main picture at the same proportions before styling details.", "Take colors, corner radii, borders and type sizes from the pictures and store them as named variables.", "Use one shared component for every repeated button, card and input.", "Compare each finished screen with its picture side by side at the same window size."],
-});
-const SLICE = Object.freeze({
-  game_dev: (a) => [`One small ${a.artStyle ? `${a.artStyle.toLowerCase()} ` : ""}area with final-quality camera, movement and light`, "One complete core action with sound and visual feedback", "One enemy or obstacle that can beat the player", "Start, win, lose and retry without restarting the program"],
-  desktop_app: () => ["The main window opens in the chosen visual style", "One real task works from start to finish and its result is saved", "Closing and reopening the app keeps the work", "One settings choice takes effect at once"],
-  web_app: () => ["The main page loads in the chosen visual style on phone and desktop", "One real task works from start to finish and is stored in the database", "Errors and empty states are shown clearly", "The site runs from one documented command"],
-  blank: () => ["The smallest version that is useful runs from start to finish", "One real example works without manual fixes", "Someone else can run it by following the README"],
-});
-const WAVES = Object.freeze({
-  game_dev: (a) => [
-    ["Wave 1 — Vertical Slice", ["Set up the project so it opens, runs and builds from a clean checkout", `Character & Movement: player controller with the ${a.camera ? a.camera.toLowerCase() : "chosen"} camera`, `Combat & Abilities: one core ${a.genre ? `${a.genre.toLowerCase()} ` : ""}action with feedback`, "World Systems: one small playable area that matches the gameplay target", "AI & NPCs: one enemy or obstacle", "UI & HUD: the minimum HUD from the HUD target", "Gate: play the slice from start to finish and compare it with docs/VISUAL_TARGETS.md"]],
-    ["Wave 2 — Core Systems", ["Items & Progression: items, rewards and one upgrade path", "Combat & Abilities: a full set of actions with balance data in files", "AI & NPCs: three distinct behaviours", "World Systems: loading between areas and world state", ...(/single/i.test(a.players) || !a.players ? ["Save and load progress"] : [`Netcode & Online: ${a.players.toLowerCase()} session with two players`, "Save and load progress"]), "Build, Tools & Tests: automated tests for the core rules"]],
-    ["Wave 3 — Content & Polish", ["Build out the remaining areas, enemies and items", "Menus, settings and accessibility options", "Sound, effects and animation polish", "Performance pass on the slowest scene", "Packaged build and a full playthrough without blockers"]],
-  ],
-  desktop_app: (a) => [
-    ["Wave 1 — Vertical Slice", [`Set up ${a.stack || "the project"} so the app starts from a clean checkout`, "Frontend UI: the main window that matches the main workspace target", "Core Services: one real task from input to saved result", "Native Shell: window size, position and close behaviour", "Build, Tests & Release: one test that covers that task", "Gate: complete the task in the running app and compare it with docs/VISUAL_TARGETS.md"]],
-    ["Wave 2 — Core Systems", ["Core Services: full data model with safe saving and migration", "Frontend UI: the remaining main surfaces", "Frontend UI: the detail view or dialog from its target", "Native Shell: shortcuts, menus and file handling", "Build, Tests & Release: tests for the core services"]],
-    ["Wave 3 — Content & Polish", ["Settings and accessibility", "Empty, loading and error states everywhere", "Startup time and memory pass", "Installer and update path", "Full walkthrough on a clean computer"]],
-  ],
-  web_app: (a) => [
-    ["Wave 1 — Vertical Slice", [`Set up ${a.stack || "the project"} so it runs from one command`, "Frontend: the main page that matches the main workspace target", "API & Server: one real endpoint with input checks", "Data & Schema: the first tables and a migration", "Infra, CI & E2E: one end-to-end test of the main task", "Gate: complete the task in a browser and compare it with docs/VISUAL_TARGETS.md"]],
-    ["Wave 2 — Core Systems", ["Frontend: the remaining key pages", "API & Server: the full set of routes with permission checks", "Data & Schema: indexes, seed data and backups", "Frontend: shared components from the component sheet", "Infra, CI & E2E: tests run on every change"]],
-    ["Wave 3 — Content & Polish", ["Real content and copy on every page", "Accessibility and phone layout", "Page speed pass", "Error tracking and a production deployment guide", "Full walkthrough on phone and desktop"]],
-  ],
-  blank: (a) => [
-    ["Wave 1 — Vertical Slice", [`Set up ${a.stack || "the project"} so it runs from a clean checkout`, "Build the smallest useful version from start to finish", "Add one test or repeatable check for it", "Gate: run it on a real example and compare it with docs/VISUAL_TARGETS.md"]],
-    ["Wave 2 — Core Systems", ["Build the remaining main parts", "Handle bad input and failures clearly", "Cover the main parts with tests"]],
-    ["Wave 3 — Content & Polish", ["Write the documentation and examples", "Polish the look and the wording", "Prepare the first release and try it from scratch"]],
-  ],
 });
 const IGNORE_COMMON = ["# Secrets", ".env", ".env.*", "!.env.example", "*.pem", "*.key", "", "# System and editor files", ".DS_Store", "Thumbs.db", "desktop.ini", ".idea/", ".vs/", "*.log", "*.tmp"];
 function ignoreLines(type, a) {
@@ -381,31 +366,54 @@ function ignoreLines(type, a) {
 /** "docs/references/<slot>.<ext>" of an approved concept. */
 const referencePath = (c) => `${REFERENCES_DIR}/${c.fileName}`;
 
+/** What the method depends on: cleaned answers and the approved pictures by content. A change here ends an approval. */
+const designInputs = (type, a, followUps, approved) => ({ designAnswers: { typeId: type.id, ...a, followUps }, approvedConceptImages: approved.map((c) => ({ slotId: c.slotId, sha256: c.sha256 || null })) });
+/** Answers + approved pictures -> what the Method Architect reads. The folders and the capture come from the server's own scaffold. */
+export function methodInputs({ typeId, answers = {}, followUps = [], approvedConcepts = [] } = {}) {
+  const type = wizardType(typeId); const a = cleanAnswers(typeId, answers); const fu = cleanFollowUps(followUps); const inputs = designInputs(type, a, fu, approvedConcepts);
+  const folders = type.scaffoldFolders(a).filter((f) => f !== "docs" && f !== REFERENCES_DIR); const last = (f) => f.split("/").at(-1).toLowerCase(); const tech = `${answerText(a, "engine")} ${answerText(a, "stack")}`.toLowerCase();
+  const art = folders.filter((f) => ["art", "assets", "artsource", "public"].includes(last(f))); const inside = (list) => list.map((f) => `${f}/**`);
+  const capture = tech.includes("godot") ? { adapter: "godot", fps: 12, frames: 24 } : type.id === "web_app" || /web \(|web ui|electron/.test(tech) ? { adapter: "web", url: WEB_PROOF_URL, width: 1280, height: 720 } : null;
+  return {
+    inputs, inputHash: hashInputs(inputs),
+    brief: {
+      title: a.title, pitch: a.pitch, answers: type.fields.map((f) => answerText(a, f.id)).filter(Boolean), followUps: fu.map((f) => f.answer), hints: type.hints, capture,
+      details: [...type.fields.map((f) => [f.label, answerText(a, f.id)]).filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`), ...fu.map((f) => `${f.question} ${f.answer}`)],
+      paths: { art: inside(art), ui: inside(folders.filter((f) => ["ui", "hud"].includes(last(f)))), code: inside(folders.filter((f) => !art.includes(f))) },
+    },
+    conceptMeta: approvedConcepts.map((c) => ({ label: type.conceptSlots.find((s) => s.id === c.slotId)?.label || c.slotId, notes: c.notes || "", file: referencePath(c), view: c.fileName })),
+  };
+}
+
 /**
  * The text files of a new project: { files: { "<relative path>": text }, waveCount }. `approvedConcepts` items are
- * { slotId, fileName, prompt?, notes? } where fileName is the copy inside docs/references.
+ * { slotId, fileName, prompt?, notes? } where fileName is the copy inside docs/references. `contract` is the production contract;
+ * without one the method is undecided, and the plan is one blocking discovery task.
  */
-export function buildBlueprintFiles({ typeId, answers = {}, followUps = [], approvedConcepts = [] } = {}) {
+export function buildBlueprintFiles({ typeId, answers = {}, followUps = [], approvedConcepts = [], contract = null } = {}) {
   const type = wizardType(typeId); const a = cleanAnswers(typeId, answers); const fu = cleanFollowUps(followUps);
   const title = mdText(a.title, 80) || "New Project";
-  const pitch = a.pitch ? a.pitch.split("\n").map((l) => mdText(l, 1200)).filter(Boolean) : [`A new ${type.noun}. Describe the idea here before the first wave starts.`];
+  const pitch = a.pitch ? a.pitch.split("\n").map((l) => mdText(l, 1200)).filter(Boolean) : [`A new ${type.noun}. Describe the idea here before Wave 0 starts.`];
   const choices = type.fields.map((f) => [f.label, mdText(answerText(a, f.id), 400)]).filter(([, v]) => v);
   const shots = (Array.isArray(approvedConcepts) ? approvedConcepts : []).filter(isObj).map((c) => ({ ...c, slot: type.conceptSlots.find((s) => s.id === c.slotId) })).filter((c) => c.slot && ATTACHMENT_NAME_RE.test(String(c.fileName || "")));
-  const slice = SLICE[type.id](a); const waves = WAVES[type.id](a);
   const missing = type.conceptSlots.filter((s) => !shots.some((c) => c.slot.id === s.id));
+  if (!contract) { const m = methodInputs({ typeId, answers: a, followUps: fu, approvedConcepts: shots }); contract = buildOfflineUnresolvedContract({ brief: m.brief, conceptMeta: m.conceptMeta, revision: 1 }); }
+  const decided = contract.status === "resolved"; const methodOf = (p) => p.candidates.find((c) => c.id === p.methodId);
 
   const bible = [
     `# ${title} — Design Bible`, "", "The single source of truth for this project. Change a decision here first, then in the code.", "",
     "## Vision", "", ...pitch, "",
-    type.id === "game_dev" ? "## Core Loop" : "## Core Features", "", ...slice.map((s) => `- ${s}`), "",
     "## Locked Choices", "", ...(choices.length ? choices.map(([k, v]) => `- **${k}:** ${v}`) : ["- Nothing is locked yet."]), "",
     "## Follow-up Answers", "", ...(fu.length ? fu.map((f) => `- **${mdText(f.question, 200)}** ${mdText(f.answer, 200)}`) : ["- No follow-up questions were answered."]), "",
     "## Visual Contract", "",
     ...(shots.length
-      ? ["The approved pictures below are the target. Work backwards from them: measure the layout, sample the colors and name the shapes before building.", "", ...shots.map((c) => `- **${c.slot.label}:** [${referencePath(c)}](references/${c.fileName})`), "", ...(CONTRACT[type.id] || CONTRACT.app).map((r, i) => `${i + 1}. ${r}`)]
+      ? ["The approved pictures below are the target. Work backwards from them: measure the layout, sample the colors and name the shapes before building.", "", ...shots.map((c) => `- **${c.slot.label}:** [${referencePath(c)}](references/${c.fileName})`), "", ...(LOOK_RULES[type.id] || LOOK_RULES.app).map((r, i) => `${i + 1}. ${r}`)]
       : ["No concept picture has been approved yet. Approve at least one before the look is final, save it in `docs/references/` and list it in `docs/VISUAL_TARGETS.md`."]), "",
-    "## Gate: Vertical Slice", "", `Wave 1 is done only when all of this works in the running ${type.noun}:`, "", ...slice.map((s) => `- ${s}`), "", "Do not start Wave 2 before this gate passes.", "",
-    "## Full Scope", "", ...waves.slice(1).flatMap(([name, items]) => [`### ${name}`, "", ...items.map((i) => `- ${mdText(i)}`), ""]),
+    "## Production Method", "",
+    ...(decided ? ["Approved by the user. `docs/production/PRODUCTION_METHODS.md` has the rules and their exceptions.", "", ...contract.pillars.map((p) => `- **${mdText(p.title, 100)}:** ${mdText(methodOf(p)?.title, 100)}`)]
+      : [`No method is decided yet: ${mdText(contract.reason, 300)} Build nothing on a guess. The discovery task in \`planned.md\` comes first.`, "", "Questions for the discovery:", "", ...contract.discovery.questions.map((q) => `- ${mdText(q)}`)]), "",
+    "## Gate: Wave 0 Proof", "", `Nothing is scaled up before the hardest case works in the running ${type.noun}:`, "",
+    ...contract.pillars.flatMap((p) => [`### ${mdText(p.title, 100)}`, "", ...(p.hardestCase ? [`Hardest case: ${mdText(p.hardestCase, 300)}`, ""] : []), ...p.observables.map((o) => `- ${o.level === "must" ? "Must" : "Should"}: ${mdText(o.text, 600)}`), ""]),
   ];
   const targets = [
     `# ${title} — Visual Targets`, "", "Every visual task names one of these pictures and is checked against it side by side.", "",
@@ -416,12 +424,16 @@ export function buildBlueprintFiles({ typeId, answers = {}, followUps = [], appr
     ...(missing.length ? ["## Still Open", "", ...missing.map((s) => `- **${s.label}:** ${s.hint}. Save it as \`${REFERENCES_DIR}/${s.id}.png\`.`), ""] : []),
     "## How To Check", "", "1. Capture the running result at the same size and framing as the picture.", "2. Compare layout first, then color and light, then detail.", "3. Write down each difference as a task in `planned.md`.", "",
   ];
-  const plan = [`# ${title} — Plan`, "", "Read `docs/DESIGN_BIBLE.md` and `docs/VISUAL_TARGETS.md` before starting a wave.", "", ...waves.flatMap(([name, items]) => [`## ${name}`, "", ...items.map((i) => `- [ ] ${mdText(i)}`), ""])];
-  const readme = [`# ${title}`, "", ...pitch, "", "## Documents", "", "- [Design bible](docs/DESIGN_BIBLE.md): vision, locked choices and the first gate", "- [Visual targets](docs/VISUAL_TARGETS.md): the approved concept pictures", "- [Plan](planned.md): three waves of work", "", ...(choices.length ? ["## At a Glance", "", ...choices.map(([k, v]) => `- **${k}:** ${v}`), ""] : []), "## Getting Started", "", "The first task of Wave 1 sets up the project. Add the exact setup and run commands here when it is done.", ""];
+  const plan = [
+    `# ${title} — Plan`, "", "Read `docs/production/PRODUCTION_METHODS.md`, `docs/DESIGN_BIBLE.md` and `docs/VISUAL_TARGETS.md` first.", "",
+    `## Wave 0 — ${decided ? "Proof Gate (hardest case)" : "Discovery (blocks everything else)"}`, "", ...waveZeroItems(contract).map((i) => `- [ ] ${mdText(i, 700)}`), "",
+    "## After Wave 0", "", decided ? "Later waves are planned here after the user approved the proof. Nothing is scaled up before that." : "There is no plan for later work yet. It is written after the user approved a method and its proof.", "",
+  ];
+  const readme = [`# ${title}`, "", ...pitch, "", "## Documents", "", "- [Design bible](docs/DESIGN_BIBLE.md): vision, locked choices and the proof gate", "- [Visual targets](docs/VISUAL_TARGETS.md): the approved concept pictures", "- [Production methods](docs/production/PRODUCTION_METHODS.md): how the hard parts are made, and which rules apply", "- [Plan](planned.md): Wave 0 comes first", "", ...(choices.length ? ["## At a Glance", "", ...choices.map(([k, v]) => `- **${k}:** ${v}`), ""] : []), "## Getting Started", "", "Wave 0 sets up what the proof needs. Add the exact setup and run commands here when it is done.", ""];
   const text = (lines) => `${lines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd()}\n`;
   return {
-    files: { "docs/DESIGN_BIBLE.md": text(bible), "docs/VISUAL_TARGETS.md": text(targets), "planned.md": text(plan), "README.md": text(readme), ".gitignore": text(ignoreLines(type, a)) },
-    waveCount: waves.length,
+    files: { "docs/DESIGN_BIBLE.md": text(bible), "docs/VISUAL_TARGETS.md": text(targets), "planned.md": text(plan), "README.md": text(readme), ".gitignore": text(ignoreLines(type, a)), ...renderExports(contract) },
+    waveCount: 1, contract,
   };
 }
 
@@ -463,9 +475,9 @@ export function imagePathsInReply(text) {
  * deps: store, orchestrator (object or getter), studio (object or getter), dataDir, generateImage({ optionId, prompt, signal }),
  * localImage() -> the generator on this PC ({ ready, state, modelLabel }), nanoBanana() -> { status, resetsAt }, onImageRun(run) -> its
  * evidence (tool_cooldowns.mjs),
- * runCommand(file, args, opts) for git, imageKeys() -> { openai, gemini }, saveUpload([{ name, dataUrl }]) -> [{ name, url, path }].
+ * probe(opts) -> the tools on this PC (read-only look-ups), runCommand(file, args, opts) for git, imageKeys() -> { openai, gemini }, saveUpload([{ name, dataUrl }]) -> [{ name, url, path }].
  */
-export function createProjectWizardService({ store, orchestrator, studio, dataDir, generateImage = null, runCommand = execHiddenAsync, imageKeys = () => ({}), localImage = () => null, nanoBanana = () => null, onImageRun = null, saveUpload = null, home = os.homedir(), env = process.env, questionsTimeoutMs = QUESTIONS_TIMEOUT_MS, conceptTimeoutMs = CONCEPT_TIMEOUT_MS }) {
+export function createProjectWizardService({ store, orchestrator, studio, dataDir, generateImage = null, runCommand = execHiddenAsync, imageKeys = () => ({}), localImage = () => null, nanoBanana = () => null, onImageRun = null, saveUpload = null, home = os.homedir(), env = process.env, questionsTimeoutMs = QUESTIONS_TIMEOUT_MS, conceptTimeoutMs = CONCEPT_TIMEOUT_MS, methodTimeoutMs = METHOD_TIMEOUT_MS, probe = probeToolchain }) {
   const attDir = path.join(dataDir, "attachments");
   const live = (x) => (typeof x === "function" ? x() : x) || null;
   const building = new Set(); // target folders a scaffold is writing right now
@@ -505,7 +517,7 @@ export function createProjectWizardService({ store, orchestrator, studio, dataDi
   async function meta() {
     const { provider, hasFree, ...image } = await backends(); // image.order = every generator a picture may use, in order
     const types = Object.values(WIZARD_TYPES).map(({ scaffoldFolders: _f, ...t }) => ({ ...structuredClone(t), conceptSlots: t.conceptSlots.map(({ brief: _b, ...s }) => ({ ...s })), departments: STUDIO_PRESETS[t.presetId].departments.length }));
-    return { ok: true, types, image, defaultParentDir: defaultParentDir() };
+    return { ok: true, steps: [...WIZARD_STEP_IDS], types, image, defaultParentDir: defaultParentDir() };
   }
 
   /** The project that already uses this folder (typed or real path; like store.addProject, letter case never matters), or null. */
@@ -648,9 +660,71 @@ export function createProjectWizardService({ store, orchestrator, studio, dataDi
       if (typeof name !== "string" || name.length > 120 || !ATTACHMENT_NAME_RE.test(name) || RESERVED_NAME_RE.test(name.split(".")[0])) throw httpError(400, "An approved picture must be one of Hivemind's own attachments.");
       const img = readConfinedImage(path.join(attDir, name), [attDir]);
       if (img.error) throw httpError(400, `The picture for ${s.label} cannot be used: ${img.error}.`);
-      out.push({ slotId: s.id, label: s.label, attachmentName: name, fileName: `${s.id}${img.ext}`, buf: img.buf, prompt: multiLine(c.prompt, 3000), notes: multiLine(c.notes, 600) });
+      out.push({ slotId: s.id, label: s.label, attachmentName: name, fileName: `${s.id}${img.ext}`, buf: img.buf, sha256: crypto.createHash("sha256").update(img.buf).digest("hex"), prompt: multiLine(c.prompt, 3000), notes: multiLine(c.notes, 600) });
     }
     return out;
+  }
+
+  // ---------------------------------------------------------------------------------------------- production method (v2.9.0)
+  /** The checked inputs of the method step: the same answers and pictures the scaffold will use. */
+  function readMethodInputs({ typeId, name, answers = {}, followUps = [], approvedConcepts = [] }) {
+    const type = wizardType(typeId); const approved = loadApproved(type, approvedConcepts);
+    return { approved, ...methodInputs({ typeId, answers: { ...(isObj(answers) ? answers : {}), title: oneLine(name ?? answers?.title, 80) }, followUps, approvedConcepts: approved }) };
+  }
+  /** One question of the Method Architect to a read-only seat. The challenge goes to another maker when one is free. */
+  function methodSeat(approved) {
+    let proposer = null;
+    return async ({ stage, prompt, signal }) => {
+      refuseIfPaused(); // a question that would start after END NOW or WIND DOWN is not asked
+      const st = await providersNow(); let pick = null;
+      if (stage === "challenge" && proposer) pick = pickForTask("audit", { ...st, activeCount: 0 }, { exclude: Object.keys(st.providers || {}).filter((id) => makerOf(id) === proposer) });
+      if (!pick?.ok) pick = pickCoordinator(st, live(orchestrator)?.coordinatorSlot?.());
+      if (!pick.ok) pick = pickForTask("summarize", { ...st, activeCount: 0 });
+      if (!pick.ok || !pick.provider) return { ok: false, error: "no signed-in AI tool is free right now" };
+      proposer ||= makerOf(pick.provider.id);
+      return withStage((cwd) => {
+        for (const c of approved) fs.writeFileSync(path.join(cwd, c.fileName), c.buf, { flag: "wx" }); // copies to look at; the stage goes again
+        return runSeat({ provider: pick.provider, model: pick.model || null, effort: "medium", prompt, cwd, readOnly: true, task: `Guided Creator: method ${stage}` }, { timeoutMs: methodTimeoutMs, signal });
+      });
+    };
+  }
+  /** Step 4, one click: compare methods, challenge the best one. Nothing is approved or written here. */
+  async function investigateMethod({ signal = null, ...input } = {}) {
+    refuseIfPaused(); const m = readMethodInputs(input);
+    let tool = null; try { tool = localImage(); } catch { tool = null; }
+    const drives = [...new Set((store.state?.projects || []).filter((p) => typeof p?.path === "string" && !netPath(p.path)).map((p) => path.parse(p.path).root))]; // tools often live on the drive of the other projects
+    const r = await discoverMethods({ brief: m.brief, conceptMeta: m.conceptMeta, toolchain: probe({ cwd: dataDir, drives, env, localImage: tool }), mode: "new_project", askModel: methodSeat(m.approved), signal });
+    if (r.cancelled || signal?.aborted) throw httpError(409, "Cancelled.");
+    refuseIfPaused();
+    // for the page only: what each method costs here and which tool is missing. Both are left out when the proposal is read again
+    const shown = (c) => ({ ...c, math: assetMath(c, r.tools).text, missingTools: c.needs.filter((k) => k !== "localImage" && !r.tools.have.includes(k)).map((k) => TOOL_LABELS[k]) });
+    const proposal = r.proposal && { ...r.proposal, pillars: r.proposal.pillars.map((p) => ({ ...p, candidates: p.candidates.map(shown) })) };
+    return { ok: true, status: r.status, reason: r.reason, repaired: r.repaired, inputHash: m.inputHash, proposal, tools: r.tools, summary: contractSummary(r.contract) };
+  }
+  const staleApproval = () => httpError(409, "Your answers or pictures changed after the method was approved. Approve it again.", { code: "method_approval_stale" });
+  function rebuildContract(m, { proposal, picks }) {
+    try { return contractFromProposal({ proposal, picks, brief: m.brief, conceptMeta: m.conceptMeta, revision: 1 }); } catch (e) { throw httpError(400, oneLine(e?.message || e, 300)); }
+  }
+  /** The user's click on Approve: a receipt for exactly these answers, pictures, methods and rules. */
+  function approveMethod({ proposal, picks = {}, inputHash = null, ...input } = {}) {
+    const m = readMethodInputs(input); if (inputHash !== m.inputHash) throw staleApproval();
+    const { contract, contractHash } = rebuildContract(m, { proposal, picks });
+    return { ok: true, inputHash: m.inputHash, contractHash, summary: contractSummary(contract) };
+  }
+  /** The contract a new project starts with: the approved one, checked again, or an openly undecided one. */
+  function contractForScaffold(m, method) {
+    if (!isObj(method) || method.unresolved === true) return buildOfflineUnresolvedContract({ brief: m.brief, conceptMeta: m.conceptMeta, reason: oneLine(method?.reason, 300), revision: 1 });
+    if (method.inputHash !== m.inputHash) throw staleApproval();
+    const { contract, contractHash } = rebuildContract(m, method); if (contractHash !== method.contractHash) throw staleApproval();
+    return contract;
+  }
+  /** SQLite is the authority: save the contract there and, when the user approved it, put it in force. The files say the same already. */
+  function saveContract(projectId, contract, m) {
+    const gate = productionGateOf(store); const row = gate.saveDraft({ projectId, contract, inputs: m.inputs });
+    if (contract.status !== "resolved") return row;
+    const done = gate.approve({ projectId, revision: row.revision, contractHash: row.contractHash, userInitiated: true }); // the click on "Approve & Lock Method"
+    if (contract.decisions.some((d) => d.id === MISSING_ART_ID && d.optionId === "greybox") && m.brief.paths.art.length) gate.issueGrant({ projectId, ruleId: "MTH-05", predicateId: "user_approved_greybox", scope: { paths: m.brief.paths.art }, reason: "chosen in the Guided Project Creator", userInitiated: true });
+    return done;
   }
 
   /** Creates the folders and files. Anything that fails removes exactly what was created here and nothing else. */
@@ -683,27 +757,28 @@ export function createProjectWizardService({ store, orchestrator, studio, dataDi
   }
 
   /** Turn Studio on and give every department the folders that were just created. */
-  async function wireStudio(project, type, folders) {
+  async function wireStudio(project, type, folders, engine = null) {
     const s = live(studio); if (!s) throw new Error("Hive Studio is not available");
     await s.setConfig({ projectId: project.id, patch: { enabled: true, presetId: type.presetId } });
     // The repo scan suggests at most 12 folders, so every new folder is named here as well.
     const list = folders.filter((f) => f !== "docs" && f !== REFERENCES_DIR).map((p) => ({ path: p }));
     const touches = (x, y) => { const a = x.toLowerCase(); const b = y.toLowerCase(); return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`); };
     for (const g of s.suggestFromRepo(project.id).suggestions || []) if (!list.some((l) => touches(l.path, g.path))) list.push({ path: g.path });
-    return s.applyPreset({ projectId: project.id, presetId: type.presetId, repoScan: { suggestions: list } });
+    return s.applyPreset({ projectId: project.id, presetId: type.presetId, repoScan: { suggestions: list }, engine });
   }
 
-  async function scaffold({ typeId, name, parentDir, answers = {}, followUps = [], approvedConcepts = [], enableStudio = true } = {}) {
+  async function scaffold({ typeId, name, parentDir, answers = {}, followUps = [], approvedConcepts = [], method = null, enableStudio = true } = {}) {
     const type = wizardType(typeId);
     const title = oneLine(name, 80);
     const t = checkTarget({ parentDir, name: title }); if (!t.ok) throw httpError(400, t.error);
     const a = cleanAnswers(typeId, { ...(isObj(answers) ? answers : {}), title });
     const fu = cleanFollowUps(followUps); const approved = loadApproved(type, approvedConcepts);
+    const m = methodInputs({ typeId, answers: a, followUps: fu, approvedConcepts: approved }); const contract = contractForScaffold(m, method); const decided = contract.status === "resolved";
     const key = t.path.toLowerCase(); if (building.has(key)) throw httpError(409, "This project is already being created.");
     building.add(key);
     try {
       const folders = type.scaffoldFolders(a); const warnings = [];
-      const blueprint = buildBlueprintFiles({ typeId, answers: a, followUps: fu, approvedConcepts: approved });
+      const blueprint = buildBlueprintFiles({ typeId, answers: a, followUps: fu, approvedConcepts: approved, contract });
       const files = new Map(Object.entries(blueprint.files));
       for (const c of approved) files.set(referencePath(c), c.buf);
       // git does not keep empty folders: a placeholder keeps the department folders in the first commit
@@ -717,30 +792,36 @@ export function createProjectWizardService({ store, orchestrator, studio, dataDi
       let project;
       try { project = store.addProject({ name: title, path: t.path }); } catch (e) { throw httpError(400, `The files were created in ${t.path}, but the project could not be added: ${oneLine(e?.message || e, 200)}`); }
 
+      let revision = null;
+      try { revision = saveContract(project.id, contract, m); } catch (e) { warnings.push(`The production gate is NOT active for this project, so nothing holds back work before the proof: ${oneLine(e?.message || e, 200)}`); }
+
       let summary = null;
       if (enableStudio !== false) {
-        try { const r = await wireStudio(project, type, folders); for (const s of r.skipped || []) warnings.push(`Department ${s.name} was not created: ${s.reason}`); } catch (e) { warnings.push(`Hive Studio was not set up: ${oneLine(e?.message || e, 200)}`); }
+        try { const r = await wireStudio(project, type, folders, a.engine || null); for (const s of r.skipped || []) warnings.push(`Department ${s.name} was not created: ${s.reason}`); } catch (e) { warnings.push(`Hive Studio was not set up: ${oneLine(e?.message || e, 200)}`); }
       }
       try { summary = live(studio)?.summary(project.id) || null; } catch { summary = null; }
       const thread = store.addThread({ projectId: project.id, title: `${title} — Creator Launch` });
       const depts = (summary?.departments || []).filter((d) => d.owns?.length);
       const text = [
         `**${mdText(title, 80)}** is ready. Nothing is running yet.`, "",
-        `- **Plan:** \`planned.md\` has ${blueprint.waveCount} waves. Wave 1 is a small finished slice with a clear gate.`,
+        decided ? `- **Method:** ${contract.pillars.map((p) => `${mdText(p.title, 80)}: ${mdText(p.candidates.find((c) => c.id === p.methodId).title, 80)}`).join("; ")}. Approved by you, with its rules in \`docs/production/PRODUCTION_METHODS.md\`.` : "- **Method:** not decided yet. A discovery task comes first and blocks everything else.",
+        `- **Plan:** \`planned.md\` has Wave 0 only: ${decided ? "prove the hardest case. Later waves are planned after your approval of the proof" : "find and approve a method. No later work is planned on a guess"}.`,
         "- **Design:** `docs/DESIGN_BIBLE.md` holds the vision and the locked choices.",
         `- **Look:** ${approved.length ? `${approved.length} approved ${approved.length === 1 ? "picture" : "pictures"} in \`${REFERENCES_DIR}/\`, explained in \`docs/VISUAL_TARGETS.md\`.` : "no concept picture is approved yet. `docs/VISUAL_TARGETS.md` lists what is missing."}`,
         ...(depts.length ? [`- **Studio:** ${depts.length} departments have their folders: ${depts.map((d) => mdText(d.name, 80)).join(", ")}.`] : []), "",
-        "**Next step for Queen Bee, when the user asks for it:** read the design bible, the visual targets and `planned.md`, then plan Wave 1 only. Check every visual task against its picture, and stop at the Wave 1 gate for the user's approval.",
+        decided ? "**Next step for Queen Bee, when the user asks for it:** read `docs/production/PRODUCTION_METHODS.md`, the design bible, the visual targets and `planned.md`, then do Wave 0 only. Use the approved method, check every visual task against its picture, and stop at the proof gate for the user's approval."
+          : "**Next step for Queen Bee, when the user asks for it:** do the discovery task of Wave 0 only. Compare at least two really different methods for the hardest part, challenge the better one, and ask the user to decide. Build nothing before that.",
       ].join("\n");
       store.addMessage(thread.id, { role: "system", text, meta: { projectWizard: true, attachments: approved.filter((c) => SERVED_NAME_RE.test(c.attachmentName)).map((c) => ({ name: c.label, url: `/api/attachments/${c.attachmentName}` })) } });
-      try { store.setThreadSuggestion?.(thread.id, "Plan and start Wave 1 from planned.md"); } catch { /* only a hint */ }
+      try { store.setThreadSuggestion?.(thread.id, decided ? "Start the Wave 0 proof from planned.md" : "Start the Wave 0 discovery from planned.md"); } catch { /* only a hint */ }
       return {
         ok: true, project, thread: store.getThread(thread.id) || thread, studio: summary, filesCreated: [...files.keys()].filter((f) => !f.endsWith("/.gitkeep")), foldersCreated: folders,
         referencesCopied: approved.map((c) => ({ slotId: c.slotId, label: c.label, file: referencePath(c), attachmentName: c.attachmentName, ...(SERVED_NAME_RE.test(c.attachmentName) ? { url: `/api/attachments/${c.attachmentName}` } : {}) })),
         gitInitialized: g.initialized, gitCommitted: g.committed, waveCount: blueprint.waveCount, warnings,
+        method: { status: contract.status, revision: revision?.revision ?? null, active: Boolean(revision), titles: contract.pillars.map((p) => p.candidates.find((c) => c.id === p.methodId)?.title).filter(Boolean), discovery: decided ? null : DISCOVERY_ID },
       };
     } finally { building.delete(key); }
   }
 
-  return { meta, checkTarget, generateFollowUps, generateConcept, uploadConcept, scaffold };
+  return { meta, checkTarget, generateFollowUps, generateConcept, uploadConcept, investigateMethod, approveMethod, scaffold };
 }

@@ -27,9 +27,9 @@ official CLIs you have installed and signed in to, and tracks each provider's us
 - **Hivemind Studio (3-tier departments).** Turn on Hive Studio per project to split work across unlimited customizable
   departments (Game Dev, Desktop App, Web App, or Blank presets plus add-ons). Each department gets its own persistent
   Lead bee, owned folders, Pollen Queue, memory, and **🍯 Wax Seal** verification gate inside the golden beehive floor plan.
-- **✨ Guided Project Creator.** Go from an idea to a ready project in five steps: pick Game, Desktop App, Web App or
-  Custom, click through the design choices, approve concept art, and get a folder with a design bible, a three-wave plan
-  and Studio departments that already own their folders.
+- **✨ Guided Project Creator.** Go from an idea to a ready project in six steps: pick Game, Desktop App, Web App or
+  Custom, click through design choices, approve concept art, compare & challenge real best-practice production methods
+  (zero static templates), and launch with a server-enforced Wave 0 Proof Gate and mapped Studio departments.
 - **Built-in 3-Seat Collaborative Review Council.** Run a 3-round read-only council (propose, critique, co-edited shared
   plan & weighted sign-off) with a live cost quote before launch and automatic exclusion of the active Queen seat.
 - **Opt-in 🍯 Honey Climb & 🐝 Ever-Buzz (∞).** Measured improvement loops and long-running background cycles that rest
@@ -65,6 +65,14 @@ official CLIs you have installed and signed in to, and tracks each provider's us
 ## Screenshots — Complete Visual Tour
 
 Click any image to view full size. Every major workspace view, stage tab, and settings page is shown below (100 % synthetic demo data).
+
+### New in v2.9 — Smart Production Methods, Built-In Exceptions & Wave 0 Proof Gates
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/39-method-step-v29.png" alt="Guided Project Creator on Step 4 Method showing two compared production methods (Recommended vs Challenged Risk), Wave 0 Proof Gate summary, built-in exceptions, and Approve and Lock Method"><br><sub><b>Discover &amp; challenge methods first (v2.9):</b> Step 4 compares at least two distinct method families with real asset math, challenges whether tests could false-pass, and locks approval to your concept art.</sub></td>
+    <td width="50%"><img src="docs/screenshots/40-proof-gate-pivot-v29.png" alt="Wave 0 Proof Gate and Pivot Card in Chat showing Wax Seal Passed beside Proof Seal Method Pivot, three captured game proof frames, active exceptions, Merge Systems Code Only, and Switch Method buttons"><br><sub><b>Prove the hardest case before scaling (v2.9):</b> Independent visual critic + real captures gate scaling. Keep good systems code via separate Merge while switching methods with one click.</sub></td>
+  </tr>
+</table>
 
 ### New in v2.8 — The Right Model for Each Department
 <table>

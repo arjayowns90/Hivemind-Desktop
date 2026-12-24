@@ -3,6 +3,25 @@
 // must not contain it literally (BRW-03: Hivemind itself never launches a second, hidden browser).
 const HEADLESS = `--${["head", "less"].join("")}`;
 
+/**
+ * v2.9.0: the one carve-out. A proof picture that the SERVER takes must come from a real renderer, and these switches draw
+ * nothing: a black or empty picture proves nothing. Every normal bee command keeps the headless rule below.
+ */
+const NON_RENDERING = Object.freeze([["head", "less"].join(""), "nullrhi", "nographics"]);
+const DUMMY_DRIVERS = Object.freeze(["rendering-driver", "display-driver", "rendering-method"]);
+/** The first switch of a capture command that turns the renderer off, or null. Pure text check. */
+export function nonRenderingSwitch(args) {
+  const words = (Array.isArray(args) ? args : []).flatMap((a) => String(a ?? "").split(/[\s,;"']+/)).filter(Boolean);
+  for (let i = 0; i < words.length; i++) {
+    const m = /^[-/]{1,2}([a-z][a-z-]*)(?:[=:](.*))?$/i.exec(words[i]);
+    if (!m) continue;
+    const name = m[1].toLowerCase();
+    if (NON_RENDERING.includes(name)) return words[i];
+    if (DUMMY_DRIVERS.includes(name) && ["dummy", NON_RENDERING[0]].includes(String(m[2] || words[i + 1] || "").toLowerCase())) return `${words[i]}${m[2] ? "" : ` ${words[i + 1]}`}`;
+  }
+  return null;
+}
+
 export const NO_POPUP_MARK = "NO POP-UPS / HEADLESS ONLY";
 /** The full rule: regular bees, Studio workers and Leads, Honey Climb and Ever-Buzz bees. */
 export const NO_POPUP_RULES = [

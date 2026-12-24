@@ -4400,6 +4400,17 @@ button.hs-chip:hover { border-color: var(--accent-border); color: var(--text); }
 .hs-files { max-height: 240px; overflow-y: auto; overflow-x: hidden; border: 1px solid var(--line-soft); border-radius: 7px; } .hs-file { display: flex; align-items: flex-start; gap: 8px; padding: 4px 9px; font-size: 12px; } .hs-file + .hs-file { border-top: 1px solid var(--line-soft); } .hs-file code { flex: 1 1 0; min-width: 0; background: none; padding: 0; } .hs-file small { flex: none; color: var(--muted); }
 .hs-buzzform textarea { min-height: 58px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); font: 12px/1.5 var(--mono); outline: 0; resize: vertical; } .hs-row3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; align-items: end; }
 
+/* v2.9.0 proof gate card */
+.hs-card.pv-card { border-left: 3px solid var(--accent); }
+.pv-pills { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; min-width: 0; } .pv-pills .hs-chip { overflow-wrap: anywhere; }
+.pv-frames { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 2px 0 6px; }
+.pv-frame { padding: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--surface); cursor: zoom-in; } .pv-frame:hover, .pv-frame:focus-visible { border-color: var(--accent-border); } .pv-frame img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; }
+.hs-card-b .pv-cap { margin: 0 0 6px; text-align: center; font-size: 11.5px; color: var(--muted); }
+.pv-help { display: flex; flex-wrap: wrap; gap: 7px; margin: 8px 0; } .pv-file { position: relative; display: inline-flex; align-items: center; cursor: pointer; } .pv-file.off { opacity: .55; } .pv-file input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.pv-exs { margin-top: 8px; padding: 7px 10px; border: 1px solid var(--line-soft); border-radius: 7px; background: var(--surface); font-size: 11.5px; line-height: 1.6; color: var(--text-2); overflow-wrap: anywhere; }
+.pv-x { padding: 0 3px; border: 0; background: none; color: var(--muted); font-size: 13px; line-height: 1; } .pv-x:hover { color: var(--text); }
+.hs-card > footer .pv-gap { flex: 1 1 0; }
+
 /* setup dialog */
 .modal.hs-setup { display: flex; flex-direction: column; width: min(1000px, 94vw); height: min(840px, 90vh); }
 .hs-shead { flex: none; display: flex; align-items: center; gap: 14px; padding: 14px 20px; border-bottom: 1px solid var(--line-soft); } .hs-shead > div { flex: 1 1 0; min-width: 0; } .hs-shead h2 { margin: 0; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .hs-shead p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
@@ -4517,6 +4528,25 @@ button.hs-chip:hover { border-color: var(--accent-border); color: var(--text); }
 .pw-depts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 20px; margin: 0; padding: 0; list-style: none; }
 .pw-depts li { display: grid; grid-template-columns: 22px minmax(0, 1fr) minmax(0, 1.3fr); align-items: baseline; gap: 6px; padding: 6px 0; border-top: 1px solid var(--line-soft); font-size: 12.5px; }
 .pw-zoom { position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; padding: 18px; background: rgba(8, 10, 14, .94); cursor: zoom-out; } .pw-zoom img { max-width: 100%; max-height: 100%; min-height: 0; border-radius: 8px; object-fit: contain; } .pw-zoom .hs-x { position: absolute; top: 12px; right: 12px; background: var(--panel); }
+/* v2.9.0 step 4: production method (web/method_step.js), and the kept draft */
+.pw-draft { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; padding: 11px 14px; border: 1px solid var(--accent-border); border-radius: 10px; background: var(--accent-soft); }
+.pw-draft > div { flex: 1 1 0; min-width: 0; } .pw-draft b { display: block; overflow-wrap: anywhere; } .pw-draft span { font-size: 12px; color: var(--text-2); }
+.pw-draft ~ .pw-types { min-height: calc(100% - 76px); }
+.mt-intro { margin-bottom: 16px; } .mt-intro h3, .mt-wait h3, .mt-open h3 { margin: 0 0 3px; font-size: 15px; } .mt-intro p { margin: 0; font-size: 12.5px; color: var(--text-2); }
+.mt-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; } .mt-cards + *, .mt-decision + * { margin-top: 18px; }
+.mt-part { margin: 0 0 8px; font-size: 13px; } .mt-stack { display: grid; gap: 14px; }
+.mt-card, .mt-box { min-width: 0; padding: 16px 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); overflow-wrap: anywhere; }
+.mt-card header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; } .mt-card b { font-size: 14px; font-weight: 600; color: var(--text-2); }
+.mt-card ul { margin: 10px 0 0; padding-left: 18px; color: var(--muted); font-size: 12.5px; } .mt-card li + li { margin-top: 5px; }
+.mt-card.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); } .mt-card.on b { color: var(--text); } .mt-card.on ul { color: var(--text-2); }
+.mt-badge, .mt-tag { flex: none; padding: 2px 9px; border: 1px solid var(--line); border-radius: 999px; font-size: 11.5px; font-style: normal; line-height: 17px; color: var(--text-2); white-space: nowrap; }
+.mt-badge.on { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); font-weight: 600; } .mt-badge.risk { border-color: rgba(249, 115, 22, .45); background: rgba(249, 115, 22, .12); color: #fb8a4c; }
+.mt-box h4 { margin: 0 0 6px; font-size: 13.5px; font-weight: 600; } .mt-box p { margin: 0; font-size: 12.5px; color: var(--text-2); } .mt-box p + p { margin-top: 6px; }
+.mt-dhead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 9px; } .mt-decision h4 { margin-bottom: 11px; }
+.mt-opts { display: flex; flex-wrap: wrap; gap: 9px; } .mt-opt { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 5px 13px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-2); text-align: left; }
+.mt-opt svg { flex: none; width: 14px; height: 14px; } .mt-opt:hover { border-color: var(--accent-border); } .mt-opt.on { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.mt-wait, .mt-open { max-width: 520px; margin: 11vh auto 0; } .mt-wait { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; } .mt-wait p, .mt-open p { margin: 0; color: var(--text-2); } .mt-wait .pw-spin { width: 30px; height: 30px; margin-bottom: 8px; }
+.mt-open { padding: 18px 20px; border: 1px solid var(--accent-border); border-radius: 10px; background: var(--accent-soft); } .mt-open p { margin: 8px 0 12px; }
 @media (max-width: 760px) { .pw-two, .pw-cards, .pw-types, .pw-depts, .pw-thumbs { grid-template-columns: minmax(0, 1fr); } .pw-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pw-steps li:not(.on) { font-size: 0; gap: 0; } }
 
 /* === v2.0.0 modules === */

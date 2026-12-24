@@ -377,6 +377,10 @@ describe("permanent guard suite", () => {
     ["menus_overlays:modal-back-one-owner", (f) => edit(f, "web/studio_hive_view.js", "return el && bar.contains(el) ? el : null;", "return el;")],
     ["menus_overlays:modal-back-one-owner", (f) => edit(f, "web/studio_setup.js", "if (session.live())", "if (true)")],
     ["menus_overlays:modal-back-one-owner", (f) => edit(f, "web/app.js", "dismissOpen: () => dismissActiveModal(),", "")],
+    // v2.9.0 post-build audit
+    ["menus_overlays:modal-back-one-owner", (f) => edit(f, "web/studio_setup.js", "modal, api, onUpgraded", "onUpgraded")],
+    ["methods:one-admission", (f) => edit(f, "server/orchestrator.mjs", "manual: manual && !approved && !unattended,", "manual: manual,")],
+    ["methods:one-admission", (f) => edit(f, "server/orchestrator.mjs", "item.studio?.paths?.length ? item.studio.paths : [\"\"]", "item.studio?.paths || item.owns")],
     // v2.7.0 MNU-10 / DAT-11: Guided Project Creator
     ["menus_overlays:modal-back-one-owner", (f) => edit(f, "web/project_wizard.js", "if (session.live()) return true;", "return true;")],
     ["menus_overlays:modal-back-one-owner", (f) => edit(f, "web/project_wizard.js", "overlayAbove(el)", "document.querySelector(\".modal-overlay\")")],

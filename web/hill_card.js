@@ -272,10 +272,10 @@ export function createStudioCards({ api, toast, confirmBox, getContext, rerender
       const seal = at("[data-job-seal]"); if (seal) { run(`job:${seal.dataset.jobSeal}`, () => api(`/api/v2/studio/jobs/${encodeURIComponent(seal.dataset.jobSeal)}/wax-seal`, {}), "Wax Seal started"); return true; }
       const acc = at("[data-job-accept]");
       if (acc) {
-        const { jobId, jobAccept: action } = acc.dataset; const seal = job?.waxSeal?.status; const passed = seal === "passed"; const unverified = action === "merge" && seal === "unverified";
-        const go = () => run(`job:${jobId}`, () => api(`/api/v2/studio/jobs/${encodeURIComponent(jobId)}/accept`, { action, ...(unverified ? { confirmUnverified: true } : {}) }), action === "merge" ? "Job merged" : "Job kept");
+        const { jobId, jobAccept: action } = acc.dataset; const seal = job?.waxSeal?.status; const passed = seal === "passed"; const unverified = action === "merge" && seal === "unverified"; const unproven = action === "merge" && Boolean(job?.proofSeal) && !["proven", "accepted_unproven"].includes(job.proofSeal.status); // v2.9.0 (MTH-08)
+        const go = () => run(`job:${jobId}`, () => api(`/api/v2/studio/jobs/${encodeURIComponent(jobId)}/accept`, { action, ...(unverified ? { confirmUnverified: true } : {}), ...(unproven ? { confirmQualityUnproven: true } : {}) }), action === "merge" ? "Job merged" : "Job kept");
         if (action !== "merge" && passed) go();
-        else confirmBox({ title: action === "merge" ? "Merge this job?" : "Keep this work?", text: `${action === "merge" ? "The job's branch is merged into your project branch." : "The changes stay as they are."}${passed ? "" : unverified ? " The Wax Seal is unverified: no project check ran, so nothing has proven that it builds." : " The Wax Seal has not passed, so nothing has proven that it builds."}`, ok: action === "merge" ? "Merge" : "Keep", danger: !passed }).then((ok) => { if (ok) go(); });
+        else confirmBox({ title: action === "merge" ? "Merge this job?" : "Keep this work?", text: `${action === "merge" ? "The job's branch is merged into your project branch." : "The changes stay as they are."}${passed ? "" : unverified ? " The Wax Seal is unverified: no project check ran, so nothing has proven that it builds." : " The Wax Seal has not passed, so nothing has proven that it builds."}${unproven ? " The hard parts are not proven yet: only the code is merged, and scaling stays locked." : ""}`, ok: action === "merge" ? "Merge" : "Keep", danger: !passed }).then((ok) => { if (ok) go(); });
         return true;
       }
       const audit = at("[data-council-audit]"); if (audit) { quote(audit.dataset.councilAudit); return true; }

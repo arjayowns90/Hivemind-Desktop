@@ -5,6 +5,7 @@
 import { esc } from "./api.js";
 import { DEPT_SEARCH_MIN, deptMatches } from "./bees_panel.js";
 import { overlayAbove, paint } from "./studio_hive_view.js";
+import "./methods_upgrade.js";
 
 const arr = (v) => (Array.isArray(v) ? v : []);
 const int = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Math.floor(Number(v))) : 0);
@@ -142,7 +143,7 @@ export function studioSetupHtml(m = {}) {
     + (live.length > SOFT_HINT_ABOVE && !m.hintDismissed ? `<div class="hs-hint" data-soft-hint><span>${live.length} departments is fine. If the Queen starts picking the wrong one, merging a few small ones helps.</span><button type="button" data-hint-dismiss aria-label="Dismiss">×</button></div>` : "")
     + `<div class="hs-md"><div class="hs-list">${list.length > DEPT_SEARCH_MIN || m.query ? `<input type="search" data-dept-query data-keep="dept-query" value="${esc(m.query || "")}" placeholder="Search departments…" aria-label="Search departments" autocomplete="off" spellcheck="false">` : ""}<div class="hs-rows" data-keep-scroll="depts" role="group" aria-label="Departments">${shown.map((d) => `<button type="button" class="hs-row${d.id === m.selected ? " on" : ""}${d.archivedAt ? " old" : ""}" data-dept-row="${esc(d.id)}" aria-pressed="${d.id === m.selected}"><span aria-hidden="true">${esc(d.icon || "🐝")}</span><span class="t"><b>${esc(d.name || "New department")}</b><small>${d.archivedAt ? "Archived" : arr(d.owns).length ? esc(d.owns.join(", ")) : "No folders yet"}</small></span>${bad.has(d.id) || ui.errors?.[d.id] ? `<i class="hs-dot bad" data-tip="Needs a fix"></i>` : d.draft ? `<i class="hs-dot warn" data-tip="Not saved yet"></i>` : ""}</button>`).join("") || `<div class="muted hs-none">${m.loading ? "Loading…" : m.query ? "Nothing matches." : "No departments yet. Pick a preset or add one."}</div>`}</div></div>`
     + `<div class="hs-detail">${deptEditorHtml(sel, { catalog: m.catalog, icons: m.icons, specialties: m.specialties, studio, warnings, ui, others: live.filter((d) => d.id !== sel?.id && !String(d.id).startsWith("new:")), first: idx <= 0, last: idx === live.length - 1 })}</div></div></div>`
-    + `<footer class="hs-sfoot"><span class="muted">Hard limits: ${LAUNCH_LIMIT_TEXT} · 85% Lead cap · ${ws ? "1 writer per project" : "1 writer per worktree"}</span><span class="hs-bar-sp"></span>${ui.message ? `<span class="hs-bad" role="alert">${esc(ui.message)}</span>` : ""}<button type="button" class="btn" data-setup-close>Cancel</button><button type="button" class="btn primary" data-setup-save${ui.busy ? " disabled" : ""}>${ui.busy ? "Working…" : `Save Studio${nums ? ` (${nums})` : ""}`}</button></footer>`;
+    + `<footer class="hs-sfoot"><span class="muted">Hard limits: ${LAUNCH_LIMIT_TEXT} · 85% Lead cap · ${ws ? "1 writer per project" : "1 writer per worktree"}</span><span class="hs-bar-sp"></span>${ui.message ? `<span class="hs-bad" role="alert">${esc(ui.message)}</span>` : ""}<button type="button" class="btn sm" data-methods-upgrade>Audit &amp; Upgrade Methods</button><button type="button" class="btn" data-setup-close>Cancel</button><button type="button" class="btn primary" data-setup-save${ui.busy ? " disabled" : ""}>${ui.busy ? "Working…" : `Save Studio${nums ? ` (${nums})` : ""}`}</button></footer>`;
 }
 
 /** Server error -> one readable sentence (ownership conflicts carry their own messages). */
@@ -272,6 +273,7 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
     el.addEventListener("click", async (e) => {
       const at = (s) => e.target.closest(s); const d = find(m.selected); const D = d ? `/api/v2/studio/departments/${encodeURIComponent(d.id)}` : "";
       if (at("[data-setup-close]")) { tryClose(); return; }
+      if (at("[data-methods-upgrade]")) { window.HivemindMethodsUpgrade?.openAuditUpgradeModal?.({ projectId: pid, projectName: c.projectName || "", modal, api, onUpgraded: () => onSaved(pid) }); return; }
       if (at("[data-setup-save]")) { save(); return; }
       if (at("[data-setup-reload]")) { m.loading = true; render(); reload(); return; }
       if (at("[data-shared] > summary")) { e.preventDefault(); m.sharedOpen = !m.sharedOpen; render(); return; }

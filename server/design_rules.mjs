@@ -2,7 +2,8 @@
 //
 // Shared contract: `## Mechanism: <Name>` sections; every rule is `### <RULE-ID>: <Title>` followed by
 // `- Applies-To:` (comma-separated path globs), `- Guard:` (`<guard-file-stem>:<check-id>` or `MANUAL`), `- Rule:` and
-// an optional `- Safe-Wrapper:` line. At most MANUAL_CAP rules may be MANUAL.
+// optional `- Safe-Wrapper:` and `- Exceptions:` lines. At most MANUAL_CAP rules may be MANUAL.
+// v2.9.0: `- Exceptions:` = "`predicate_id` (what is allowed); `other_id` (...)". Rules of EXCEPTIONS_REQUIRED_RE must have one.
 //
 // Exposes:
 //  - parseDesignRules(text) / validateDesignRules(parsed)          (doc_sync guard + tests)
@@ -15,6 +16,9 @@ export const DESIGN_RULES_DOC = "docs/DESIGN_RULES.md";
 export const GUARDS_DIR = "tests/guards";
 export const MANUAL_CAP = 5;
 export const GUARD_ID_RE = /^[a-z0-9_]+:[a-z0-9][a-z0-9-]*$/;
+/** Rules that are never absolute: they name their exceptions (MTH-01). */
+export const EXCEPTIONS_REQUIRED_RE = /^(?:WRK-23|MTH-\d+)$/;
+const EXCEPTION_RE = /^`([a-z][a-z0-9_]{2,63})`\s*(?:\([^()]+\))?$/;
 export const NO_NEW_GUARD_MARK = "NO_NEW_GUARD_REASON:";
 const NO_NEW_GUARD_RE = /NO_NEW_GUARD_REASON:[ \t]*([^\r\n]*)/;
 
@@ -31,6 +35,7 @@ export const MECHANISM_KEYWORDS = Object.freeze({
   Settings: ["setting", "settings", "hardware acceleration", "aspect ratio", "layout profile", "preferences"],
   Workers: ["orchestrator", "worker prompt", "worker brief", "completion gate", "completion audit", "guard suite", "design rules", "design_rules", "run_guards", "queen bee", "worktree", "worktrees"],
   "Hive Studio": ["hive studio", "department lead", "department leads", "pollen queue", "wax seal", "scoped snapshot", "scoped snapshots"],
+  "Production Methods": ["production contract", "production gate", "production method", "proof seal", "placeholder art", "method contract", "methods.json"],
   "Honey Climb": ["honey climb", "ever-buzz", "climb spec"],
   "Model Catalog": ["model catalog", "models.json", "model picker", "agy models", "model refresh", "seat model", "model pin", "model pins"],
   "Data & Isolation": ["backup", "restore", "compact", "compaction", "shutdown", "flush", "vault", "browser-data", "browser import", "private tab", "incognito", "autofill", "diff comment", "draft", "planned.md"],
@@ -45,7 +50,7 @@ const clean = (s) => String(s || "").replace(/`/g, "").trim();
 
 /**
  * Parse the doc. Returns { mechanisms: [{ name, rules }], rules: [{ id, title, mechanism, appliesTo, guard, manual,
- * rule, safeWrapper, line }], errors: [string] } (errors = structural problems found while reading).
+ * rule, safeWrapper, exceptions: [predicate id] | null, line }], errors: [string] } (errors = structural problems found while reading).
  */
 export function parseDesignRules(text) {
   const lines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
@@ -63,7 +68,7 @@ export function parseDesignRules(text) {
     if (/^##\s/.test(raw)) { mech = null; rule = null; return; }
     const h = /^###\s+([A-Z][A-Z0-9]*-[0-9][A-Za-z0-9]*):\s*(.+?)\s*$/.exec(raw);
     if (h) {
-      rule = { id: h[1], title: h[2], mechanism: mech ? mech.name : "", appliesTo: [], guard: "", manual: false, rule: "", safeWrapper: "", line: i + 1 };
+      rule = { id: h[1], title: h[2], mechanism: mech ? mech.name : "", appliesTo: [], guard: "", manual: false, rule: "", safeWrapper: "", exceptions: null, exceptionsText: "", line: i + 1 };
       if (!mech) errors.push(`line ${i + 1}: rule ${h[1]} is outside a '## Mechanism:' section`);
       else mech.rules.push(rule);
       rules.push(rule);
@@ -75,20 +80,26 @@ export function parseDesignRules(text) {
       return;
     }
     if (!rule) return;
-    const md = /^\s*(?:[-*]\s+)?(?:\*\*)?(Applies-To|Guard|Rule|Safe-Wrapper)(?:\*\*)?:\s*(.*)$/i.exec(raw);
+    const md = /^\s*(?:[-*]\s+)?(?:\*\*)?(Applies-To|Guard|Rule|Safe-Wrapper|Exceptions)(?:\*\*)?:\s*(.*)$/i.exec(raw);
     if (!md) return;
     const key = md[1].toLowerCase();
     const value = md[2].trim();
     if (key === "applies-to") rule.appliesTo = value.split(",").map(clean).filter(Boolean);
     else if (key === "guard") { rule.guard = clean(value); rule.manual = /^MANUAL$/i.test(rule.guard); }
     else if (key === "rule") rule.rule = value;
+    else if (key === "exceptions") {
+      if (rule.exceptions) errors.push(`${rule.id}: two Exceptions lines`);
+      const parts = value.split(";").map((s) => s.trim().replace(/\.$/, "")).filter(Boolean); const ids = parts.map((s) => EXCEPTION_RE.exec(s)?.[1] || null);
+      if (!parts.length || ids.includes(null)) errors.push(`${rule.id}: Exceptions must be "\`predicate_id\` (what is allowed); ..."`);
+      rule.exceptions = ids.filter(Boolean); rule.exceptionsText = value;
+    }
     else rule.safeWrapper = value;
   });
   return { mechanisms, rules, errors };
 }
 
-/** Contract checks: unique ids, required fields, guard id format, MANUAL cap. Returns { errors, manualCount }. */
-export function validateDesignRules(parsed, { manualCap = MANUAL_CAP } = {}) {
+/** Contract checks: unique ids, required fields, guard id format, MANUAL cap, exceptions (predicates = the known ids). Returns { errors, manualCount }. */
+export function validateDesignRules(parsed, { manualCap = MANUAL_CAP, predicates = null } = {}) {
   const errors = [...(parsed?.errors || [])];
   const rules = parsed?.rules || [];
   if (!rules.length) errors.push("no rules found (expected '### <RULE-ID>: <Title>' under '## Mechanism:' sections)");
@@ -100,6 +111,8 @@ export function validateDesignRules(parsed, { manualCap = MANUAL_CAP } = {}) {
     if (!r.guard) errors.push(`${r.id}: missing Guard`);
     else if (!r.manual && !GUARD_ID_RE.test(r.guard)) errors.push(`${r.id}: Guard '${r.guard}' is not '<guard-file-stem>:<check-id>' or MANUAL`);
     if (!r.rule) errors.push(`${r.id}: missing Rule`);
+    if (EXCEPTIONS_REQUIRED_RE.test(r.id) && !r.exceptions?.length) errors.push(`${r.id}: missing Exceptions`);
+    for (const x of r.exceptions || []) if (predicates && !predicates.includes(x)) errors.push(`${r.id}: unknown exception '${x}' (server/methods.mjs PREDICATES)`);
   }
   const manualCount = rules.filter((r) => r.manual).length;
   if (manualCount > manualCap) errors.push(`${manualCount} MANUAL rules (cap ${manualCap})`);
@@ -212,6 +225,7 @@ export function formatDesignRulesBlock(match, { taskType = "code", mechanisms = 
     for (const r of match.rules) {
       lines.push(`- ${r.id} ${r.title}: ${r.rule}${r.manual ? " [manual check]" : ` [guard ${r.guard}]`}`);
       if (r.safeWrapper) lines.push(`  Safe wrapper: ${r.safeWrapper}`);
+      if (r.exceptionsText) lines.push(`  Exceptions (only the server or the user grants them): ${r.exceptionsText}`);
     }
   } else {
     const names = mechanisms.length ? mechanisms.join(", ") : "Windows & GPU, Menus & Overlays, Background Commands, Audio, Startup & Updates, Settings, Workers, Data & Isolation";

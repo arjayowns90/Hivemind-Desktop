@@ -26,6 +26,7 @@ import { resolveDesignRulesForTask, checkFixGuardGate } from "./design_rules.mjs
 import { NO_POPUP_REMINDER, NO_POPUP_RULES, QUEEN_NO_POPUP_RULE } from "./headless_rules.mjs"; // v2.8.2 (WRK-23)
 import { hungRunFeedback, runCeilingMs } from "./run_watch.mjs"; // v2.8.3 (WRK-24)
 import { replyHasFreshImage } from "./tool_cooldowns.mjs"; // v2.8.4 (HST-12)
+import { productionGateOf } from "./production_gate.mjs";
 import { STUDIO_ISOLATION_LOST, directiveBlock, isInPlace, parseQueenDispatch, studioOn, verifyDirective } from "./studio.mjs"; // v2.6.0 Hive Studio
 import { createActivityState, noteActivity, shouldPersistActivity, formatWorkerActivityLine, WORKER_STALL_SEC } from "../web/worker_activity.js"; // v2.1.7 live bee activity + stall flag
 
@@ -54,6 +55,8 @@ export function planRunPrompt({ wave, attempt = 1, index = 0, count = 1 } = {}) 
 export const STEER_MODES = Object.freeze(["append", "followup", "interrupt"]);
 export const STEER_TEXT_MAX = Infinity;
 const QUEUED_STATUSES = ["queued", "starting"];
+/** v2.9.0: "Wave 0" of a plan is the proof wave. The name opens nothing: its job is judged and limited when it starts. */
+const isProofWave = (title) => /\bwave\s*0\b/i.test(String(title || ""));
 const STUDIO_HOLD_REASON = "waiting for the Studio job (finish it, then Merge or Keep)";
 const FINISHED_STATUSES = ["done", "failed", "stopped", "blocked"];
 /** v1.2.15: how many user-stopped worker ids are remembered (the sticky "never relaunch" flag). */
@@ -1580,6 +1583,8 @@ export class Orchestrator {
     return `Quota exhausted: ${list.map((x) => x.label).join(", ")} reached the limit, and no other seat outside SAVE can take ${work}. Next try possible in about ${min} min`;
   }
   clearQuotaCooldowns() { this.quotaCooldowns.clear(); }
+  /** v2.9.0: when Nano Banana may draw again, as the provider said it (or the marked estimate). null = nobody knows. */
+  imageReset() { let r = null; try { r = this.localImage?.reset?.() || null; } catch { /* unknown */ } return { resetsAt: Number(r?.resetsAt) > 0 ? Number(r.resetsAt) : null, resetEstimated: r?.estimated === true }; }
 
   get studio() { return typeof this.studioSource === "function" ? this.studioSource() : this.studioSource; }
 
@@ -2645,7 +2650,7 @@ export class Orchestrator {
     return ["claude", "codex", "agy"].includes(p.runner) ? "medium" : null;
   }
 
-  async runWorkers({ threadId, items, project, manual = false, approved = false, rework = false, turn = null, onSettled = null, steps = null, baseRef = null, reuseWorktree = null }) {
+  async runWorkers({ threadId, items, project, manual = false, unattended = false, approved = false, rework = false, turn = null, onSettled = null, steps = null, baseRef = null, reuseWorktree = null }) {
     this.queenIdle(threadId); // v2.6.2: from here on the bees work, not the Queen
     const results = [];
     const initialProtocol = this.store.getProtocol();
@@ -2715,6 +2720,13 @@ export class Orchestrator {
     const runOne = async (item, idx) => {
       const workerId = item.studio?.workerId || `w_${Date.now().toString(36)}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
       stepOf.set(workerId, idx);
+      // v2.9.0 (MTH-04): the last stop of every automatic path (Queen, /batch, workflows, schedules, Start Work, rework, Studio)
+      // manual = a shortcut the user typed just now: neither an approved plan of the Queen nor a scheduled task (unattended).
+      // Freed folders count only for a Studio task, which the server keeps inside its paths; "owns" of any other bee is just the
+      // Queen's label, so such a bee names no folder here ([""] is covered by no exception).
+      const gateFor = productionGateOf(this.store).admit({ projectId: project?.id || null, kind: "bee", manual: manual && !approved && !unattended, items: [item], paths: item.studio?.paths?.length ? item.studio.paths : [""], proof: item.studio?.proof ? { pillarId: item.studio.proof, reserved: true } : null });
+      if (!gateFor.ok) { blocked(item, workerId, gateFor.reason, false, { gateBlocked: true, gateCode: gateFor.code }); settledSignals[idx]?.resolve(results[results.length - 1] || null); return; }
+      if (gateFor.mode === "read_only" && item.readOnly !== true) item = { ...item, readOnly: true };
       const heavy = isHeavyItem(item);
       const t0 = Date.now(); let announced = null; let launch = null;
       let guardWaited = 0; // v2.7.2: only time spent on a guard counts, not the wait for a free slot (long with many departments)
@@ -2825,6 +2837,8 @@ export class Orchestrator {
               } else if (!manual && pick.blocked === "protocol" && this.store.getProtocol() === "wind_down" && (initialProtocol === "full_tilt" || initialProtocol === "normal")) {
                 release(); blocked(item, workerId, pick.reason, false, { woundDown: true }); return;
               } else {
+                // v2.9.0 (HST-12): a Studio picture without any generator pauses that one task, never the whole job, and nothing paid steps in
+                if (item.studio && item.taskType === "image_gen" && pick.blocked !== "protocol") { release(); blocked(item, workerId, `No picture generator is available: ${pick.reason}`, false, { blockedAsset: true, ...this.imageReset() }); return; }
                 const out = quotaOut.length && pick.blocked !== "protocol" ? this.quotaExhaustedReason("this task") || `Quota exhausted on every seat that may take this task (${pick.reason})` : null;
                 release(); blocked(item, workerId, out || pick.reason, false, out ? { quotaExhausted: true } : null); return;
               }
@@ -3824,6 +3838,12 @@ export class Orchestrator {
 
   applyOps(project, plannedOps, threadId) {
     if (!project?.plannedPath || !plannedOps?.ops?.length) return null;
+    if (plannedOps.ops.some((o) => o?.op === "tick") && !productionGateOf(this.store).isOpen(project.id)) { // v2.9.0 (MTH-08): nothing counts as finished while the production gate is closed
+      const ops = plannedOps.ops.filter((o) => o?.op !== "tick");
+      if (threadId) this.store.addMessage?.(threadId, { role: "system", text: "The plan items were not ticked: the production gate is still closed, so nothing counts as proven yet." });
+      if (!ops.length) return null;
+      plannedOps = { ...plannedOps, ops };
+    }
     const r = applyPlannedOps(project.plannedPath, plannedOps);
     this.emit("planned", { threadId, ...r });
     return r;
@@ -4124,6 +4144,8 @@ export class Orchestrator {
     const open = waves[index];
     const studioHold = this.studio?.holdFor?.(project.id) || null; // v2.6.0: one Studio job at a time, and its ticks are not written yet
     if (studioHold) return { ok: false, reason: "studio_job", message: studioHold.status === "ready" ? "The last Studio job waits for your Merge or Keep. Start Work continues after that." : "A Studio job is still open in this project. Start Work continues after it." };
+    const gateHold = this.studio?.holdFor?.(project.id, { dispatch: true, waveZero: isProofWave(open.title) }) || null; // v2.9.0 (MTH-04)
+    if (gateHold) return { ok: false, reason: "production_gate", message: gateHold.reason };
     const sameProject = (t) => (t && !t.archived && t.kind !== "dept" && (t.projectId || null) === project.id ? t : null);
     let th = sameProject(threadId ? this.store.getThread(threadId) : null) || sameProject(prev ? this.store.getThread(prev.threadId) : null);
     if (!th) {
@@ -4199,6 +4221,11 @@ export class Orchestrator {
     const index = waves.findIndex((w) => w.done < w.total);
     if (index < 0) return stop("completed", "", `Start Work complete: every wave in planned.md is checked off (${waves.length} wave${waves.length === 1 ? "" : "s"}).`);
     const open = waves[index];
+    const gateHold = this.studio?.holdFor?.(run.projectId, { dispatch: true, waveZero: isProofWave(open.title) }) || null; // v2.9.0 (MTH-04): only the proof wave starts while the gate is closed
+    if (gateHold) {
+      if (run.status !== "waiting" || run.reason !== gateHold.reason) { save({ status: "waiting", reason: gateHold.reason }); this.planNotice(threadId, `Start Work is waiting: ${gateHold.reason}`, "waiting"); }
+      return { action: "waiting", gate: "production_gate" };
+    }
     let patch;
     if (firstPass) patch = { attemptsOnWave: 1, zeroProgressPasses: 0 }; // pass #1 of the wave, never a burned retry
     else if (open.title === run.currentWaveTitle) {
@@ -4430,7 +4457,7 @@ export class Orchestrator {
       // `/f` (and every other provider shortcut) spawns an EDITABLE worker: readOnly is explicitly false.
       const taskType = slash.provider === "qwen" || slash.provider === "local" ? "read_heavy" : "code";
       const effort = slash.effort || (slash.provider === "fable" ? "high" : null);
-      results = await this.runWorkers({ threadId, items: withBrief([{ task: slash.text, taskType, provider: slash.provider, effort, readOnly: false }]), project, manual: true, turn });
+      results = await this.runWorkers({ threadId, items: withBrief([{ task: slash.text, taskType, provider: slash.provider, effort, readOnly: false }]), project, manual: true, unattended: options.scheduled === true || options.autonomous === true, turn }); // manual keeps the chosen seat ("Allow SAVE override"); unattended: the production gate counts
     } else if (batchOk) {
       // v2.0.0 Int 5A: one isolated bee per target, then the integration / combined-verify build step (planWave sequences it last)
       this.store.addMessage(threadId, { role: "system", text: `Batch ${batchOk.batch.batchId}: ${batchOk.total} target(s) -> ${batchOk.integrationBranch}, then combined verification.`, meta: { batch: { batchId: batchOk.batch.batchId, total: batchOk.total, integrationBranch: batchOk.integrationBranch } } });

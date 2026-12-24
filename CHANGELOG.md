@@ -2,6 +2,18 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.9.0
+
+**Best-Practice Production Methods, Built-In Exceptions, Anti-Placeholder Gates & Wave 0 Proof-Pivot Engine**
+- **One smart method engine for every project type (`MTH-01..MTH-08`):** Replaces static hardcoded `WAVES`/`SLICE` templates with a domain-agnostic Method Architect (`server/method_architect.mjs`) across Game, Desktop App, Web App, and Custom projects. It derives what must be proven from your brief and concept pictures, compares at least two genuinely different method families with real asset math, challenges whether tests could false-pass, and locks your approval to your inputs and concept art. Offline mode stays honest: it marks methods undecided and starts with a blocking Wave 0 discovery task instead of guessing a plan.
+- **6-step Guided Project Creator (`DAT-11`):** Adds Step 4 (**Method & Blueprint**) between Concept and Build (`Type → Design → Concept → Method → Build → Launch`), with **"Not sure — recommend for me"** selected by default on every decision, cancelable investigations, and 7-day resumable drafts.
+- **Art & Assets department + task-only cooldowns:** Adds dedicated `visual_art` ownership (`assets/` and `art/` folders), engine-aware shared paths, strict Lead `taskType` allow-listing with `produces: "<obligationId>"`, and task-only `blocked_asset` pauses so an image cooldown no longer parks unrelated engineering tasks.
+- **Server-enforced rules with mandatory `exceptions[]` (`MTH-01`, `MTH-02`):** Authoritative contracts, gates, attempts, and exception grants live in additive SQLite tables (`docs/production/methods.json` is a hash-checked export; external edits pause the gate until re-approved). Every built-in rule and generated ban requires explicit, scoped, expiring exceptions with verdict ceilings — worker inline comments (`// METHOD_OK`) are never honored.
+- **Anti-placeholder detectors & deliverable obligations (`MTH-05`):** Curated linear-cost detectors catch primitive substitutes (like `draw_rect` props or `"FOOD"` stand-ins) before integration while honoring registered HUD/vector exceptions; ambiguous hits become gate-blocking debt without burning repair attempts; zero hits never proves missing art exists.
+- **Quiet real-render proof capture & independent critic (`MTH-06`, `MTH-07`, `WRK-23`):** Empirically verified Rung 1 quiet Vulkan Godot capture (`--write-movie` PNG sequence, zero visible window, zero focus steal, sharing the `WRK-25` heavy-task slot), built-in Browser desktop web capture (`BRW-03`), deterministic non-visual persistence/output checks, and an independent per-observable critic with 6 deterministic verdicts (`UNVERIFIED`, `MISSING_ASSET`, `METHOD_FAILURE_PIVOT`, `IMPLEMENTATION_FIX`, `POLISH`, `PASS`) and zero fake percentage scores.
+- **Wave 0 Proof Gate & 1-click Pivot Card (`MTH-04`, `MTH-08`):** Every automated dispatch path (Studio, Start Work, `/batch`, scheduled tasks, workflows, Honey Climb, Ever-Buzz) checks `admit()` before scaling. **Merge** (`Merge Systems Code Only`) is cleanly separated from **Gate Unlock** and proof ticks so working combat/menu code is never stranded during a method switch, with a clear **Continue Without Proof** escape hatch (`accepted_unproven`) when needed.
+- **1-click Read-Only Audit & Upgrade for existing projects:** Open **Audit & Upgrade Methods** inside Hive Studio Setup to run a strictly read-only audit first (0 files touched), review inherited `baseline.json` debt and preserved systems, and create a non-destructive checkpoint backup before upgrading.
+
 ## v2.8.4
 
 **Pictures on Your Own GPU, Nano Banana's Cooldown in Sight & Images That Open Full-Window Again**

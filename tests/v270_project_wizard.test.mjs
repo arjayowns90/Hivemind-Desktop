@@ -1,7 +1,7 @@
 // v2.7.0 ✨ Guided Project Creator (DAT-11, MNU-10), offline: fake seats and image services, temp folders, headless Chrome.
 //  1. pure: folder names, target folder checks, prompts, question parsing, blueprint files;
 //  2. service + API: pictures from the seat / API / upload, SAVE and END NOW, the scaffold, everything it refuses;
-//  3. real browser: both launch points, steps 1 to 5, one owner of #modalBack, Escape, and the Launch button.
+//  3. real browser: both launch points, every step (v2.9.0: with the method left open; tests/v290_phase6_wizard.test.mjs has step 4), one owner of #modalBack, Escape, and the Launch button.
 // Scaffold targets live in <repo>/.tmp (gitignored), because os.tmpdir() is inside AppData and the creator refuses it.
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -118,13 +118,13 @@ describe("1. pure functions", () => {
     for (const id of Object.keys(WIZARD_TYPES)) assert.ok(builtinFollowUps(id).length >= 3);
   });
 
-  test("buildBlueprintFiles: bible, targets, a three-wave plan the Plan tab reads, README and .gitignore", () => {
+  test("buildBlueprintFiles: bible, targets, a Wave 0 plan the Plan tab reads, README, .gitignore and the production contract", () => {
     for (const typeId of Object.keys(WIZARD_TYPES)) {
       const slotId = WIZARD_TYPES[typeId].conceptSlots[0].id; const other = WIZARD_TYPES[typeId].conceptSlots[1];
       const { files, waveCount } = buildBlueprintFiles({ typeId, answers: { title: "Sky Forge", pitch: "# Not a heading\n<script>x</script>" }, followUps: [{ question: "Mood?", answer: "Hopeful" }], approvedConcepts: [{ slotId, fileName: `${slotId}.png`, prompt: "line one\n## Wave 9\n- [ ] sneaky", notes: "warm" }, { slotId: "nope", fileName: "x.png" }, { slotId: other.id, fileName: "../../evil.png" }] });
-      assert.deepEqual(Object.keys(files), ["docs/DESIGN_BIBLE.md", "docs/VISUAL_TARGETS.md", "planned.md", "README.md", ".gitignore"]);
-      const waves = parsePlannedDetailed(files["planned.md"]); assert.equal(waves.length, 3); assert.equal(waveCount, 3); assert.ok(waves.every((w) => w.done === 0 && w.total >= 3)); assert.match(waves[0].title, /Wave 1 — Vertical Slice/);
-      const bible = files["docs/DESIGN_BIBLE.md"]; for (const h of ["## Vision", "## Locked Choices", "## Visual Contract", "## Gate: Vertical Slice", "## Full Scope"]) assert.ok(bible.includes(h), h);
+      assert.deepEqual(Object.keys(files), ["docs/DESIGN_BIBLE.md", "docs/VISUAL_TARGETS.md", "planned.md", "README.md", ".gitignore", "docs/production/methods.json", "docs/production/assets.json", "docs/production/PRODUCTION_METHODS.md"]);
+      const waves = parsePlannedDetailed(files["planned.md"]); assert.equal(waves.length, 1, "v2.9.0: no template waves"); assert.equal(waveCount, 1); assert.deepEqual([waves[0].done, waves[0].total], [0, 1]); assert.match(waves[0].title, /Wave 0 — Discovery/);
+      const bible = files["docs/DESIGN_BIBLE.md"]; for (const h of ["## Vision", "## Locked Choices", "## Visual Contract", "## Production Method", "## Gate: Wave 0 Proof"]) assert.ok(bible.includes(h), h);
       assert.match(bible, /Mood\?\*\* Hopeful/); assert.ok(bible.includes(`docs/references/${slotId}.png`)); assert.doesNotMatch(bible, /<script>|^# Not a heading/m);
       const targets = files["docs/VISUAL_TARGETS.md"]; assert.ok(targets.includes(`](references/${slotId}.png)`)); assert.match(targets, /warm/); assert.ok(targets.includes(`**${other.label}:**`), "a missing picture is listed as open"); assert.doesNotMatch(targets, /evil|^## Wave 9/m); assert.match(files[".gitignore"], /^\.env$/m);
     }
@@ -167,7 +167,7 @@ describe("1. pure functions", () => {
     const X = '"><img src=x onerror=1>'; const type = structuredClone({ ...WIZARD_TYPES.game_dev, scaffoldFolders: undefined, departments: 8 });
     const html = designStepHtml({ type, name: X, parentDir: X, pitch: X, answers: {}, custom: { genre: X }, questions: [{ id: "q", question: X, options: [X, "b"] }], replies: {}, askNote: X, canBrowse: true }) + conceptCardHtml(type.conceptSlots[0], { error: X, tweak: X, tweakOpen: true });
     assert.doesNotMatch(html, /<img src=x/); assert.match(html, /data-browse/);
-    const done = wizardHtml({ step: 5, types: [type], type, name: "n", concepts: {}, result: { project: { name: X, path: X }, warnings: [X], referencesCopied: [{ slotId: "gameplay", label: X }], studio: { departments: [{ name: X, icon: X, owns: [X] }] } } }); assert.doesNotMatch(done, /<img src=x/); assert.match(done, /▶ Open Project &amp; Launch Studio/); assert.match(done, /⚙ Tweak Studio Setup/);
+    const done = wizardHtml({ step: "launch", types: [type], type, name: "n", concepts: {}, result: { project: { name: X, path: X }, warnings: [X], referencesCopied: [{ slotId: "gameplay", label: X }], studio: { departments: [{ name: X, icon: X, owns: [X] }] } } }); assert.doesNotMatch(done, /<img src=x/); assert.match(done, /▶ Open Project &amp; Launch Studio/); assert.match(done, /⚙ Tweak Studio Setup/);
     assert.match(generatorLine({ preferredImageBackend: "gemini", hasOpenAiApi: true }), /Gemini.*billed to your key/); assert.match(generatorLine({ geminiOnSave: true }), /SAVE/);
     const G = "Gemini image API \\(billed to your key\\)"; const O = "OpenAI image API \\(billed to your key\\)"; const both = { hasGeminiApi: true, hasOpenAiApi: true };
     for (const order of [undefined, 1]) { // the server's list, or the same order worked out from the flags
@@ -202,7 +202,7 @@ describe("2. wizard API", { timeout: 120_000 }, () => {
 
   test("meta needs the token, lists the types without functions, and reports the image generators", async () => {
     assert.equal((await s.call("/api/v2/wizard/meta", undefined, { auth: false })).status, 401);
-    const r = await s.call("/api/v2/wizard/meta"); assert.equal(r.status, 200); assert.deepEqual(r.body.types.map((t) => [t.id, t.departments, t.conceptSlots.length]), [["game_dev", 8, 3], ["desktop_app", 4, 3], ["web_app", 4, 3], ["blank", 0, 3]]);
+    const r = await s.call("/api/v2/wizard/meta"); assert.equal(r.status, 200); assert.deepEqual(r.body.types.map((t) => [t.id, t.departments, t.conceptSlots.length]), [["game_dev", 9, 3], ["desktop_app", 4, 3], ["web_app", 4, 3], ["blank", 0, 3]]);
     assert.deepEqual(r.body.image, { hasGeminiSeat: true, geminiOnSave: false, geminiAtLimit: false, hasGeminiApi: false, hasOpenAiApi: false, hasLocalImage: false, localImageBusy: false, localImageLabel: null, nanoBananaCoolingDown: false, nanoBananaResetsAt: null, preferredImageBackend: "gemini", order: ["gemini"] });
     assert.equal((await post("nope", {})).status, 404); assert.equal((await post("concept", [])).status, 400); assert.equal((await s.call("/api/v2/wizard/scaffold")).status, 404);
   });
@@ -262,10 +262,10 @@ describe("2. wizard API", { timeout: 120_000 }, () => {
     for (const f of scaffoldFolders("game_dev", GAME)) assert.ok(fs.statSync(at(f)).isDirectory(), f);
     assert.deepEqual(fs.readFileSync(at("docs/references/gameplay.png")), PNG); assert.deepEqual(fs.readFileSync(at("docs/references/characters.jpg")), JPG); assert.deepEqual(b.referencesCopied.map((x) => x.file), ["docs/references/gameplay.png", "docs/references/characters.jpg"]);
     for (const f of ["docs/DESIGN_BIBLE.md", "docs/VISUAL_TARGETS.md", "planned.md", "README.md", ".gitignore"]) { assert.ok(b.filesCreated.includes(f), f); assert.ok(fs.statSync(at(f)).size > 20, f); } assert.match(fs.readFileSync(at("docs/VISUAL_TARGETS.md"), "utf8"), /references\/characters\.jpg/); assert.match(fs.readFileSync(at("docs/DESIGN_BIBLE.md"), "utf8"), /What mood\?\*\* Wild/);
-    assert.deepEqual([b.gitInitialized, b.gitCommitted, b.waveCount], [true, true, 3]); const git = (...a) => execFileSync("git", a, { cwd: at(), encoding: "utf8", windowsHide: true }).trim();
+    assert.deepEqual([b.gitInitialized, b.gitCommitted, b.waveCount], [true, true, 1]); const git = (...a) => execFileSync("git", a, { cwd: at(), encoding: "utf8", windowsHide: true }).trim();
     assert.equal(git("log", "--format=%an|%ae|%s"), `Hivemind Creator|creator@local|${COMMIT_MESSAGE}`); assert.equal(git("status", "--porcelain"), ""); assert.equal(git("remote"), ""); assert.doesNotMatch(git("config", "--local", "--list"), /user\./, "no identity is stored");
     const p = s.store.getProject(b.project.id); assert.equal(p.path, at()); assert.equal(p.plannedPath, at("planned.md")); assert.equal(p.studio.enabled, true); assert.equal(p.studio.presetId, "game_dev");
-    const depts = b.studio.departments; assert.equal(depts.length, 8); assert.ok(depts.every((d) => d.owns.length)); for (const d of depts) for (const o of d.owns) assert.ok(fs.statSync(at(o)).isDirectory(), `${d.name}: ${o}`); assert.deepEqual(depts.find((d) => d.name === "Combat & Abilities").owns, ["scripts/combat"]);
+    const depts = b.studio.departments; assert.equal(depts.length, 9); assert.ok(depts.every((d) => d.owns.length)); for (const d of depts) for (const o of d.owns) assert.ok(fs.statSync(at(o)).isDirectory(), `${d.name}: ${o}`); assert.deepEqual(depts.find((d) => d.name === "Combat & Abilities").owns, ["scripts/combat"]);
     assert.equal(b.thread.title, "Sky Forge — Creator Launch"); assert.equal(b.thread.projectId, p.id); const [m] = s.store.getMessages(b.thread.id); assert.equal(m.meta.projectWizard, true); assert.deepEqual(m.meta.attachments.map((a) => a.url), [pic.url, `/api/attachments/${jpg}`]); assert.match(m.text, /Next step for Queen Bee/);
     await sleep(100); assert.equal(s.calls.length, 0, "no AI ran"); const again = await post("scaffold", { typeId: "game_dev", name: "Sky Forge", parentDir: dir }); assert.equal(again.status, 400); assert.match(again.body.error, /not empty/);
   });
@@ -354,7 +354,7 @@ describe("2b. image API, missing git and a broken Studio", { timeout: 60_000 }, 
 describe("3. the dialog in a real browser", { skip: BROWSER ? false : "no Chrome / Edge found", timeout: 180_000 }, () => {
   let s; let page; let hold = null;
   before(async () => {
-    s = await makeDemo({ seat: async (o) => { if (hold) await hold; if (/JSON array/.test(o.prompt)) return { ok: true, text: '[{"id":"mood","question":"What mood?","options":["Calm","Wild"]}]' }; const f = path.join(o.cwd, `${/as (\w+)\.png/.exec(o.prompt)[1]}.png`); fs.writeFileSync(f, PNG); return { ok: true, text: f }; } });
+    s = await makeDemo({ seat: async (o) => { if (hold) await hold; if (/hardest parts/.test(o.prompt)) return { ok: false, text: "", error: "seat down" }; if (/JSON array/.test(o.prompt)) return { ok: true, text: '[{"id":"mood","question":"What mood?","options":["Calm","Wild"]}]' }; const f = path.join(o.cwd, `${/as (\w+)\.png/.exec(o.prompt)[1]}.png`); fs.writeFileSync(f, PNG); return { ok: true, text: f }; } });
     page = await openCdpPage(`${s.demo.url}/?noReveal=1#token=${s.token}`);
   });
   after(async () => { await page?.close(); await s?.close(); });
@@ -390,7 +390,7 @@ describe("3. the dialog in a real browser", { skip: BROWSER ? false : "no Chrome
     await click("#addThread"); await page.waitFor(`/Open a project to use Hive Studio/.test(document.querySelector("#view-board")?.textContent || "")`, 6000); await click('#tabs .tab[data-tab="board"]'); await click("[data-studio-off] .btn.primary[data-studio-wizard]"); await see(".pw-type"); await like(OPEN); await key("Escape", 27); await like(CLOSED);
   });
 
-  test("steps 1 to 5: answers, questions, pictures, build, and Launch opens the new project", async () => {
+  test("steps 1 to 6: answers, questions, pictures, an open method, build, and Launch opens the new project", async () => {
     const dir = parentDir(); s.calls.length = 0; await click('#tabs .tab[data-tab="board"]'); await click("[data-studio-bar] [data-studio-wizard]"); await see(".pw-type"); assert.equal(await ev(`document.querySelector(".pw [data-next]").disabled`), true);
     await click('[data-type="game_dev"]'); await click(".pw [data-next]"); await like({ ...OPEN, step: "2Design" });
     await fill('[data-text="name"]', ""); await click(".pw [data-next]"); assert.match(await ev(`document.querySelector(".pw-msg").textContent`), /name/);
@@ -399,13 +399,14 @@ describe("3. the dialog in a real browser", { skip: BROWSER ? false : "no Chrome
     assert.deepEqual(await ev(`[document.querySelector('[data-chip="genre"].on') === null, document.activeElement.dataset.own, document.querySelector('[data-text="pitch"]').value]`), [true, "genre", "A courier crosses the desert."], "a typed answer replaces the option and typing keeps the focus");
     await click("[data-ask]"); await see("[data-q]"); await click('[data-q="0"][data-opt="1"]');
     await key("Escape", 27); await see(".modal-overlay"); await key("Escape", 27); await sleep(60); await like({ ...OPEN, step: "2Design" }); assert.equal(await ev(`document.querySelector('[data-text="name"]').value`), "Ember Trail", "Escape asks first and keeps the answers");
-    await click(".pw [data-next]"); await see("[data-gen-all]"); assert.equal(await ev(`document.querySelector(".pw [data-next]").textContent`), "Build without pictures");
+    await click(".pw [data-next]"); await see("[data-gen-all]"); assert.equal(await ev(`document.querySelector(".pw [data-next]").textContent`), "Continue without pictures");
     let release; hold = new Promise((r) => { release = r; }); await click('[data-gen="gameplay"]'); await see(".pw-pic.busy"); assert.equal(await ev(`document.querySelector(".pw [data-next]").disabled`), true); await click('[data-cancel="gameplay"]'); await page.waitFor(`!document.querySelector(".pw-pic.busy")`, 5000); release(); hold = null;
     await until(() => !s.stages().length, "the cancelled run to end"); await click("[data-gen-all]"); await page.waitFor(`document.querySelectorAll(".pw-pic img").length === 3`, 15000); assert.match(s.calls.at(-1).prompt, /Stealth caravan/); assert.match(s.calls.at(-1).prompt, /What mood\? Wild/);
     await click('[data-approve="gameplay"]'); await click('[data-tweak="characters"]'); await fill('[data-tweak-text="characters"]', "taller hero"); await click('[data-tweak-go="characters"]'); await page.waitFor(`!document.querySelector(".pw-pic.busy")`, 9000); assert.match(s.calls.at(-1).prompt, /taller hero/); await click('[data-approve="characters"]');
-    await click('[data-zoom="gameplay"]'); await see(".pw-zoom"); await key("Escape", 27); await like({ ...OPEN, step: "3Concept art" }); assert.equal(await ev(`!!document.querySelector(".pw-zoom")`), false, "Escape closes the preview first");
-    assert.equal(await ev(`document.querySelector(".pw [data-next]").textContent`), "Build with 2 pictures"); const ran = s.calls.length; await click(".pw [data-next]"); await see("[data-launch]", 30000); await like({ ...OPEN, step: "5Launch" });
-    const target = path.join(dir, "Ember-Trail"); const text = await ev(`document.querySelector(".pw-body").innerText`); assert.ok(text.includes(target)); for (const x of [/waves in the plan/, /Combat & Abilities/, /scripts\/combat/]) assert.match(text, x); assert.equal(await ev(`document.querySelectorAll(".pw-thumbs img").length`), 2); assert.ok(fs.existsSync(path.join(target, "docs/references/characters.png")));
+    await click('[data-zoom="gameplay"]'); await see(".pw-zoom"); await key("Escape", 27); await like({ ...OPEN, step: "3Concept" }); assert.equal(await ev(`!!document.querySelector(".pw-zoom")`), false, "Escape closes the preview first");
+    assert.equal(await ev(`document.querySelector(".pw [data-next]").textContent`), "Continue with 2 pictures"); await click(".pw [data-next]"); await see("[data-mt-skip]"); await like({ ...OPEN, step: "4Method" }); assert.match(await ev(`document.querySelector(".mt-open").innerText`), /seat down[\s\S]*one discovery task/);
+    await click("[data-mt-skip]"); await like({ ...OPEN, step: "5Build" }); const ran = s.calls.length; await click(".pw [data-next]"); await see("[data-launch]", 30000); await like({ ...OPEN, step: "6Launch" });
+    const target = path.join(dir, "Ember-Trail"); const text = await ev(`document.querySelector(".pw-body").innerText`); assert.ok(text.includes(target)); for (const x of [/discovery comes first/, /Combat & Abilities/, /scripts\/combat/]) assert.match(text, x); assert.equal(await ev(`document.querySelectorAll(".pw-thumbs img").length`), 2); assert.ok(fs.existsSync(path.join(target, "docs/references/characters.png")));
     const p = s.store.state.projects.find((x) => x.name === "Ember Trail"); assert.notEqual(s.store.state.activeProjectId, p.id, "nothing switches before the click"); await click('[data-launch="open"]'); await until(() => s.store.state.activeProjectId === p.id, "the project switch");
     await page.waitFor(`document.querySelector("#projPillName").textContent === "Ember Trail"`, 5000); await page.waitFor(`document.querySelectorAll("#view-board [data-room]").length >= 8`, 6000); await like(CLOSED); const th = s.store.state.threads.find((t) => t.projectId === p.id && /Creator Launch/.test(t.title)); assert.equal(await ev(`localStorage.getItem("hmd_thread")`), th.id);
     await click('#tabs .tab[data-tab="chat"]'); await page.waitFor(`document.querySelectorAll("#chatList .att-img").length === 2`, 5000); await page.waitFor(`/Nothing is running yet/.test(document.querySelector("#chatList").innerText)`, 5000); assert.equal(s.calls.length, ran, "building and launching start no AI"); assert.deepEqual(page.errors, []);
@@ -414,6 +415,6 @@ describe("3. the dialog in a real browser", { skip: BROWSER ? false : "no Chrome
   test("Tweak Studio Setup opens the project and its setup; SAVE asks once before Gemini is used", async () => {
     s.store.setPriority({ id: "gemini", prio: "save" }); await openWizard(); await click('[data-type="blank"]'); await click(".pw [data-next]"); await fill('[data-text="name"]', "Side Tool"); await fill('[data-text="parentDir"]', parentDir()); await click(".pw [data-next]"); await see("[data-gen-all]"); s.calls.length = 0;
     await click('[data-gen="mood_board"]'); await see(".modal-overlay [data-x]"); await click(".modal-overlay [data-x]"); await sleep(120); assert.equal(s.calls.length, 0, "no means no"); await click('[data-gen="mood_board"]'); await see(".modal-overlay [data-ok]"); await click(".modal-overlay [data-ok]"); await see('[data-approve="mood_board"]'); assert.equal(s.calls.length, 1); s.store.setPriority({ id: "gemini", prio: "normal" });
-    await click(".pw [data-next]"); await see('[data-launch="setup"]', 30000); await click('[data-launch="setup"]'); await see("#modalBack .hs-setup"); assert.deepEqual(await ev(`[document.querySelectorAll("#modalBack > *").length, document.querySelectorAll(".pw").length]`), [1, 0]); await key("Escape", 27); await like(CLOSED); assert.deepEqual(page.errors, []);
+    await click(".pw [data-next]"); await see("[data-mt-skip]"); await click("[data-mt-skip]"); await click(".pw [data-next]"); await see('[data-launch="setup"]', 30000); await click('[data-launch="setup"]'); await see("#modalBack .hs-setup"); assert.deepEqual(await ev(`[document.querySelectorAll("#modalBack > *").length, document.querySelectorAll(".pw").length]`), [1, 0]); await key("Escape", 27); await like(CLOSED); assert.deepEqual(page.errors, []);
   });
 });

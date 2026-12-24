@@ -104,6 +104,31 @@ CREATE TABLE IF NOT EXISTS council_runs (
   status TEXT NOT NULL, result_json TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS council_runs_project ON council_runs(project_id, created_at);
+CREATE TABLE IF NOT EXISTS method_revisions (
+  project_id TEXT NOT NULL, revision INTEGER NOT NULL, status TEXT NOT NULL, input_hash TEXT, contract_hash TEXT NOT NULL,
+  contract_json TEXT NOT NULL, approved_at INTEGER, approved_by TEXT, created_at INTEGER NOT NULL, PRIMARY KEY (project_id, revision)
+);
+CREATE TABLE IF NOT EXISTS method_grants (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, revision INTEGER NOT NULL, rule_id TEXT NOT NULL, exception_id TEXT NOT NULL,
+  predicate_id TEXT NOT NULL, granted_by TEXT NOT NULL, scope_json TEXT NOT NULL, expires_at INTEGER, expires_on_event TEXT,
+  ceiling TEXT NOT NULL, recorded_as TEXT NOT NULL, reason TEXT, evidence_json TEXT, revoked_at INTEGER, created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS method_grants_project ON method_grants(project_id, revision);
+CREATE TABLE IF NOT EXISTS method_gates (
+  project_id TEXT NOT NULL, pillar_id TEXT NOT NULL, revision INTEGER NOT NULL,
+  gate_state TEXT NOT NULL CHECK (gate_state IN ('locked', 'open_proven', 'open_accepted_unproven')),
+  verdict TEXT, updated_at INTEGER NOT NULL, details_json TEXT, PRIMARY KEY (project_id, pillar_id)
+);
+CREATE TABLE IF NOT EXISTS method_attempts (
+  project_id TEXT NOT NULL, pillar_id TEXT NOT NULL, observable_id TEXT NOT NULL, revision INTEGER NOT NULL,
+  focused_fixes INTEGER NOT NULL DEFAULT 0, pivots_used INTEGER NOT NULL DEFAULT 0, last_verdict TEXT, updated_at INTEGER NOT NULL,
+  PRIMARY KEY (project_id, pillar_id, observable_id, revision)
+);
+CREATE TABLE IF NOT EXISTS method_evidence (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, revision INTEGER NOT NULL, pillar_id TEXT NOT NULL, capture_hash TEXT,
+  recipe_hash TEXT, integration_hash TEXT, evidence_grade TEXT, payload_json TEXT, created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS method_evidence_pillar ON method_evidence(project_id, pillar_id, revision, created_at);
 `;
 
 // External-content FTS5 index over messages.text, kept in sync by triggers (rowid is stable across upserts).
@@ -297,6 +322,93 @@ export function readFullState(db) {
     }
   }
   return state;
+}
+
+// ---------------------------------------------------------------- v2.9.0 (MTH-02) production contract
+export const GATE_STATES = Object.freeze(["locked", "open_proven", "open_accepted_unproven"]);
+/** The pivots of a pillar outlive its revisions, so they sit in one row of their own: no observable, revision 0. */
+const PIVOT_ROW = Object.freeze({ observable: "", revision: 0 });
+
+/**
+ * The five method_* tables: contract revisions, exception grants, gates, attempts and evidence. SQLite is the authority; the
+ * files in docs/production are copies of it. Plain rows in, plain objects out; the rules live in server/methods.mjs and
+ * server/production_gate.mjs.
+ */
+export function createMethodStore(db, { now = Date.now } = {}) {
+  const parse = (s, fallback = null) => { try { return s == null ? fallback : JSON.parse(s); } catch { return fallback; } };
+  const id = (prefix) => `${prefix}_${crypto.randomBytes(8).toString("hex")}`;
+  const revisionOf = (r) => r && { projectId: r.project_id, revision: r.revision, status: r.status, inputHash: r.input_hash, contractHash: r.contract_hash, contract: parse(r.contract_json), approvedAt: r.approved_at, approvedBy: r.approved_by, createdAt: r.created_at };
+  const grantOf = (r) => r && {
+    id: r.id, projectId: r.project_id, revision: r.revision, ruleId: r.rule_id, exceptionId: r.exception_id, predicateId: r.predicate_id, grantedBy: r.granted_by, scope: parse(r.scope_json, {}),
+    expiresAt: r.expires_at, expiresOn: r.expires_on_event ? r.expires_on_event.split(",") : [], ceiling: r.ceiling, recordedAs: r.recorded_as, reason: r.reason, evidence: parse(r.evidence_json), revokedAt: r.revoked_at, createdAt: r.created_at,
+  };
+  const gateOf = (r) => r && { projectId: r.project_id, pillarId: r.pillar_id, revision: r.revision, state: r.gate_state, verdict: r.verdict, updatedAt: r.updated_at, details: parse(r.details_json, {}) };
+  const attemptOf = (r) => r && { projectId: r.project_id, pillarId: r.pillar_id, observableId: r.observable_id, revision: r.revision, focusedFixes: r.focused_fixes, pivotsUsed: r.pivots_used, lastVerdict: r.last_verdict, updatedAt: r.updated_at };
+  const evidenceOf = (r) => r && { id: r.id, projectId: r.project_id, revision: r.revision, pillarId: r.pillar_id, captureHash: r.capture_hash, recipeHash: r.recipe_hash, integrationHash: r.integration_hash, grade: r.evidence_grade, payload: parse(r.payload_json, {}), createdAt: r.created_at };
+  const getAttempt = (projectId, pillarId, observableId, revision) => attemptOf(stmt(db, "SELECT * FROM method_attempts WHERE project_id = ? AND pillar_id = ? AND observable_id = ? AND revision = ?").get(projectId, pillarId, observableId, revision)) || null;
+  return {
+    transaction: (fn) => (db.isTransaction ? fn() : inTransaction(db, fn)),
+    // revisions
+    nextRevision: (projectId) => Number(stmt(db, "SELECT COALESCE(MAX(revision), 0) + 1 AS n FROM method_revisions WHERE project_id = ?").get(projectId).n),
+    addRevision({ projectId, revision, status, inputHash = null, contractHash, contractJson }) {
+      stmt(db, "INSERT INTO method_revisions (project_id, revision, status, input_hash, contract_hash, contract_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run(projectId, revision, status, inputHash, contractHash, contractJson, now());
+      return this.getRevision(projectId, revision);
+    },
+    getRevision: (projectId, revision) => revisionOf(stmt(db, "SELECT * FROM method_revisions WHERE project_id = ? AND revision = ?").get(projectId, revision)) || null,
+    listRevisions: (projectId) => stmt(db, "SELECT * FROM method_revisions WHERE project_id = ? ORDER BY revision").all(projectId).map(revisionOf),
+    /** The approved revision, else the newest open draft, else null (= a legacy project). */
+    activeRevision: (projectId) => revisionOf(stmt(db, "SELECT * FROM method_revisions WHERE project_id = ? AND status <> 'superseded' ORDER BY (status = 'approved') DESC, revision DESC LIMIT 1").get(projectId)) || null,
+    hasContract: (projectId) => Boolean(stmt(db, "SELECT 1 AS x FROM method_revisions WHERE project_id = ? LIMIT 1").get(projectId)),
+    approveRevision(projectId, revision, approvedBy) {
+      stmt(db, "UPDATE method_revisions SET status = 'superseded' WHERE project_id = ? AND revision <> ?").run(projectId, revision);
+      stmt(db, "UPDATE method_revisions SET status = 'approved', approved_at = ?, approved_by = ? WHERE project_id = ? AND revision = ?").run(now(), approvedBy, projectId, revision);
+      return this.getRevision(projectId, revision);
+    },
+    // grants
+    addGrant(g) {
+      const row = { id: g.id || id("grant"), at: now() };
+      stmt(db, "INSERT INTO method_grants (id, project_id, revision, rule_id, exception_id, predicate_id, granted_by, scope_json, expires_at, expires_on_event, ceiling, recorded_as, reason, evidence_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(row.id, g.projectId, g.revision, g.ruleId, g.exceptionId, g.predicateId, g.grantedBy, canonicalJson(g.scope || {}), intOrNull(g.expiresAt), (g.expiresOn || []).join(",") || null, g.ceiling, g.recordedAs, strOrNull(g.reason), g.evidence == null ? null : canonicalJson(g.evidence), row.at);
+      return this.getGrant(row.id);
+    },
+    getGrant: (grantId) => grantOf(stmt(db, "SELECT * FROM method_grants WHERE id = ?").get(grantId)) || null,
+    listGrants: (projectId) => stmt(db, "SELECT * FROM method_grants WHERE project_id = ? ORDER BY created_at, id").all(projectId).map(grantOf),
+    revokeGrant: (grantId) => Number(stmt(db, "UPDATE method_grants SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL").run(now(), grantId).changes) > 0,
+    // gates
+    getGate: (projectId, pillarId) => gateOf(stmt(db, "SELECT * FROM method_gates WHERE project_id = ? AND pillar_id = ?").get(projectId, pillarId)) || null,
+    listGates: (projectId) => stmt(db, "SELECT * FROM method_gates WHERE project_id = ? ORDER BY pillar_id").all(projectId).map(gateOf),
+    setGate({ projectId, pillarId, revision, state, verdict = null, details = {} }) {
+      if (!GATE_STATES.includes(state)) throw new Error(`Unknown gate state: ${String(state).slice(0, 40)}`);
+      stmt(db, "INSERT INTO method_gates (project_id, pillar_id, revision, gate_state, verdict, updated_at, details_json) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(project_id, pillar_id) DO UPDATE SET revision = excluded.revision, gate_state = excluded.gate_state, verdict = excluded.verdict, updated_at = excluded.updated_at, details_json = excluded.details_json")
+        .run(projectId, pillarId, revision, state, verdict, now(), canonicalJson(details || {}));
+      return this.getGate(projectId, pillarId);
+    },
+    /** Gates of pillars the approved contract no longer has. */
+    dropGatesExcept(projectId, pillarIds) { for (const g of this.listGates(projectId)) if (!pillarIds.includes(g.pillarId)) stmt(db, "DELETE FROM method_gates WHERE project_id = ? AND pillar_id = ?").run(projectId, g.pillarId); },
+    // attempts
+    getAttempt,
+    listAttempts: (projectId, pillarId, revision) => stmt(db, "SELECT * FROM method_attempts WHERE project_id = ? AND pillar_id = ? AND revision = ? AND observable_id <> '' ORDER BY observable_id").all(projectId, pillarId, revision).map(attemptOf),
+    countFix(projectId, pillarId, observableId, revision, verdict = null) {
+      stmt(db, "INSERT INTO method_attempts (project_id, pillar_id, observable_id, revision, focused_fixes, last_verdict, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?) ON CONFLICT(project_id, pillar_id, observable_id, revision) DO UPDATE SET focused_fixes = focused_fixes + 1, last_verdict = excluded.last_verdict, updated_at = excluded.updated_at")
+        .run(projectId, pillarId, observableId, revision, verdict, now());
+      return getAttempt(projectId, pillarId, observableId, revision);
+    },
+    pivots: (projectId, pillarId) => getAttempt(projectId, pillarId, PIVOT_ROW.observable, PIVOT_ROW.revision)?.pivotsUsed || 0,
+    countPivot(projectId, pillarId) {
+      stmt(db, "INSERT INTO method_attempts (project_id, pillar_id, observable_id, revision, pivots_used, updated_at) VALUES (?, ?, ?, ?, 1, ?) ON CONFLICT(project_id, pillar_id, observable_id, revision) DO UPDATE SET pivots_used = pivots_used + 1, updated_at = excluded.updated_at")
+        .run(projectId, pillarId, PIVOT_ROW.observable, PIVOT_ROW.revision, now());
+      return this.pivots(projectId, pillarId);
+    },
+    // evidence
+    addEvidence({ projectId, revision, pillarId, captureHash = null, recipeHash = null, integrationHash = null, grade = null, payload = {} }) {
+      const key = id("ev");
+      stmt(db, "INSERT INTO method_evidence (id, project_id, revision, pillar_id, capture_hash, recipe_hash, integration_hash, evidence_grade, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(key, projectId, revision, pillarId, captureHash, recipeHash, integrationHash, grade, canonicalJson(payload || {}), now());
+      return evidenceOf(stmt(db, "SELECT * FROM method_evidence WHERE id = ?").get(key));
+    },
+    listEvidence: (projectId, { pillarId = null, revision = null, grade = null } = {}) => stmt(db, "SELECT * FROM method_evidence WHERE project_id = ? ORDER BY created_at, rowid").all(projectId).map(evidenceOf)
+      .filter((e) => (pillarId === null || e.pillarId === pillarId) && (revision === null || e.revision === revision) && (grade === null || e.grade === grade)),
+  };
 }
 
 // ---------------------------------------------------------------- v2.4.2 (DAT-06) incremental per-row writes

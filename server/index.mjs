@@ -65,7 +65,7 @@ import { fixGrammar } from "./grammar.mjs";
 import { createProjectWizardService } from "./project_wizard.mjs";
 import { quickLaunchView, launchPlan, revealPlan } from "./quick_launch.mjs"; // v1.2.34 (+ v1.3.12 revealPlan)
 import { createUiMemory } from "./ui_memory.mjs"; // v1.2.34
-import { createV2Router, PLUGIN_FRAME_CSP } from "./v2_routes.mjs";
+import { createV2Router, PLUGIN_FRAME_CSP, PRODUCTION_GATE_PATH, METHODS_UPGRADE_PATH } from "./v2_routes.mjs";
 import { createAccountStore } from "./account_pool.mjs"; // v2.4 Wave C2: one shared multi-account pool (runs + Options) // v2.0 Integration Pass 1: all /api/v2/* routes (lazy)
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -878,7 +878,11 @@ export async function startServer({
 
   // v2.6.0: one job registry for Studio / 🍯 Honey Climb / 🐝 Ever-Buzz, plus the Review Council. Jobs that were running when
   // the app closed are parked before anything can start.
-  const hive = createStudioServices({ store, dataDir, orchestrator: () => orchestrator, runners, worktrees, emit: (type, data) => broadcast(type, data), getRouterState, getTelemetry: freshTelemetry, ...studioOptions });
+  const hive = createStudioServices({ store, dataDir, orchestrator: () => orchestrator, runners, worktrees, emit: (type, data) => broadcast(type, data), getRouterState, getTelemetry: freshTelemetry, localImage: () => localImage.status(),
+    browserShot: async ({ url }) => { // v2.9.0 (BRW-03): a web proof is a picture from the user's own Browser, taken in a background tab
+      const snap = await agentBrowser.openAndSnapshot(validateBrowserUrl(url, { blockedPort: boundPort }), { threadId: null });
+      const data = /^data:image\/(?:png|jpeg);base64,([A-Za-z0-9+/=]+)$/.exec(String(snap.screenshot || "")); return data ? Buffer.from(data[1], "base64") : null;
+    }, ...studioOptions });
   const jobRegistry = { ...hive.registry, stopAll: hive.stopAll, activeCount: hive.activeCount };
   const orchestrator = new Orchestrator({
     studio: hive.studio, jobRegistry,
@@ -893,7 +897,7 @@ export async function startServer({
       if (isLocal && localImage.running && store.getSafety()?.singleHeavyTask !== false) return { ok: false, guard: "localImage", reason: "anti-lockup: a picture is rendering on this PC's GPU" };
       return hardware.check(store.getSafety(), { isLocal, isHeavy, isGpu, heavyActive });
     },
-    localImage: { ready: () => localImage.status().ready, coolingDown: () => toolCooldowns.isCooling(), running: () => localImage.running, cancelAll: (reason) => localImage.cancelAll(reason), noteRun: noteImageRun },
+    localImage: { ready: () => localImage.status().ready, coolingDown: () => toolCooldowns.isCooling(), reset: () => toolCooldowns.snapshot().nano_banana, running: () => localImage.running, cancelAll: (reason) => localImage.cancelAll(reason), noteRun: noteImageRun },
     getHardware: async () => { await Promise.race([hardware.ready, new Promise((r) => setTimeout(r, 3000).unref?.())]); return hardwareSnapshot(); },
     // Worker output is scrubbed of the stored Anthropic key before it is broadcast or saved.
     scrub: (s) => (runners.scrubSecrets ? runners.scrubSecrets(s) : s),
@@ -1696,7 +1700,7 @@ export async function startServer({
         res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": PLUGIN_FRAME_CSP, "x-content-type-options": "nosniff", "cache-control": "no-store", "referrer-policy": "no-referrer", "cross-origin-resource-policy": "same-origin" });
         return res.end(frame);
       }
-      if (p.startsWith("/api/v2/") && await v2.handle(req, res, url)) return; // v2.0: strictly after Host/Origin/Sec-Fetch-Site/token checks
+      if ((p.startsWith("/api/v2/") || PRODUCTION_GATE_PATH.test(p) || METHODS_UPGRADE_PATH.test(p)) && await v2.handle(req, res, url)) return; // v2.0: strictly after Host/Origin/Sec-Fetch-Site/token checks
       if (m === "GET" && p === "/api/about") { // v1.2.34 Settings › About: live package.json version + local runtime (no paths)
         return send(res, 200, aboutInfo({ pkg: PKG, proc: process, osMod: os, storage: store.syncOn ? "antigravity-sync" : "standalone", shell: Number(process.env.HIVEMIND_PARENT_PID) > 0 ? "desktop" : "browser" }));
       }

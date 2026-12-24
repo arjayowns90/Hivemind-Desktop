@@ -21,7 +21,8 @@ export const GAME_HINTS = Object.freeze({
   combat: ["combat", "ability", "abilities", "weapon", "weapons", "damage"],
   character: ["character", "characters", "movement", "player", "camera"],
   ai: ["ai", "npc", "npcs", "enemy", "enemies", "boss", "bosses"],
-  world: ["world", "environment", "environments", "level", "levels", "scene", "scenes", "art", "audio", "sound", "sounds", "music", "shader", "shaders"],
+  art: ["art", "assets", "textures", "sprites", "props"], // v2.9.0: real art files belong to Art & Assets, never to the code-only World Systems
+  world: ["world", "environment", "environments", "level", "levels", "scene", "scenes", "audio", "sound", "sounds", "music", "shader", "shaders"],
   items: ["item", "items", "inventory", "loot", "progression", "equipment", "save", "savegame"],
   ui: ["ui", "hud", "widgets", "menu", "menus", "settings"],
   netcode: ["net", "netcode", "network", "networking", "online", "multiplayer", "replication"],

@@ -20,7 +20,7 @@ import { writeHandoff, removeHandoff, shouldAutoHandoff, HANDOFF_DELAY_MS } from
 import { normalizeWorkTimers, migrateWorkTimers } from "./work_timers.mjs";
 import { settleChecklist } from "./step_checklist.mjs"; // v1.2.34
 import { enforceBackupRetention, pendingRecovery } from "./storage_hygiene.mjs"; // v2.4.3 DAT-09 writer-side backup cap
-import { DB_FILENAME, openDatabase, writeFullState, readFullState, recordUsageEvent, checkpoint as dbCheckpoint, quickCheck as dbQuickCheck, appendCompactedArchive, readCompactedArchives, compactedArchiveMeta, migrateCompactedArchives, writeRowsIncremental, tableBackedKeys } from "./db_store.mjs"; // v2.0 Phase 1
+import { DB_FILENAME, createMethodStore, openDatabase, writeFullState, readFullState, recordUsageEvent, checkpoint as dbCheckpoint, quickCheck as dbQuickCheck, appendCompactedArchive, readCompactedArchives, compactedArchiveMeta, migrateCompactedArchives, writeRowsIncremental, tableBackedKeys } from "./db_store.mjs"; // v2.0 Phase 1
 import { migrateStateJsonToSqlite, isConfirmedDbCorruption, restoreFromLastGood } from "./db_migrate.mjs"; // v2.0 Phase 1
 import { normalizePlanLabels } from "./plan_detect.mjs";
 import { normalizeQuickLaunch, patchQuickLaunch, upsertItem, removeItem } from "./quick_launch.mjs"; // v1.2.34
@@ -2408,6 +2408,13 @@ export class StateStore {
     if (this.storage !== "sqlite" || !this.db) return null;
     if (this.studioDb !== this.db) { this.studioDb = this.db; this.studioRows = createStudioStore(this.db, { dataDir: this.dataDir }); }
     return this.studioRows;
+  }
+
+  /** v2.9.0: the production contract tables of this database (null in JSON mode: no contract, every project is a legacy one). */
+  get methodStore() {
+    if (this.storage !== "sqlite" || !this.db) return null;
+    if (this.methodDb !== this.db) { this.methodDb = this.db; this.methodRows = createMethodStore(this.db); }
+    return this.methodRows;
   }
 
   /**

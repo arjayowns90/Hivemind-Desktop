@@ -17,7 +17,8 @@ export async function run(ctx) {
   const text = ctx.text(DOC);
   if (text == null) return guardMeta.rules.map((rule) => verdict(rule, [`${DOC}: missing`]));
   const parsed = D.parseDesignRules(text);
-  const { errors, manualCount } = D.validateDesignRules(parsed, { manualCap: Infinity });
+  const { PREDICATES } = await import(pathToFileURL(path.join(ctx.root, "server", "methods.mjs")).href);
+  const { errors, manualCount } = D.validateDesignRules(parsed, { manualCap: Infinity, predicates: Object.keys(PREDICATES) });
 
   // registered checks across every guard module (filled by scripts/run_guards.mjs before guards run)
   const registered = new Map();

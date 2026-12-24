@@ -234,7 +234,7 @@ export const BACKUP_DISPOSABLE = Object.freeze([HYGIENE_TRASH_DIR, HYGIENE_STATE
  * They can hold gigabytes and only make sense next to this PC's project folders, so they never travel either; after a
  * restore, reconcileOrphanedSnapshots() (server/studio_store.mjs) disables Undo for jobs whose copies are missing.
  */
-export const BACKUP_DISPOSABLE_STUDIO = Object.freeze(["studio-snapshots", "honey-climb-captures"]);
+export const BACKUP_DISPOSABLE_STUDIO = Object.freeze(["studio-snapshots", "honey-climb-captures", "proof-captures"]);
 const NEVER_EXPORTED = new Set([...BACKUP_MACHINE_LOCAL, ...BACKUP_DISPOSABLE, ...BACKUP_DISPOSABLE_STUDIO]);
 /**
  * v2.4.2 (H1): generous safe ceiling for managed attachments (512 MiB). Real profiles (hundreds of files, 100+ MB)

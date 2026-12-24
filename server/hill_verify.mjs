@@ -12,6 +12,7 @@ import { CYCLE_CEILINGS, CYCLE_DEFAULTS } from "./cycle_engine.mjs";
 import { safeRelPath, withinReal } from "./checkpoints.mjs";
 import { whichOnPath } from "./discovery.mjs";
 import { analyzeWavBuffer, comparePngBuffers, compareWavBuffers, decodePng, isWavBuffer, luminance, meanAndDeviation, pixelDifference, sha256 } from "./image_metrics.mjs";
+import { nonRenderingSwitch } from "./headless_rules.mjs";
 import { isUncPath } from "./local_open.mjs";
 import { spawnTracked, stopRun } from "./runners.mjs";
 import { resolveDirectCommand } from "./subprocess.mjs";
@@ -92,6 +93,17 @@ export function validateVerifierCommand(cmdSpec, { cwd = process.cwd(), resolve 
   if (SHELLS.has(programName(file))) return no(`shells and script hosts are not allowed as a verifier: ${programName(file)}`);
   try { resolveDirectCommand(file, args); } catch (e) { return no(String(e?.message || e)); } // unsafe characters for a .cmd shim
   return { ok: true, command: { file, args: [...args], timeoutMs: timeoutSec * 1000, maxOutputBytes } };
+}
+
+/**
+ * v2.9.0 (WRK-23): the server-owned check for a command that takes a PROOF picture. Everything validateVerifierCommand()
+ * refuses stays refused (shells, browsers, hidden-browser switches), and so does a switch that turns the renderer off: its
+ * picture would be empty. Only server code calls this; a bee's own commands keep the headless rule.
+ */
+export function validateCaptureCommand(cmdSpec, opts = {}) {
+  const off = nonRenderingSwitch(cmdSpec?.args);
+  if (off) return { ok: false, reason: `a proof picture needs a real renderer, so ${off.slice(0, 60)} is not allowed here` };
+  return validateVerifierCommand(cmdSpec, opts);
 }
 
 // ------------------------------------------------------------------------------------------------ running
@@ -318,13 +330,16 @@ export function projectFile(cwd, rel) {
   } catch { return null; }
 }
 
-/** Run the project's own capture command and return the file it freshly wrote. -> { ok, reason, detail, file, buffer } */
-export async function runCapture({ capture, cwd = process.cwd(), runCmd = runTrackedCommand, signal = null, resolveExe } = {}) {
+/**
+ * Run the project's own capture command and return the file it freshly wrote. -> { ok, reason, detail, file, buffer }
+ * proof: true (v2.9.0) = the picture is production proof, so a command that renders nothing is refused.
+ */
+export async function runCapture({ capture, cwd = process.cwd(), runCmd = runTrackedCommand, signal = null, resolveExe, proof = false } = {}) {
   const no = (reason, detail = null) => ({ ok: false, reason, detail, file: null, buffer: null });
   const { output, width, height, ...cmdSpec } = capture || {}; // eslint-disable-line no-unused-vars
   const file = typeof output === "string" ? projectFile(cwd, output) : null;
   if (!file) return no("invalid_capture", "capture.output must be a file inside the project");
-  const v = validateVerifierCommand(cmdSpec, { cwd, ...(resolveExe ? { resolveExe } : {}) });
+  const v = (proof ? validateCaptureCommand : validateVerifierCommand)(cmdSpec, { cwd, ...(resolveExe ? { resolveExe } : {}) });
   if (!v.ok) return no("invalid_capture", v.reason);
   const before = statOrNull(file);
   const startMs = Date.now();

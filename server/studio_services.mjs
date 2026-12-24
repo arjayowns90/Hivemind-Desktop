@@ -4,6 +4,8 @@ import { createCouncilEngine, selectCouncilSeats } from "./council.mjs";
 import { createJobRegistry } from "./cycle_engine.mjs";
 import { pickQueen } from "./router.mjs";
 import { createScopedSnapshots } from "./scoped_snapshots.mjs";
+import { createProofService } from "./proof_capture.mjs";
+import { productionGateOf } from "./production_gate.mjs";
 import { createEverBuzzService, createHoneyClimbService, createStudio } from "./studio.mjs";
 
 const httpError = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
@@ -11,9 +13,9 @@ const MAX_CONTEXT_CHARS = 200_000;
 
 /**
  * deps: { store, dataDir, orchestrator: () => Orchestrator, runners, worktrees, emit(type, data), getRouterState,
- * getTelemetry: async () => { providers }, runCheck?, runClimb?, runBuzz? }
+ * getTelemetry: async () => { providers }, runCheck?, runClimb?, runBuzz?, browserShot?, localImage?, proofOptions? }
  */
-export function createStudioServices({ store, dataDir, orchestrator, runners, worktrees, emit = () => {}, getRouterState, getTelemetry = async () => null, runCheck, runClimb, runBuzz }) {
+export function createStudioServices({ store, dataDir, orchestrator, runners, worktrees, emit = () => {}, getRouterState, getTelemetry = async () => null, runCheck, runClimb, runBuzz, browserShot = null, localImage = null, proofOptions = {} }) {
   const orch = () => orchestrator();
   let lastState = null;
   const routerState = async () => { lastState = await getRouterState(); return lastState; };
@@ -39,7 +41,27 @@ export function createStudioServices({ store, dataDir, orchestrator, runners, wo
     return (await getTelemetry())?.providers?.[pool] || null;
   };
 
+  /** WRK-25: a proof picture and a picture from the local generator never render at the same time. Taken in one step, so nobody slips in between. */
+  async function heavySlot({ signal = null, waitMs = 10 * 60_000, retryMs = 2000 } = {}) {
+    const o = orch(); const id = `proof_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`; const until = Date.now() + waitMs; let why = "something heavy is still running";
+    const release = () => { if (o.heavyWorkers.delete(id)) o.wakeGuardWaiters(); };
+    for (;;) {
+      if (signal?.aborted) return { ok: false, reason: "stopped" };
+      if (["end_now", "wind_down"].includes(store.getProtocol()) || o.updateHold) return { ok: false, reason: "nothing new starts right now" };
+      if (o.heavyActive() === 0 && !(runners.listRuns?.() || []).some((r) => r.kind === "local")) {
+        o.heavyWorkers.add(id); let g;
+        try { g = o.checkGuards ? await o.checkGuards({ isLocal: false, isHeavy: true, isGpu: true, heavyActive: 0, provider: null, item: { task: "proof picture", taskType: "code" } }) : { ok: true }; } catch { g = { ok: false, reason: "the GPU and memory could not be checked" }; }
+        if (g?.ok !== false && !signal?.aborted) return { ok: true, release };
+        release(); why = g?.reason || why;
+      }
+      if (Date.now() >= until) return { ok: false, reason: why };
+      await new Promise((r) => { const t = setTimeout(done, retryMs); function done() { clearTimeout(t); signal?.removeEventListener("abort", done); r(); } signal?.addEventListener("abort", done, { once: true }); });
+    }
+  }
+  const proofs = createProofService({ store, gate: productionGateOf(store), dataDir, localImage, browserShot, acquireSlot: heavySlot, ...proofOptions });
+
   studio = createStudio({
+    prover: () => proofs,
     store, orchestrator, registry, worktrees, snapshots, emit, getRouterState: routerState, queenProviderId: () => queenSeat().providerId, ...(runCheck ? { runCheck } : {}),
     climbSummary: (id) => honeyClimb?.summaryOf(id) || null, buzzSummary: (id) => everBuzz?.summaryOf(id) || null, proposeClimb: (o) => honeyClimb.propose(o),
   });
@@ -125,7 +147,7 @@ export function createStudioServices({ store, dataDir, orchestrator, runners, wo
   }
 
   return {
-    registry, snapshots, studio, honeyClimb, everBuzz, council, councilEngine: engine, queenSeat, getUsage, stopAll,
+    registry, snapshots, studio, honeyClimb, everBuzz, proofs, council, councilEngine: engine, queenSeat, getUsage, stopAll,
     activeCount: () => registry.activeCount() + councils.size,
     /** Server start: whatever ran when the app closed waits for the user's Resume. Nothing starts by itself. */
     boot() {

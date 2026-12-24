@@ -99,9 +99,9 @@ describe("2. from the scan to departments", () => {
   test("common game folder names reach their department; a picked add-on wins over its parent", () => {
     const scan = { suggestions: ["art_source", "audio_source", "shaders", "scenes", "bosses", "save", "settings"].map((p) => ({ path: p })) };
     const base = ownsOf(buildDepartmentsFromPreset("game_dev", { repoScan: scan }));
-    assert.deepEqual([base["World Systems"], base["AI & NPCs"], base["Items & Progression"], base["UI & HUD"]], [["art_source", "audio_source", "shaders", "scenes"], ["bosses"], ["save"], ["settings"]]);
+    assert.deepEqual([base["Art & Assets"], base["World Systems"], base["AI & NPCs"], base["Items & Progression"], base["UI & HUD"]], [["art_source"], ["audio_source", "shaders", "scenes"], ["bosses"], ["save"], ["settings"]]);
     const more = ownsOf(buildDepartmentsFromPreset("game_dev", { selectedKeys: [...STUDIO_PRESETS.game_dev.departments.map((d) => d.id), "audio", "rendering", "creatures", "save"], repoScan: scan }));
-    assert.deepEqual([more["Audio Systems"], more["Rendering & Shaders"], more["Creatures"], more["Save & Persistence"], more["World Systems"]], [["audio_source"], ["shaders"], ["bosses"], ["save"], ["art_source", "scenes"]]);
+    assert.deepEqual([more["Audio Systems"], more["Rendering & Shaders"], more["Creatures"], more["Save & Persistence"], more["World Systems"]], [["audio_source"], ["shaders"], ["bosses"], ["save"], ["scenes"]]);
   });
 
   test("every folder set the Guided Project Creator makes is found again by a later scan", () => {
@@ -117,7 +117,7 @@ describe("2. from the scan to departments", () => {
       const post = async (p, body) => { const r = await fetch(`${demo.url}/api/v2/studio/${p}`, { method: "POST", headers: { "content-type": "application/json", "x-hivemind-token": demo.app.accessToken }, body: JSON.stringify(body) }); assert.equal(r.status, 200, p); return r.json(); };
       const { id } = demo.app.store.addProject({ name: "Demo Game", path: gameScaffold() });
       const scan = await post("suggest-from-repo", { projectId: id }); assert.equal(scan.scaffoldOnly, true); assert.equal(scan.suggestions.length, MAX_REPO_SUGGESTIONS); assert.deepEqual(scan.warnings, []);
-      const applied = await post("apply-preset", { projectId: id, presetId: "game_dev", selectedKeys: null, repoScan: scan }); assert.equal(applied.departments.length, 8); assert.deepEqual(applied.skipped, []);
+      const applied = await post("apply-preset", { projectId: id, presetId: "game_dev", selectedKeys: null, repoScan: scan }); assert.equal(applied.departments.length, 9); assert.deepEqual(applied.skipped, []);
       const owns = ownsOf(applied.departments); assert.ok(owns["Combat & Abilities"].includes("game/scripts/combat")); assert.ok(owns["Build, Tools & Tests"].includes("tools"));
       const code = tmp(); put(code, "src/ui/a.js", "x"); const real = await post("suggest-from-repo", { projectId: demo.app.store.addProject({ name: "Demo Code", path: code }).id }); assert.equal(real.scaffoldOnly, false); assert.equal(real.coveragePct, 100);
     } finally { await demo.close(); await rmDirRetry(demo.dataDir); }

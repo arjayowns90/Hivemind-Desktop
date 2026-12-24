@@ -267,12 +267,12 @@ describe("studio ownership", () => {
 // ================================================================================================ presets
 describe("studio presets", () => {
   const SHAPE = ["archived", "climbMode", "icon", "id", "memoryMode", "modelPin", "name", "owns", "scope", "sort", "specialty"];
-  test("8 / 4 / 4 / 0 departments in one plain shape with fresh ids", () => {
+  test("9 / 4 / 4 / 0 departments in one plain shape with fresh ids", () => {
     const counts = Object.fromEntries(Object.keys(STUDIO_PRESETS).map((k) => [k, buildDepartmentsFromPreset(k).length]));
-    assert.deepEqual(counts, { game_dev: 8, desktop_app: 4, web_app: 4, blank: 0 });
+    assert.deepEqual(counts, { game_dev: 9, desktop_app: 4, web_app: 4, blank: 0 });
     const a = buildDepartmentsFromPreset("game_dev");
     for (const d of a) assert.deepEqual(Object.keys(d).sort(), SHAPE);
-    assert.equal(new Set([...a, ...buildDepartmentsFromPreset("game_dev")].map((d) => d.id)).size, 16);
+    assert.equal(new Set([...a, ...buildDepartmentsFromPreset("game_dev")].map((d) => d.id)).size, 18);
     assert.deepEqual(JSON.parse(JSON.stringify(STUDIO_PRESETS)), STUDIO_PRESETS);
   });
   test("add-ons: code-only suffix where promised, no procedural generation, all icons in the palette", () => {
@@ -764,7 +764,7 @@ describe("storage hygiene and backup", () => {
     writeFullState(db, { threads: [], messages: {}, projects: [], workers: [] });
     store.createDepartment({ projectId: "p", name: "Travels" });
     for (const f of BACKUP_DISPOSABLE_STUDIO) { put(dir, `${f}/big.bin`, "DO-NOT-EXPORT"); assert.ok(!BACKUP_STORES.includes(f)); }
-    assert.deepEqual([...BACKUP_DISPOSABLE_STUDIO], ["studio-snapshots", "honey-climb-captures"]);
+    assert.deepEqual([...BACKUP_DISPOSABLE_STUDIO], ["studio-snapshots", "honey-climb-captures", "proof-captures"]);
     const outPath = path.join(tmp("bk"), "x.hmdbackup");
     await createEncryptedBackup({ dataDir: dir, outPath, password: "correct horse battery" });
     const text = JSON.stringify(await decryptBackupFile({ filePath: outPath, password: "correct horse battery" }), (k, v) => (v?.type === "Buffer" ? Buffer.from(v.data).toString("latin1") : v));

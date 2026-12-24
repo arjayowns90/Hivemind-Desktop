@@ -22,14 +22,17 @@ const list = (...items) => items.map((d, i) => ({ ...d, sort: i }));
 /** Preset id -> { id, name, icon, description, sharedPaths (Queen-only), departments }. */
 export const STUDIO_PRESETS = freezeDeep({
   game_dev: {
-    id: "game_dev", name: "Game Development", icon: "🎮", description: "Eight departments for a game project (Unreal-friendly).",
-    // Content holds binary .uasset / .umap files that cannot be merged, so only the Queen touches it.
-    sharedPaths: [".uproject", "Config", "Content"],
+    id: "game_dev", name: "Game Development", icon: "🎮", description: "Nine departments for a game project (Unreal, Unity, Godot or any other engine).",
+    // v2.9.0: Queen-only paths depend on the engine (sharedPathsFor()); without a known engine nothing is reserved.
+    sharedPaths: [],
+    // Unreal's Content holds binary .uasset / .umap files that cannot be merged, so only the Queen touches it.
+    sharedPathsByEngine: { unreal: [".uproject", "Config", "Content"], unity: ["ProjectSettings", "Packages"], godot: ["project.godot", "export_presets.cfg"], generic: [] },
     departments: list(
       dept("combat", "⚔️", "Combat & Abilities", "Weapons, damage, abilities, hit detection and combat balance."),
       dept("character", "🏃", "Character & Movement", "Player character, input, camera, movement and physics feel."),
       dept("ai", "🧠", "AI & NPCs", "NPC behaviour, perception, pathfinding and spawning."),
       dept("world", "🌍", "World Systems", codeOnly("World streaming, day / night, interaction and environment systems.")),
+      dept("art", "🖌️", "Art & Assets", "Final 2D and 3D art: textures, sprites, models, materials, icons and their import settings. Real asset files, never shapes drawn in code as a stand-in.", "visual_art"),
       dept("items", "🎒", "Items & Progression", "Inventory, equipment, loot, experience and unlocks."),
       dept("ui", "🖥️", "UI & HUD", "Menus, HUD, widgets, settings screens and accessibility.", "ui_ux"),
       dept("netcode", "🌐", "Netcode & Online", "Replication, prediction, sessions and online services."),
@@ -96,6 +99,26 @@ export const STUDIO_ICON_PALETTE = Object.freeze([...new Set([
   "🍯", "🧪", "🧰", "🗺️", "🎯", "🏰", "🚀", "📚", "💬", "📷", "🎬", "🧬", "🌱", "🔥", "❄️", "⚡", "⭐",
 ])]);
 
+/** One of the engines with its own Queen-only paths ("Unreal Engine 5" -> "unreal"), or null. */
+export const normalizeEngine = (v) => (typeof v === "string" ? ["unreal", "unity", "godot"].find((e) => v.toLowerCase().includes(e)) || (/^generic$/i.test(v.trim()) ? "generic" : null) : null);
+/** The engine a folder list gives away when nobody named one: Source + Content / Config is Unreal's own layout. */
+function engineOfScan(repoScan) {
+  if (repoScan?.kind === "unreal") return "unreal";
+  const tops = new Set((Array.isArray(repoScan?.suggestions) ? repoScan.suggestions : []).map((s) => String(s?.path || "").split(/[\\/]/)[0].toLowerCase()));
+  return tops.has("source") && (tops.has("content") || tops.has("config")) ? "unreal" : null;
+}
+/**
+ * v2.9.0: the Queen-only paths of a preset for one engine. `root` is the folder of the engine project inside the
+ * repository ("" = the repository itself); extension entries such as .uproject match everywhere and never get it.
+ */
+export function sharedPathsFor(presetId, { engine = null, root = "", repoScan = null } = {}) {
+  const preset = Object.hasOwn(STUDIO_PRESETS, presetId) ? STUDIO_PRESETS[presetId] : null;
+  if (!preset) return [];
+  if (!preset.sharedPathsByEngine) return [...preset.sharedPaths];
+  const list = preset.sharedPathsByEngine[normalizeEngine(engine) || engineOfScan(repoScan) || "generic"];
+  return [...new Set([...preset.sharedPaths, ...list.map((p) => (root && !p.startsWith(".") ? `${root}/${p}` : p))])];
+}
+
 export const newDepartmentId = () => `dept_${crypto.randomBytes(8).toString("hex")}`;
 
 const modeOf = (v) => {
@@ -134,7 +157,7 @@ export function createCustomDepartment(fields = {}) {
  * first selected department whose hint words match, and never into a Queen-only shared path. Unmatched folders stay
  * with the Queen.
  */
-export function buildDepartmentsFromPreset(presetId, { selectedKeys = null, repoScan = null } = {}) {
+export function buildDepartmentsFromPreset(presetId, { selectedKeys = null, repoScan = null, engine = null, engineRoot = "" } = {}) {
   const preset = Object.hasOwn(STUDIO_PRESETS, presetId) ? STUDIO_PRESETS[presetId] : null;
   if (!preset) throw new Error(`Unknown Studio preset: ${String(presetId).slice(0, 60)}`);
   let templates = [...preset.departments];
@@ -148,10 +171,11 @@ export function buildDepartmentsFromPreset(presetId, { selectedKeys = null, repo
   // Add-ons first: "Spells" belongs to Magic when that add-on was picked, not to its parent department.
   const addonIds = new Set(STUDIO_ADDONS.map((a) => a.id));
   const order = [...templates].sort((a, b) => Number(!addonIds.has(a.id)) - Number(!addonIds.has(b.id)));
-  const shared = preset.sharedPaths.map((s) => s.toLowerCase());
+  const shared = sharedPathsFor(presetId, { engine, root: engineRoot, repoScan }).map((s) => s.toLowerCase());
+  const mixed = normalizeEngine(engine) === "unity" ? `${engineRoot ? `${engineRoot}/` : ""}assets`.toLowerCase() : null; // Unity keeps its code in Assets too: never one department's folder
   for (const s of Array.isArray(repoScan?.suggestions) ? repoScan.suggestions : []) {
     const n = normalizeDeptPath(s?.path);
-    if (!n.ok || shared.some((x) => n.path.toLowerCase() === x || n.path.toLowerCase().startsWith(`${x}/`))) continue;
+    if (!n.ok || n.path.toLowerCase() === mixed || shared.some((x) => n.path.toLowerCase() === x || n.path.toLowerCase().startsWith(`${x}/`))) continue;
     const hit = order.find((t) => hintRank(n.path, FOLDER_HINTS[t.id]) >= 0);
     if (hit && owns.get(hit.id).length < MAX_OWNED_PATHS_PER_DEPT) owns.get(hit.id).push(n.path);
   }

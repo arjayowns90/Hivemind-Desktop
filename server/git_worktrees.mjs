@@ -231,7 +231,7 @@ export function createWorktreeManager({ dataDir }) {
    * Uses fallback git identity (-c user.name=Hivemind -c user.email=hivemind@local) when git config lacks one, and
    * rolls back the worktree commit cleanly if the main merge unexpectedly fails.
    */
-  async function merge(projectPath, workerId, { message = "", removeAfter = false } = {}) {
+  async function merge(projectPath, workerId, { message = "", removeAfter = false, ownFiles = [] } = {}) {
     const { root, wt } = await find(projectPath, workerId);
     if (!wt) throw fail("unknown worktree", 404);
     if (!HMD_BRANCH_RE.test(wt.branch)) throw fail("refusing: not an hmd/* branch", 403);
@@ -239,7 +239,7 @@ export function createWorktreeManager({ dataDir }) {
     if (!into.ok || !into.stdout.trim()) throw fail("refusing to merge: the main working tree is on a detached HEAD", 409);
     const dirty = await git(["status", "--porcelain=v1", "-z", "--untracked-files=all"], { cwd: root });
     if (!dirty.ok) throw fail(errText(dirty, "git status failed"), 500);
-    const dirtyFiles = dirty.stdout.split("\0").filter(Boolean).map((l) => l.slice(3));
+    const dirtyFiles = dirty.stdout.split("\0").filter(Boolean).map((l) => l.slice(3)).filter((f) => !ownFiles.includes(f)); // v2.9.0: ownFiles = unchanged copies the server itself wrote (docs/production)
     if (dirtyFiles.length) throw fail("refusing to merge: the main working tree has uncommitted changes — commit or stash them first", 409, { dirty: dirtyFiles.slice(0, 50) });
 
     // 1. Build a detached candidate commit from the worktree snapshot WITHOUT mutating wt.branch or its index!

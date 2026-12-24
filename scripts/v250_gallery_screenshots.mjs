@@ -134,10 +134,31 @@ function seedSyntheticStore(homeDir, dataDir, projectDir) {
 const SETTLE = `new Promise((r) => (document.fonts ? document.fonts.ready : Promise.resolve()).then(() => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))`;
 /** Synthetic concept pictures (drawn on a canvas in the page), handed out by a fake image seat: no real AI is called. */
 const conceptArt = {};
+const DEMO_PROPOSAL = {
+  pillars: [{
+    id: "courier", title: "The desert courier", visual: true, hasMotion: true, persists: false, interactive: true,
+    hardestCase: "One courier sprinting, dodging and signaling a storm machine in motion",
+    recommendedId: "keyframes",
+    candidates: [
+      { id: "keyframes", title: "Frame-by-Frame Keyframe Sprites", family: "drawn-frames", points: ["Matches illustrated silhouettes cleanly", "Zero joint pinching on sprint & dodge arcs"], needs: ["godot", "localImage"], proofImages: 12, totalImages: 180 },
+      { id: "puppet", title: "Cutout Skeleton2D Puppet", family: "skeletal-rig", points: ["Fewer initial drawings"], needs: ["godot"], proofImages: 2, totalImages: 36 },
+    ],
+    observables: [{ id: "cloak", level: "must", text: "Cloak and limbs move smoothly through sprint and dodge without joint pinching" }],
+  }],
+  decisions: [{ id: "budget", question: "How should animation art be produced?", hint: "best visual fidelity", options: [{ id: "less", label: "Fewer drawings, stiffer puppet motion", pillarId: "courier", methodId: "puppet" }] }],
+  bans: [{ title: "Never build the courier from a cutout bone rig", pillarId: "courier", methodId: "keyframes", literals: ["Skeleton2D"], paths: ["scripts/**"] }],
+};
+const DEMO_CHALLENGE = {
+  flaws: [{ pillarId: "courier", methodId: "puppet", severity: "risk", risk: "Single standing sheet warps on sprint and dodge arcs" }],
+  falsePass: { answer: "no", why: "Sprint and dodge contact sheets expose warping immediately." },
+};
 const artStartRun = ({ provider, cwd = "", prompt = "" }) => {
   const slot = /wiz_stage_/.test(cwd) ? /as (\w+)\.png/.exec(prompt)?.[1] : null;
   if (slot && conceptArt[slot]) fs.writeFileSync(path.join(cwd, `${slot}.png`), conceptArt[slot]);
-  return { runId: `demo_${Date.now().toString(36)}`, pid: null, promise: Promise.resolve({ ok: true, code: 0, text: "demo output", steps: [], providerId: provider.id }) };
+  let text = "demo output";
+  if (/Could this proof pass while the real product is still unacceptable/i.test(prompt)) text = JSON.stringify(DEMO_CHALLENGE);
+  else if (/"candidates"|"hardestCase"|method families/i.test(prompt)) text = JSON.stringify(DEMO_PROPOSAL);
+  return { runId: `demo_${Date.now().toString(36)}`, pid: null, promise: Promise.resolve({ ok: true, code: 0, text, steps: [], providerId: provider.id }) };
 };
 const DRAW_ART = `(() => {
   const make = (draw) => { const c = document.createElement("canvas"); c.width = 1280; c.height = 720; draw(c.getContext("2d")); return c.toDataURL("image/png").split(",")[1]; };
@@ -485,8 +506,71 @@ try {
   await press(".pw [data-gen-all]"); await need(`document.querySelectorAll(".pw-pic img").length === 3`);
   await press('.pw [data-approve="gameplay"]'); await press('.pw [data-approve="characters"]');
   await shot("35-guided-creator-concept-art.png");
-  await press('.pw [data-approve="hud_mood"]'); await press(".pw [data-next]"); await need(`!!document.querySelector(".pw [data-launch]")`);
+  await press('.pw [data-approve="hud_mood"]'); await press(".pw [data-next]");
+  await need(`!!document.querySelector(".pw [data-mt-decided]")`);
+  await press(".pw [data-mt-decided]");
+  await need(`!!document.querySelector(".pw [data-mt-approve]")`);
+  await sleep(300);
+  await shot("39-method-step-v29.png");
+  await press(".pw [data-mt-approve]");
+  await need(`document.querySelector('.pw-steps [aria-current]')?.dataset.step === "build"`);
+  await press(".pw-foot [data-next]");
+  await need(`!!document.querySelector(".pw [data-launch]")`);
   await shot("36-guided-creator-launch.png");
+
+  // ---- NEW v2.9.0: Wave 0 Proof Gate & Pivot Card right inside Chat (synthetic plateau on Emberfall Courier)
+  const emberProj = demo.app.store.state.projects.find((p) => p.name === "Emberfall Courier");
+  if (emberProj) {
+    const rev = demo.app.store.methodStore.activeRevision(emberProj.id);
+    if (rev) {
+      const pid = emberProj.id;
+      const { sha256 } = await import("../server/image_metrics.mjs");
+      const evDir = path.join(demo.dataDir, "proof-captures", pid, "cap_demo_v29");
+      fs.mkdirSync(evDir, { recursive: true });
+      const frames = [];
+      for (const [idx, key] of [[1, "gameplay"], [2, "characters"], [3, "hud_mood"]]) {
+        const fname = `frame_${idx}.png`;
+        const buf = conceptArt[key];
+        fs.writeFileSync(path.join(evDir, fname), buf);
+        frames.push({ file: fname, hash: sha256(buf), bytes: buf.length, width: 1280, height: 720 });
+      }
+      const capHash = sha256(Buffer.from(frames.map((f) => f.hash).join("\n")));
+      const rec = demo.app.store.methodStore;
+      rec.addEvidence({
+        projectId: pid, revision: rev.revision, pillarId: "courier", captureHash: capHash, recipeHash: "demo_recipe",
+        integrationHash: "demo_head", grade: "captured",
+        payload: { kind: "capture", captureId: "cap_demo_v29", rung: 1, width: 1280, height: 720, frames },
+      });
+      rec.countFix(pid, "courier", "cloak", rev.revision, "IMPLEMENTATION_FIX");
+      rec.countFix(pid, "courier", "cloak", rev.revision, "METHOD_FAILURE_PIVOT");
+      rec.setGate({
+        projectId: pid, pillarId: "courier", revision: rev.revision, state: "locked", verdict: "METHOD_FAILURE_PIVOT",
+        details: { basis: "plateau", message: "Two focused fixes did not improve cloak and sprint arc motion.", captureHash: capHash },
+      });
+      const emberThread = demo.app.store.state.threads.find((t) => t.projectId === pid) || null;
+      const emberJob = demo.app.store.studioStore.createJob({
+        projectId: pid, threadId: "", status: "ready", workspace: "worktree",
+        limits: { maxLaunches: 12, maxMinutes: 60 },
+        spent: {
+          launches: 4, startedAt: Date.now() - 240_000,
+          waxSeal: { status: "passed", summary: "48/48 checks passed", checkedAt: Date.now() - 30_000 },
+          proofSeal: { status: "failed", verdict: "METHOD_FAILURE_PIVOT", summary: "Wave 0 proof needs a method pivot", checkedAt: Date.now() - 15_000 },
+        },
+      });
+      if (emberJob?.job?.id && emberThread) {
+        demo.app.store.addMessage(emberThread.id, { role: "assistant", text: "Wave 0 systems tests passed (48/48), but the courier's sprint arc failed visual proof after two focused fixes. Scaling is paused — review the captured frames below and choose how to proceed.", meta: { model: "Claude Opus 5.6 High" } });
+      }
+      // Now click Open Project & Launch Studio so the UI loads Emberfall Courier's thread + pivot card fresh!
+      await press('.pw [data-launch="open"]');
+      await need(`!document.querySelector(".pw") && /Emberfall Courier is ready/.test(document.querySelector("#chatList")?.innerText || "")`);
+      await evaluate(`document.querySelector('[data-tab="chat"]')?.click(); true`);
+      await apiCall("/api/v2/studio/config", { projectId: pid, patch: { enabled: true } });
+      await need(`!!document.querySelector(".pv-card")`);
+      await evaluate(`document.querySelector(".pv-card")?.scrollIntoView({ block: "center" }); true`);
+      await sleep(450);
+      await shot("40-proof-gate-pivot-v29.png");
+    }
+  }
 
   console.log("ALL_GALLERY_SCREENSHOTS_OK");
 } finally {

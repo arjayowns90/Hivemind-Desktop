@@ -213,6 +213,25 @@ const titleOf = (p) => p.split("/").pop().replace(/([a-z\d])([A-Z])/g, "$1 $2").
 const hintKey = (p, hints) => Object.keys(hints).find((k) => hintRank(p, hints[k]) >= 0) || null;
 
 /**
+ * v2.9.0: which game engine a project uses, read from its own project files (the folder itself, then one level down).
+ * -> { engine: "unreal" | "unity" | "godot" | "generic", root: "" | "<folder>" }
+ */
+export function detectGameEngine(projectPath) {
+  const at = (rel) => {
+    let ents; try { ents = fs.readdirSync(path.join(projectPath, rel), { withFileTypes: true }); } catch { return { engine: null, dirs: [] }; }
+    const has = (test) => ents.some(test);
+    const engine = has((e) => e.isFile() && /\.uproject$/i.test(e.name)) ? "unreal"
+      : has((e) => e.isFile() && e.name.toLowerCase() === "project.godot") ? "godot"
+        : has((e) => e.isDirectory() && e.name === "ProjectSettings") && has((e) => e.isDirectory() && e.name === "Assets") ? "unity" : null;
+    return { engine, dirs: ents.filter((e) => e.isDirectory() && !e.isSymbolicLink() && !e.name.startsWith(".") && !SKIP.has(e.name.toLowerCase())).map((e) => e.name).sort(byName).slice(0, 200) };
+  };
+  const top = at("");
+  if (top.engine) return { engine: top.engine, root: "" };
+  for (const d of top.dirs) { const e = at(d).engine; if (e) return { engine: e, root: d }; }
+  return { engine: "generic", root: "" };
+}
+
+/**
  * v2.7.1: folder suggestions for a project without any code file (only empty folders, .gitkeep, documents). Grouping
  * folders open to their children (depth 3). When more than 12 folders are left, the best-named folder of each department
  * comes first, code before art and sound, then the shallowest.

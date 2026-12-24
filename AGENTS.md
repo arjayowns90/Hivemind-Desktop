@@ -31,6 +31,18 @@ Every Windows installer build must be moved (not copied) to `dist\Hivemind Deskt
 - **GitHub README & Screenshots (mandatory on every feature release `vX.Y.0`):** Before publishing any minor/major release (or any release that changes major UI screens), update `scripts/v250_gallery_screenshots.mjs` with 100% synthetic demo data, regenerate `docs/screenshots/*.png`, inspect every captured screenshot visually, and update `README.md` with a **`New in vX.Y`** showcase section. `publish_release.mjs` and `gates:release-readme-gallery` automatically block publishing if `README.md` is missing the current `vX.Y` gallery section or references a missing screenshot file.
 - Run `node scripts/publish_release.mjs --audit-only` anytime to verify live releases are clean without changing anything.
 
-## UI Mockups Rule
+## UI Mockups & Cleanup Rule
 
-All UI and design concept mockups must use Gemini (with Nano Banana image generation when available) via `taskType: "image_gen"` first so layouts can be compared visually before spending coding tokens on HTML/CSS screens. Never silently fall back to hand-coding full HTML mockups on a coding model without asking first.
+All UI and design concept mockups must use Gemini (with Nano Banana image generation when available) via `taskType: "image_gen"` first so layouts can be compared visually before spending coding tokens on HTML/CSS screens. Never silently fall back to hand-coding full HTML mockups on a coding model without asking first. Keep `mockups/` gitignored, and once Rob locks in a UI choice and the feature ships, proactively ask whether to delete old temporary mockup previews.
+
+## Version Numbering Rule
+
+Always pick and suggest the right semantic version bump before releasing:
+- **Patch (`+0.0.1`):** bug fixes, polish, hardening, and tests only.
+- **Minor (`+0.1.0`, reset patch to `0`):** real new user-facing feature.
+- **Major (`+1.0.0`):** breaking change, new platform (Mac/Linux/Chromebook), or full redesign.
+Never renumber already-signed releases.
+
+## Automatic Hivemind Desktop Handoff Rule
+
+After ANY code change, commit, push, or release in this repo, immediately update `%APPDATA%\HivemindDesktop\hivemind_desktop_context.md` with the latest version, commit hash, release status, and new guards without waiting to be asked. Also check whether `hivemind-desktop.exe` is running: if it is closed, append a compact handoff to the `Hivemind Desktop` thread (`thr_0476ac0e55`) in `%APPDATA%\HivemindDesktop\state.json` (backing up first and clearing `cliSessions`/`queenCtxHash`); if it is running, never write `state.json` or `hivemind.db` and tell Rob in one line that the chat handoff waits until he closes it.

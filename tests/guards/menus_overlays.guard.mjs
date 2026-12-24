@@ -163,6 +163,7 @@ export async function run(ctx) {
   for (const [rel, src] of [["web/studio_setup.js", setup], ["web/project_wizard.js", wizard]]) if (!/if \(e\.key !== "Escape" \|\| e\.defaultPrevented \|\| overlayAbove\(el\) \|\| !el\.isConnected\) return;/.test(src)) own.push(`${rel}: Escape may only give way to a dialog above its own one (overlayAbove), or opened over Settings it drops unsaved input`);
   if (!/return el && bar\.contains\(el\) \? el : null/.test(hive)) own.push("web/studio_hive_view.js: the bar's click handler must ignore closest() matches outside the bar");
   for (const { rel } of ctx.list({ under: "web", ext: ".js" })) if (!["web/app.js", "web/settings_modal.js", "web/chat_import_modal.js"].includes(rel) && /(?:getElementById\("modalBack"\)|\$\("#modalBack"\))\.innerHTML\s*=/.test(ctx.text(rel) || "")) own.push(`${rel}: open dialogs through modal(), never by writing #modalBack`);
+  if (/getElementById|["'`]#?modalBack/.test(ctx.text("web/methods_upgrade.js") || "") || !/openAuditUpgradeModal\?\.\(\{[^\n]*\bmodal, api,/.test(setup)) own.push("web/methods_upgrade.js: opens above Studio Setup through modal(html, { overlay: true }), never in #modalBack");
   out.push(verdict("menus_overlays:modal-back-one-owner", own));
 
   // MNU-11 (v2.6.1): an opened Ledger always shows

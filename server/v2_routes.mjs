@@ -8,6 +8,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isUserVisibleThread } from "./state_store.mjs";
 import { SEAT_TO_CLI, seatToCli, cliIdsFromWorkers, createCliLock } from "./cli_lock.mjs";
+import { MAX_FOCUSED_FIXES, MAX_PIVOTS, productionGateOf } from "./production_gate.mjs";
+import { PREDICATES } from "./methods.mjs";
+import { METHODS_UPGRADE_PATH, registerMethodsUpgradeRoutes } from "./methods_upgrade.mjs";
+export { METHODS_UPGRADE_PATH };
 
 const ID_SEG = "([A-Za-z0-9._:-]{1,128})";
 const EMPTY_LEDGER = Object.freeze({
@@ -26,7 +30,16 @@ const COMPANION_FILES = Object.freeze({
   "/api/v2/remote/companion.js": { file: "remote_companion.js", type: "text/javascript; charset=utf-8", csp: false },
 });
 
-const httpError = (status, message) => Object.assign(new Error(message), { status });
+/** v2.9.0: the production gate of one project. It sits beside the other project routes and is served by this router. */
+export const PRODUCTION_GATE_PATH = /^\/api\/projects\/([A-Za-z0-9._:-]{1,128})\/production-gate(?:\/([a-z-]{1,24}))?(?:\/([A-Za-z0-9._-]{1,128})\/([1-9]))?$/;
+const USER_CAPTURE_MAX_BODY = 28 * 1024 * 1024;
+/** MTH-02: the exceptions a click on the card can ask for, with the rule each belongs to and what it may name. Nothing else is accepted. */
+const USER_EXCEPTIONS = Object.freeze({
+  capture_ladder_rung: { ruleId: "MTH-06", scope: "pillar" }, approved_playtest: { ruleId: "MTH-06", scope: "pillar" }, single_maker_connected: { ruleId: "MTH-07", scope: "pillar" },
+  user_continue_unproven: { ruleId: "MTH-04", scope: "pillar" }, user_approved_greybox: { ruleId: "MTH-05", scope: "paths" }, registered_vector_or_hud: { ruleId: "MTH-05", scope: "paths" },
+});
+
+const httpError = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
 const isUnc = (p) => typeof p === "string" && /^[\\/]{2}/.test(p.trim());
 
 const REMOTE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -516,6 +529,9 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     const o = orch();
     if (!o?.submitMessage || !store?.addThread) return { ok: false, status: 409, error: "workflow runs need the desktop orchestrator" };
     if (threadId !== null && threadId !== undefined && threadId !== "" && !store.getThread?.(threadId)) return { ok: false, status: 404, error: "thread not found" };
+    // v2.9.0 (MTH-04): a saved workflow is automated work, also when its chat is pinned to one model and never reaches runWorkers()
+    const gateFor = productionGateOf(store).admit({ projectId: (threadId && store.getThread?.(threadId)?.projectId) || wf.store.get(workflowId).projectId || store.state?.activeProjectId || null, kind: "workflow" });
+    if (!gateFor.ok) return { ok: false, status: 409, error: gateFor.reason, code: gateFor.code };
     const r = await wf.m.executeWorkflowRun({
       store: wf.store, workflowId, threadId: threadId || null, values, trigger,
       createThread: (t) => store.addThread(t),
@@ -575,13 +591,14 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     if (action === "check-target") return ok(res, wizard.checkTarget(await input()));
     if (action === "upload") return ok(res, wizard.uploadConcept(await input(36 * 1024 * 1024))); // one 25 MB picture as base64
     if (action === "scaffold") return ok(res, await wizard.scaffold(await input(256 * 1024)), 201);
-    if (action !== "questions" && action !== "concept") return false;
-    const { typeId, slotId, answers, customPrompt, backend } = await input(256 * 1024);
+    if (action === "method-approve") return ok(res, wizard.approveMethod(await input(256 * 1024))); // v2.9.0: the user's click on Approve & Lock Method
+    if (action !== "questions" && action !== "concept" && action !== "method") return false;
+    const { typeId, slotId, name, answers, followUps, approvedConcepts, customPrompt, backend } = await input(256 * 1024);
     const gone = new AbortController();
     const onClose = () => { if (!res.writableEnded) gone.abort(); };
     res.on("close", onClose);
     try {
-      const r = action === "questions" ? await wizard.generateFollowUps({ typeId, answers, signal: gone.signal }) : await wizard.generateConcept({ typeId, slotId, answers, customPrompt, backend, signal: gone.signal });
+      const r = action === "method" ? await wizard.investigateMethod({ typeId, name, answers, followUps, approvedConcepts, signal: gone.signal }) : action === "questions" ? await wizard.generateFollowUps({ typeId, answers, signal: gone.signal }) : await wizard.generateConcept({ typeId, slotId, answers, customPrompt, backend, signal: gone.signal });
       return res.destroyed ? true : ok(res, r);
     } catch (e) { if (res.destroyed) return true; throw e; } finally { res.off("close", onClose); }
   }
@@ -627,7 +644,7 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
         const i = await input();
         if (c === "stop") return done({ job: await studio.stopJob(b, i.mode ?? "now") });
         if (c === "resume") return done({ job: studio.resumeJob(b, { userInitiated: true }) });
-        if (c === "accept") return done(await studio.acceptJob(b, i.action, { confirmUnverified: i.confirmUnverified === true }));
+        if (c === "accept") return done(await studio.acceptJob(b, i.action, { confirmUnverified: i.confirmUnverified === true, confirmQualityUnproven: i.confirmQualityUnproven === true }));
         if (c === "wax-seal") { // the project's tests can take minutes: answer at once, the result arrives as studio_update
           const run = studio.sealJob(b); run.catch(() => {});
           let timer; const first = await Promise.race([run, new Promise((r) => { timer = setTimeout(r, 1000, null); })]);
@@ -667,15 +684,89 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     return false;
   }
 
+  /** What the pivot card shows: contract, gate, both seals, the newest pictures and the exceptions in force. A legacy project has contract: null. */
+  function gateView(projectId) {
+    const g = productionGateOf(store); const st = g.status(projectId);
+    if (!st) return { contract: null, gate: null };
+    const job = hive?.studio?.summary?.(projectId)?.activeJob || null; const base = `/api/projects/${encodeURIComponent(projectId)}/production-gate/evidence`;
+    return {
+      contract: {
+        revision: st.revision, approved: st.approved, resolved: st.resolved, contractHash: st.contractHash,
+        pillars: st.contract.pillars.map((p) => ({ id: p.id, title: p.title, visual: p.visual !== false, methodId: p.methodId || null, observables: p.observables, candidates: (p.candidates || []).map((c) => ({ id: c.id, title: c.title || c.id })) })),
+      },
+      gate: { open: st.open, stale: st.stale, staleReason: st.staleReason, maxPivots: MAX_PIVOTS, maxFocusedFixes: MAX_FOCUSED_FIXES },
+      job: job?.id ? { id: job.id, status: job.status, threadId: job.threadId, isolated: job.workspace !== "in_place_checkpointed" } : null,
+      waxSeal: job?.id ? job.waxSeal : null, proofSeal: job?.proofSeal || null,
+      pillars: st.pillars.map((p) => {
+        const e = hive?.proofs?.evidenceView(projectId, p.id) || null; const next = g.otherMethods(projectId, st.contract.pillars.find((x) => x.id === p.id))[0] || null;
+        return {
+          id: p.id, title: p.title, state: p.state, open: p.open, verdict: p.verdict, basis: p.basis, message: p.message, awaitingApproval: p.awaitingApproval, captureHash: p.captureHash, checkedAt: p.checkedAt, methodId: p.methodId, rejectedMethods: p.rejectedMethods,
+          nextMethod: next ? { id: next.id, title: next.title || next.id } : null, pivots: p.pivots, reviewRequired: p.reviewRequired, needs: p.needs, awaits: p.awaits, reviewer: p.reviewer, debt: p.debt.length, budget: p.proof,
+          attempts: g.attempts(projectId, p.id).map((a) => ({ observableId: a.observableId, focusedFixes: a.focusedFixes })),
+          evidence: e ? { ...e, current: e.revision === st.revision, frames: e.frames.map((f) => ({ n: f.n, url: `${base}/${encodeURIComponent(e.id)}/${f.n}` })) } : null,
+        };
+      }),
+      exceptions: st.grants.map((x) => ({ id: x.id, ruleId: x.ruleId, predicateId: x.predicateId, about: PREDICATES[x.predicateId]?.about || "", scope: x.scope, ceiling: x.ceiling, recordedAs: x.recordedAs, grantedBy: x.grantedBy, expiresAt: x.expiresAt, revocable: x.grantedBy === "user_click" })),
+    };
+  }
+
+  /** Every POST here is one click of the user (this API needs the user's access token; bees never get it). */
+  async function gateRoute(req, res, projectId, action, arg, n) {
+    const m = req.method; if (!store?.getProject?.(projectId)) throw httpError(404, "unknown project");
+    const g = productionGateOf(store);
+    if (m === "GET" && !action) return ok(res, { ok: true, ...gateView(projectId) });
+    if (m === "GET" && action === "evidence" && arg) { // the client names a picture by its id: the file name and its hash are the server's own
+      const f = hive?.proofs?.readFrame(projectId, arg, Number(n)); if (!f) throw httpError(404, "this picture is gone or was changed");
+      res.writeHead(200, { "Content-Type": f.type, "Content-Length": f.buffer.length, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline" });
+      res.end(f.buffer); return true;
+    }
+    if (m !== "POST" || arg || !["approve-proof", "pivot", "grant-exception", "revoke-exception", "user-capture"].includes(action)) return false;
+    const i = await body(req, action === "user-capture" ? USER_CAPTURE_MAX_BODY : 64 * 1024);
+    if (!i || typeof i !== "object" || Array.isArray(i)) throw httpError(400, "a JSON object is required");
+    if (!g.hasContract(projectId)) throw httpError(409, "This project has no production contract.", { code: "no_contract" });
+    const only = (...keys) => { const x = Object.keys(i).find((k) => !keys.includes(k)); if (x) throw httpError(400, `unknown field "${x.slice(0, 40)}"`); };
+    const pillarId = () => { if (typeof i.pillarId !== "string" || !i.pillarId) throw httpError(400, "pillarId is required"); return i.pillarId; };
+    let result;
+    if (action === "approve-proof") { only("pillarId", "captureHash"); result = g.approveProof({ projectId, pillarId: pillarId(), captureHash: i.captureHash ?? null, userInitiated: true }); }
+    else if (action === "pivot") {
+      only("pillarId", "methodId"); const id = pillarId(); if (!g.status(projectId).pillars.some((p) => p.id === id)) throw httpError(404, "unknown pillar");
+      const saved = (await hive?.studio?.checkpointWork(projectId)) || null;
+      result = g.switchMethod({ projectId, pillarId: id, methodId: i.methodId ?? null, userInitiated: true });
+      if (!result.ok) throw httpError(409, result.reason, { code: result.code });
+      result = { ...result, saved };
+    } else if (action === "grant-exception") {
+      only("predicateId", "pillarId", "paths", "reason");
+      const x = Object.hasOwn(USER_EXCEPTIONS, String(i.predicateId)) ? USER_EXCEPTIONS[i.predicateId] : null; if (!x) throw httpError(400, "this exception cannot be granted here");
+      if (x.scope === "paths" && !(Array.isArray(i.paths) && i.paths.length && i.paths.length <= 40)) throw httpError(400, "name the folders this exception is for");
+      const reason = typeof i.reason === "string" ? i.reason : null;
+      const grant = i.predicateId === "user_continue_unproven" ? g.acceptUnproven({ projectId, pillarId: pillarId(), reason, userInitiated: true })
+        : g.issueGrant({ projectId, ruleId: x.ruleId, predicateId: i.predicateId, scope: x.scope === "paths" ? { paths: i.paths } : { pillarId: pillarId() }, reason, userInitiated: true });
+      result = { grantId: grant.id };
+    } else if (action === "revoke-exception") {
+      only("grantId"); if (!g.status(projectId).grants.some((x) => x.id === i.grantId)) throw httpError(404, "unknown exception"); // never another project's
+      result = { revoked: g.revokeGrant(i.grantId, { userInitiated: true }) };
+    } else {
+      only("pillarId", "dataUrl"); const png = /^data:image\/png;base64,([A-Za-z0-9+/]+={0,2})$/.exec(typeof i.dataUrl === "string" ? i.dataUrl : ""); if (!png) throw httpError(415, "Only a PNG screenshot can be added.");
+      if (!hive?.proofs) throw httpError(404, "Hive Studio is not available");
+      result = hive.proofs.addUserCapture({ projectId, pillarId: pillarId(), buffer: Buffer.from(png[1], "base64") });
+    }
+    hive?.studio?.changed?.(projectId);
+    return ok(res, { ok: true, result, ...gateView(projectId) });
+  }
+
   async function route(req, res, url) {
     const m = req.method;
     const p = url.pathname;
-    let mt;
+    if (METHODS_UPGRADE_PATH.test(p)) {
+      const mu = registerMethodsUpgradeRoutes(null, { store, readBody: body, send, onUpgraded: (id) => hive?.studio?.changed?.(id) });
+      if (await mu.handle(req, res, url)) return true;
+    }
+    let mt; const pg = PRODUCTION_GATE_PATH.exec(p);
 
     const wiz = WIZARD_PATH.exec(p);
-    if (wiz || (mt = HIVE_PATH.exec(p))) {
-      try { return await (wiz ? wizardRoute(req, res, wiz[1]) : hiveRoute(req, res, url, mt[1], mt[2])); } catch (e) {
-        const status = [400, 403, 404, 409, 413].includes(e?.status) ? e.status : e?.status ? 500 : 400;
+    if (pg || wiz || (mt = HIVE_PATH.exec(p))) {
+      try { return await (pg ? gateRoute(req, res, ...pg.slice(1)) : wiz ? wizardRoute(req, res, wiz[1]) : hiveRoute(req, res, url, mt[1], mt[2])); } catch (e) {
+        const status = [400, 403, 404, 409, 413, 415].includes(e?.status) ? e.status : e?.status ? 500 : 400;
         if (!res.headersSent) send(res, status, { error: String(e?.message || e).split("\n")[0].slice(0, 500), ...(e?.status && typeof e.code === "string" ? { code: e.code } : {}), ...(e?.jobId ? { jobId: e.jobId } : {}), ...(e?.details ? { details: e.details } : {}), ...(e?.conflicts ? { conflicts: e.conflicts } : {}) });
         return true;
       }
@@ -1252,7 +1343,7 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
   }
 
   async function handle(req, res, url) {
-    if (closed || !url.pathname.startsWith("/api/v2/")) return false;
+    if (closed || !(url.pathname.startsWith("/api/v2/") || PRODUCTION_GATE_PATH.test(url.pathname) || METHODS_UPGRADE_PATH.test(url.pathname))) return false;
     try {
       return await route(req, res, url);
     } catch (e) {
