@@ -224,7 +224,7 @@ const studioCards = createStudioCards({
 });
 /** v2.9.0: the proof gate card of a project with a production contract. */
 const pivotCard = createPivotCard({
-  api, toast: (t, o) => toast(t, o), confirmBox: (o) => confirmBox(o), getContext: () => studioCtx(), rerender: () => renderStudioCards(), refresh: () => refreshSoon(),
+  api, toast: (t, o) => toast(t, o), confirmBox: (o) => confirmBox(o), getContext: () => studioCtx(), isBusy: (tid) => threadIsBusy(tid), rerender: () => renderStudioCards(), refresh: () => refreshSoon(),
   urlOf: (u) => withToken(u), openImage: (u, from) => openLightbox(u, from),
   prefill: (text) => { const box = $("#composer"); box.value = box.value.trim() ? `${box.value.trimEnd()}\n\n${text}` : text; box.dispatchEvent(new Event("input", { bubbles: true })); box.focus(); box.setSelectionRange(box.value.length, box.value.length); },
 });

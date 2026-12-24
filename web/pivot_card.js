@@ -23,9 +23,10 @@ export function focusPillar(view) {
   return closed.map((p, i) => [rank(p), i, p]).sort((a, b) => a[0] - b[0] || a[1] - b[1])[0]?.[2] || null;
 }
 
-/** Is there a card for this chat? Not for a legacy project, an unapproved contract, an open gate, a running job or another chat's job. A closed gate shows even before the first job (right after an upgrade). */
-export function hasPivotCard(view, { threadId = null, job = null } = {}) {
+/** Is there a card for this chat? Not for a legacy project, an unapproved contract, an open gate, a running job, an active Queen/Direct turn or another chat's job. */
+export function hasPivotCard(view, { threadId = null, job = null, threadBusy = false } = {}) {
   if (!view?.contract || view.contract.approved !== true || !view.gate || view.gate.open || !focusPillar(view)) return false;
+  if (threadBusy) return false;
   if (job && jobPhase(job) === "live") return false;
   return !(view.job?.threadId && threadId && view.job.threadId !== threadId);
 }
@@ -67,10 +68,16 @@ function framesHtml(p, urlOf) {
 /** Can the finished job be merged from this card? Its build has to be fine, or at least not known to be broken. */
 const mergeable = (view) => ["passed", "unverified"].includes(view.waxSeal?.status);
 
+/** Stable key for the current gate state so dismissing a non-urgent card stays dismissed until the gate actually changes. */
+const pivotStateKey = (view, p) => `${view?.contract?.revision ?? 0}|${view?.gate?.stale ? 1 : 0}|${p?.id || ""}|${p?.verdict || ""}|${p?.awaitingApproval ? 1 : 0}|${p?.reviewRequired ? 1 : 0}|${p?.message || ""}|${view?.job?.id || ""}|${view?.job?.status || ""}`;
+
 /** The whole card, or "" when there is nothing to show. */
-export function pivotCardHtml({ view = null, threadId = null, job = null, busy = null, error = "", urlOf = (u) => u } = {}) {
-  if (!hasPivotCard(view, { threadId, job })) return "";
-  const p = focusPillar(view); const dis = busy ? " disabled" : ""; const wax = view.waxSeal; const more = view.pillars.filter((x) => !x.open).length - 1;
+export function pivotCardHtml({ view = null, threadId = null, job = null, threadBusy = false, busy = null, error = "", urlOf = (u) => u, dismissedKey = null } = {}) {
+  if (!hasPivotCard(view, { threadId, job, threadBusy })) return "";
+  const p = focusPillar(view);
+  const stateKey = pivotStateKey(view, p);
+  if (dismissedKey && dismissedKey === stateKey && !p.awaitingApproval && !p.reviewRequired && !view.gate.stale) return "";
+  const dis = busy ? " disabled" : ""; const wax = view.waxSeal; const more = view.pillars.filter((x) => !x.open).length - 1;
   const [cls, label] = p.awaitingApproval || p.verdict ? PROOF[p.verdict] || PROOF.UNVERIFIED : ["warn", "Not tried yet"];
   const waxCls = wax?.status === "passed" ? "ok" : wax?.status === "failed" ? "bad" : "warn";
   const review = view.job && jobPhase(view.job) !== "closed" && jobPhase(view.job) !== "paused"; const branch = review && view.job.isolated;
@@ -79,22 +86,24 @@ export function pivotCardHtml({ view = null, threadId = null, job = null, busy =
     p.needs === "single_maker_connected" ? `<button type="button" class="btn sm" data-pv-allow="single_maker_connected"${dis}>Allow Same Maker to Review</button>` : "",
     p.awaits === "user_supplied" ? `<label class="btn sm pv-file${busy ? " off" : ""}">Add My Screenshot<input type="file" accept="image/png" data-pv-file${dis}></label>` : "",
   ].join("");
+  const canPivot = p.verdict === "METHOD_FAILURE_PIVOT" || p.verdict === "IMPLEMENTATION_FIX";
   const primary = p.awaitingApproval ? `<button type="button" class="btn sm primary" data-pv-approve${dis}>${busy === "approve" ? "Approving…" : "Approve Proof &amp; Unlock"}</button>`
-    : p.reviewRequired || view.gate.stale ? "" : !p.verdict ? `<button type="button" class="btn sm primary" data-pv-start${dis}>Start the Proof</button>` : `<button type="button" class="btn sm primary" data-pv-pivot${dis}>${busy === "pivot" ? "Switching…" : "Switch Method &amp; Re-Prove"}</button>`;
+    : p.reviewRequired || view.gate.stale ? "" : !p.verdict ? `<button type="button" class="btn sm primary" data-pv-start${dis}>Start the Proof</button>` : canPivot ? `<button type="button" class="btn sm primary" data-pv-pivot${dis}>${busy === "pivot" ? "Switching…" : "Switch Method &amp; Re-Prove"}</button>` : "";
+  const dismissBtn = !p.awaitingApproval && !p.reviewRequired && !view.gate.stale ? `<button type="button" class="pv-x" data-pv-dismiss="${esc(stateKey)}" aria-label="Hide proof gate banner until status changes" title="Hide until status changes"${dis}>×</button>` : "";
   // the way on for a part nobody can prove here (no capture for this kind of project, no reviewer); an edited or undecided contract has to be settled first
   const goOn = p.awaitingApproval || view.gate.stale || view.contract.resolved !== true ? "" : `<button type="button" class="btn sm" data-pv-continue${dis}>${busy === "continue" ? "Going on…" : "Continue Without Proof"}</button>`;
   return `<div class="msg hs-card-row"><section class="hs-card pv-card" role="group" aria-label="Wave 0 proof gate" data-pv-pillar="${esc(p.id)}">`
-    + `<header><b>Wave 0 Proof Gate — ${esc(title(view, p))}</b><span class="pv-pills">${wax && wax.status !== "idle" ? `<span class="hs-chip ${waxCls}">Wax Seal: ${esc(waxSealText(wax))}</span>` : ""}<span class="hs-chip ${cls}">Proof Seal: ${esc(label)}</span></span></header>`
+    + `<header><b>Wave 0 Proof Gate — ${esc(title(view, p))}</b><span class="pv-pills">${wax && wax.status !== "idle" ? `<span class="hs-chip ${waxCls}">Wax Seal: ${esc(waxSealText(wax))}</span>` : ""}<span class="hs-chip ${cls}">Proof Seal: ${esc(label)}</span>${dismissBtn}</span></header>`
     + `<div class="hs-card-b">${framesHtml(p, urlOf)}<ul>${diagnosis(view, p).map((t) => `<li>${esc(t)}</li>`).join("")}</ul>${more > 0 ? `<p class="muted">${more} more ${more === 1 ? "part is" : "parts are"} not proven yet.</p>` : ""}${help ? `<div class="pv-help">${help}</div>` : ""}${exceptionsHtml(view, busy)}${error ? `<div class="hs-err" role="alert">${esc(error)}</div>` : ""}</div>`
     + `<footer>${review ? `<button type="button" class="btn sm" data-pv-keep${dis}>${branch ? "Keep Branch" : "Keep Changes"}</button>` : ""}${branch ? `<button type="button" class="btn sm" data-pv-merge${busy || !mergeable(view) ? " disabled" : ""}${mergeable(view) ? "" : ` title="The Wax Seal has not passed yet"`}>Merge Systems Code Only</button>` : ""}<span class="pv-gap"></span><button type="button" class="btn sm" data-pv-target${dis}>Change Target</button>${goOn}${primary}</footer></section></div>`;
 }
 
 /**
- * UI state + clicks. deps: { api, toast, confirmBox, getContext() -> { projectId, threadId, job }, rerender(), refresh(), urlOf(url) (adds the
+ * UI state + clicks. deps: { api, toast, confirmBox, getContext() -> { projectId, threadId, job }, isBusy(threadId), rerender(), refresh(), urlOf(url) (adds the
  * access token), openImage(url, from), prefill(text) }.
  */
-export function createPivotCard({ api, toast, confirmBox, getContext, rerender, refresh = () => {}, urlOf = (u) => u, openImage = () => {}, prefill = () => {} }) {
-  const ui = { projectId: null, view: null, busy: null, error: "" }; let asked = 0;
+export function createPivotCard({ api, toast, confirmBox, getContext, isBusy = () => false, rerender, refresh = () => {}, urlOf = (u) => u, openImage = () => {}, prefill = () => {} }) {
+  const ui = { projectId: null, view: null, busy: null, error: "", dismissedKey: null }; let asked = 0;
   const base = (id = ui.projectId) => `/api/projects/${encodeURIComponent(id)}/production-gate`;
   const take = (r) => { ui.view = r?.contract ? r : null; };
   /** Read the gate again. An answer for a project that is no longer open is dropped; an error shows no card. */
@@ -145,7 +154,7 @@ export function createPivotCard({ api, toast, confirmBox, getContext, rerender, 
     ui, load,
     cards(threadId) {
       const { projectId, job } = getContext(); if (projectId !== ui.projectId) { load(projectId); return []; }
-      const html = pivotCardHtml({ view: ui.view, threadId, job, busy: ui.busy, error: ui.error, urlOf }); return html ? [html] : [];
+      const html = pivotCardHtml({ view: ui.view, threadId, job, threadBusy: Boolean(isBusy(threadId)), busy: ui.busy, error: ui.error, urlOf, dismissedKey: ui.dismissedKey }); return html ? [html] : [];
     },
     onChange(e) {
       const f = e.target.closest?.("[data-pv-file]"); const file = f?.files?.[0]; const p = ui.view && focusPillar(ui.view); if (!file || !p) return false;
@@ -155,6 +164,7 @@ export function createPivotCard({ api, toast, confirmBox, getContext, rerender, 
       const at = (s) => e.target.closest(s); const p = ui.view && focusPillar(ui.view); if (!p) return false;
       const frame = at("[data-pv-frame]"); if (frame) { openImage(frame.dataset.pvFrame, frame); return true; }
       if (ui.busy) return true;
+      if (at("[data-pv-dismiss]")) { ui.dismissedKey = at("[data-pv-dismiss]").dataset.pvDismiss || null; rerender(); return true; }
       if (at("[data-pv-approve]")) { run("approve", () => post("approve-proof", { pillarId: p.id, ...(p.captureHash ? { captureHash: p.captureHash } : {}) })).then((r) => { if (r?.result) toast(r.gate?.open ? "Proof approved. Scaling is unlocked." : "Proof approved", { ms: 2600 }); }); return true; }
       if (at("[data-pv-pivot]")) { pivot(p); return true; }
       if (at("[data-pv-continue]")) { goOn(p); return true; }
