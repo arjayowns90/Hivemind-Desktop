@@ -125,7 +125,8 @@ function hasShape(img) {
 
 // ------------------------------------------------------------------------------------------------ detectors
 
-const RASTER = new Set([".png", ".jpg", ".jpeg", ".webp"]);
+/** Pictures whose content is looked at; the others (.svg, .psd ...) only have to exist and be used. */
+export const RASTER = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 /** (rel, detector, read) -> [{ sure, line, detail }]. One file at a time; every cost is linear in its size. */
 const RUN = {
   literal_token_in_globs(rel, d, io) {
@@ -199,8 +200,13 @@ export const describeHits = (hits) => arr(hits).slice(0, 6).map((h) => `${h.file
 // ------------------------------------------------------------------------------------------------ obligations
 
 const SKIP = new Set([...SCAN_SKIP_DIRS, "library", "temp", ".godot", ".import"]);
-/** Which of these names are used by the project's own code, scenes or styles? Bounded; said so when it could not finish. */
-function findConsumers(root, wanted) {
+/**
+ * Which of these names are used by the project's own code, scenes or styles? Bounded; said so when it could not finish.
+ * wanted: [{ key, file, names, consumers }]. skip(rel): a file or folder that may not vouch for anything (v2.9.1: the scratch
+ * folders, when an upgrade proposes a contract). The gate's own audit passes none, so it looks everywhere.
+ */
+export function findConsumers(root, wanted, { skip = null } = {}) {
+  const exts = [...new Set(wanted.flatMap((w) => w.names.map(extOf)))]; const quick = exts.length > 0 && exts.every(Boolean); // a file without any of the endings names none of the files
   const left = new Map(wanted.map((w) => [w.key, w])); const found = new Map(); let entries = 0; let bytes = 0; let truncated = false;
   const visit = (rel) => {
     if (!left.size || truncated) return;
@@ -209,11 +215,13 @@ function findConsumers(root, wanted) {
       if (++entries > WALK_MAX_ENTRIES) { truncated = true; return; }
       if (e.isSymbolicLink()) continue;
       const r = rel ? `${rel}/${e.name}` : e.name;
+      if (skip?.(r) === true) continue;
       if (e.isDirectory()) { if (!e.name.startsWith(".") && !SKIP.has(e.name.toLowerCase()) && r.toLowerCase() !== EXPORT_DIR) visit(r); continue; }
       if (!e.isFile() || !CONSUMER_EXTENSIONS.has(extOf(e.name))) continue;
       const text = readText(root, r); if (text === null) continue;
       bytes += text.length; if (bytes > WALK_MAX_BYTES) { truncated = true; return; }
       const low = text.toLowerCase();
+      if (quick && !exts.some((x) => low.includes(x))) continue;
       for (const [key, w] of left) {
         if (r.toLowerCase() === w.file.toLowerCase() || (w.consumers.length && !matchesAny(r, w.consumers))) continue;
         if (!w.names.some((n) => findToken(low, n) >= 0)) continue;
@@ -224,6 +232,13 @@ function findConsumers(root, wanted) {
   };
   visit("");
   return { found, truncated };
+}
+
+/** inspectImage() of a project file. */
+export function inspectImageFile(root, rel) {
+  const f = insideFile(root, rel); if (!f) return { problem: "unreadable", detail: "it is not on disk" };
+  if (f.size > MAX_IMAGE_BYTES) return { problem: "unreadable", detail: "too large to check" };
+  try { return inspectImage(fs.readFileSync(f.abs)); } catch { return { problem: "unreadable", detail: "it could not be read" }; }
 }
 
 /**
@@ -241,8 +256,7 @@ export function auditObligations({ contract, root, delivered = {}, pillarId = nu
     const gone = files.filter((f) => !insideFile(root, f));
     if (gone.length) return { ...base, state: "missing", reason: `not on disk: ${gone.slice(0, 3).join(", ")}` };
     for (const f of files) if (RASTER.has(extOf(f))) {
-      const abs = insideFile(root, f); let r = { problem: "unreadable", detail: "too large to check" };
-      if (abs.size <= MAX_IMAGE_BYTES) { try { r = inspectImage(fs.readFileSync(abs.abs)); } catch { r = { problem: "unreadable", detail: "it could not be read" }; } }
+      const r = inspectImageFile(root, f);
       if (r.problem === "flat" || r.problem === "unreadable") return { ...base, state: "placeholder", reason: `${f}: ${r.detail}` };
     }
     return { ...base, state: "final", reason: null, consumers: arr(o.consumers) };

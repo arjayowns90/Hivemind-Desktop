@@ -381,6 +381,14 @@ describe("permanent guard suite", () => {
     ["menus_overlays:modal-back-one-owner", (f) => edit(f, "web/studio_setup.js", "modal, api, onUpgraded", "onUpgraded")],
     ["methods:one-admission", (f) => edit(f, "server/orchestrator.mjs", "manual: manual && !approved && !unattended,", "manual: manual,")],
     ["methods:one-admission", (f) => edit(f, "server/orchestrator.mjs", "item.studio?.paths?.length ? item.studio.paths : [\"\"]", "item.studio?.paths || item.owns")],
+    // v2.9.1: worktree contract, required art, hidden Godot capture
+    ["methods:server-only-grants", (f) => edit(f, "server/index.mjs", "ownFiles: productionGateOf(store).ownFiles(pr.id, dir)", "")],
+    ["methods:server-only-grants", (f) => edit(f, "server/git_worktrees.mjs", "\"-m\", msg, what]", "\"-m\", msg, wt.branch]")],
+    ["methods:server-only-grants", (f) => edit(f, "server/studio.mjs", "await worktrees.diffBase(ctx.project.path, ctx.integration.ownerId, ctx.integration.baseCommit)", "ctx.integration.baseCommit")],
+    ["methods:detectors-and-obligations", (f) => edit(f, "server/methods_upgrade.mjs", "{ skip: isScratch }", "{}")],
+    ["methods:current-real-capture", (f) => edit(f, "server/proof_capture.mjs", "\"--windowed\", \"--single-window\", ", "")],
+    ["methods:current-real-capture", (f) => edit(f, "server/proof_capture.mjs", "{ ...o, onRun, env: CAPTURE_ENV }", "{ ...o, onRun }")],
+    ["methods:current-real-capture", (f) => edit(f, "server/proof_capture.mjs", "const risk = scanWindowCalls(projectDir); if (!risk.ok) return no(risk.reason, risk.detail, { hits: risk.hits });", "")],
     // v2.7.0 MNU-10 / DAT-11: Guided Project Creator
     ["menus_overlays:modal-back-one-owner", (f) => edit(f, "web/project_wizard.js", "if (session.live()) return true;", "return true;")],
     ["menus_overlays:modal-back-one-owner", (f) => edit(f, "web/project_wizard.js", "overlayAbove(el)", "document.querySelector(\".modal-overlay\")")],

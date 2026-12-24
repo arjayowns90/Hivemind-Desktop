@@ -9,13 +9,19 @@
 // Every git call goes through execHiddenAsync (zero console flash on Windows 10, argv only).
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { git, repoRoot, headCommit, snapshotTree, diffTrees, changedFiles, isSafeRef } from "./checkpoints.mjs";
+import { git, repoRoot, headCommit, snapshotTree, diffTrees, changedFiles, isSafeRef, isTreeId } from "./checkpoints.mjs";
+import { BASELINE_FILE, EXPORT_FILES } from "./methods.mjs";
 
 export const WORKER_ID_RE = /^[A-Za-z0-9][\w-]{0,79}$/;
 export const HMD_BRANCH_RE = /^hmd\/[A-Za-z0-9][\w-]{0,79}$/;
 export const isWorkerId = (s) => typeof s === "string" && WORKER_ID_RE.test(s);
 export const branchFor = (workerId) => `hmd/${workerId}`;
+/** v2.9.1: the commit whose production files (docs/production) the server put into a worktree. Outside refs/heads: no branch, never merged. */
+export const seedRefFor = (workerId) => `refs/hivemind/seed/${workerId}`;
+const SEED_NAMES = Object.freeze([...Object.values(EXPORT_FILES), BASELINE_FILE]);
+const SEED_MARK = "Hivemind-Project-Folder: ";
 
 const fail = (msg, status = 400, extra = {}) => Object.assign(new Error(msg), { status, ...extra });
 const errText = (r, fallback) => String(r?.stderr || r?.error || fallback).trim().slice(0, 600);
@@ -56,8 +62,13 @@ export function parseWorktreeList(out) {
 /**
  * createWorktreeManager({ dataDir }) -> { baseDir(root), create, list, find, diff, merge, remove }.
  * All methods take the project folder (any folder inside the repo); non-git folders are a safe no-op / 400.
+ *
+ * v2.9.1 productionFiles(projectPath) -> { [path in the project]: text or bytes } | null: the approved production contract as the
+ * server writes it. The user's checkout may hold these files uncommitted or ignored, so a fresh worktree would miss them. Each
+ * worktree gets them as a commit of its own ("seed"), every diff leaves them out while they are unchanged, and a merge takes them
+ * out again: the user's own copies are never written, moved or staged. Without the callback or a contract nothing changes.
  */
-export function createWorktreeManager({ dataDir }) {
+export function createWorktreeManager({ dataDir, productionFiles = null }) {
   if (!dataDir) throw new Error("dataDir required");
   const baseDir = (root) => path.join(dataDir, "worktrees", projectHash(root));
   // v2.6.0: worktrees of a live or parked Studio job (its integration branch starts out empty, which pruneClean() would
@@ -82,6 +93,98 @@ export function createWorktreeManager({ dataDir }) {
     if (!name) { args.push("-c", "user.name=Hivemind"); env.GIT_AUTHOR_NAME = "Hivemind"; env.GIT_COMMITTER_NAME = "Hivemind"; }
     if (!email) { args.push("-c", "user.email=hivemind@local"); env.GIT_AUTHOR_EMAIL = "hivemind@local"; env.GIT_COMMITTER_EMAIL = "hivemind@local"; }
     return { args, env };
+  }
+
+  // ------------------------------------------------------------------------------------------------ production files (seed)
+
+  const must = (r, what) => { if (!r.ok) throw fail(errText(r, what), 500); return r.stdout; };
+  /** Folder of the project inside its repository: "" or "game/". Git answers, so links and short names cannot confuse it. */
+  const prefixOf = async (projectPath) => must(await git(["rev-parse", "--show-prefix"], { cwd: projectPath }), "git rev-parse failed").replace(/\r?\n$/, "");
+  /** What a commit or tree holds at these paths: Map(path -> { mode, sha }). A missing path is not in the map. */
+  async function entriesAt(cwd, tree, paths) {
+    const out = new Map(); if (!paths.length) return out;
+    for (const l of must(await git(["ls-tree", "-z", "--full-tree", tree, "--", ...paths], { cwd }), "git ls-tree failed").split("\0")) { const m = /^(\d+) \w+ ([0-9a-f]+)\t([\s\S]+)$/.exec(l); if (m) out.set(m[3], { mode: m[1], sha: m[2] }); }
+    return out;
+  }
+  const differing = (a, b, paths) => paths.filter((p) => a.get(p)?.sha !== b.get(p)?.sha);
+  /** The tree of `target` with exactly `entries` at `paths` (no entry = no file). A throwaway index: no index, file or branch is touched. */
+  async function treeWith(cwd, target, entries, paths) {
+    const tmp = path.join(os.tmpdir(), `hmd-seed-${process.pid}-${crypto.randomBytes(6).toString("hex")}`); const env = { GIT_INDEX_FILE: tmp };
+    try {
+      must(await git(["read-tree", target], { cwd, env }), "git read-tree failed");
+      const set = paths.filter((p) => entries.has(p)); const drop = paths.filter((p) => !entries.has(p));
+      const args = [...(set.length ? ["--add", "--replace", ...set.flatMap((p) => ["--cacheinfo", `${entries.get(p).mode},${entries.get(p).sha},${p}`])] : []), ...(drop.length ? ["--force-remove", "--", ...drop] : [])];
+      if (args.length) must(await git(["update-index", ...args], { cwd, env }), "git update-index failed");
+      const tree = must(await git(["write-tree"], { cwd, env }), "git write-tree failed").trim();
+      if (!isTreeId(tree)) throw fail("git write-tree failed", 500);
+      return tree;
+    } finally { for (const f of [tmp, `${tmp}.lock`]) { try { fs.rmSync(f, { force: true }); } catch { /* best effort */ } } }
+  }
+  /** The one helper for both directions: `target` with the files that `source` has at `paths`. */
+  const overlayTree = async (cwd, target, source, paths) => treeWith(cwd, target, await entriesAt(cwd, source, paths), paths);
+  async function commitTree(cwd, tree, parent, message) {
+    const id = await commitIdentity(cwd);
+    return must(await git([...id.args, "commit-tree", tree, "-p", parent, "-m", message], { cwd, env: id.env }), "git commit-tree failed").trim();
+  }
+  /** The server's files as git would store them (line-ending filters applied): { prefix, paths, entries } or null. */
+  async function wantedSeed(projectPath, root) {
+    const files = typeof productionFiles === "function" ? await productionFiles(projectPath) : null;
+    const names = SEED_NAMES.filter((n) => files?.[n] != null); if (!names.length) return null;
+    const prefix = await prefixOf(projectPath); const entries = new Map(); const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-seed-"));
+    try {
+      for (const n of names) { const f = path.join(tmp, "blob"); fs.writeFileSync(f, files[n]); entries.set(prefix + n, { mode: "100644", sha: must(await git(["-c", "core.safecrlf=false", "hash-object", "-w", `--path=${prefix}${n}`, f], { cwd: root }), "git hash-object failed").trim() }); }
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+    return { prefix, entries, paths: [...entries.keys()] };
+  }
+  const seedMessage = (prefix) => `Hivemind: production contract (seed)\n\n${SEED_MARK}${JSON.stringify(prefix)}`;
+  /** The seed of a worktree: { commit, prefix, paths } or null. It names its own project folder, so another project of the repo cannot misread it. */
+  async function seedOf(root, workerId) {
+    const r = await git(["rev-parse", "--verify", "--quiet", `${seedRefFor(workerId)}^{commit}`], { cwd: root });
+    if (!r.ok || !r.stdout.trim()) return null;
+    const commit = r.stdout.trim(); const text = must(await git(["log", "-1", "--format=%B", commit], { cwd: root }), "git log failed");
+    let prefix = null; try { prefix = JSON.parse(text.split(/\r?\n/).find((l) => l.startsWith(SEED_MARK)).slice(SEED_MARK.length)); } catch { throw fail("the production files of this worktree cannot be identified", 409); }
+    return { commit, prefix, paths: SEED_NAMES.map((n) => prefix + n) };
+  }
+  const saveSeed = async (root, workerId, commit) => { must(await git(["update-ref", seedRefFor(workerId), commit], { cwd: root }), "git update-ref failed"); };
+  const dropSeed = (root, workerId) => git(["update-ref", "-d", seedRefFor(workerId)], { cwd: root });
+  /** What a new worktree starts from: { start: commit for its branch, seed: commit for its seed ref or null }. */
+  async function planSeed(projectPath, root, baseCommit, baseRef) {
+    const parentId = HMD_BRANCH_RE.test(baseRef || "") ? baseRef.slice(4) : null;
+    if (parentId && held.has(parentId)) return { start: baseCommit, seed: (await seedOf(root, parentId))?.commit || null }; // a task of a running job keeps that job's own copies
+    const want = await wantedSeed(projectPath, root); if (!want) return { start: baseCommit, seed: null };
+    if (!differing(await entriesAt(root, baseCommit, want.paths), want.entries, want.paths).length) { // nothing to add; if HEAD has them as well, they are normal files of the user
+      const head = await headCommit(root); if (head && !differing(await entriesAt(root, head, want.paths), want.entries, want.paths).length) return { start: baseCommit, seed: null };
+      return { start: baseCommit, seed: await commitTree(root, `${baseCommit}^{tree}`, baseCommit, seedMessage(want.prefix)) };
+    }
+    const seed = await commitTree(root, await treeWith(root, baseCommit, want.entries, want.paths), baseCommit, seedMessage(want.prefix));
+    return { start: seed, seed };
+  }
+  /**
+   * The starting point to compare a worktree with: `commit` with the seeded files laid over it. An untouched seed is no change of the
+   * bee; an edited or deleted one still shows up (MTH-02).
+   */
+  async function diffBase(projectPath, workerId, commit) {
+    const root = await needRoot(projectPath); const seed = isWorkerId(workerId) ? await seedOf(root, workerId) : null;
+    return seed ? overlayTree(root, commit, seed.commit, seed.paths) : commit;
+  }
+  /**
+   * Bring the production files of a kept worktree up to date (a resumed job after a method switch). Copies the bee changed are left
+   * as they are, so the change stays visible. The commit the job started from is not moved. -> { changed, reason? }
+   */
+  async function syncSeed(projectPath, workerId, { baseCommit = null } = {}) {
+    const { root, wt } = await find(projectPath, workerId); if (!wt) throw fail("unknown worktree", 404);
+    const want = await wantedSeed(projectPath, root); if (!want) return { changed: false };
+    const seed = await seedOf(root, workerId); const snap = await snapshotTree(wt.path); if (!snap.ok) throw fail(snap.error || "snapshot failed", 500);
+    const have = await entriesAt(root, snap.tree, want.paths); const before = await entriesAt(root, seed?.commit || baseCommit || (await forkPointOf(root, wt)), want.paths);
+    if (differing(have, before, want.paths).length) return { changed: false, reason: "edited" };
+    const tip = await headCommit(wt.path);
+    if (!differing(have, want.entries, want.paths).length) { // also a job from before v2.9.1 whose base holds them already
+      return { changed: false };
+    }
+    const next = await commitTree(root, await treeWith(root, tip, want.entries, want.paths), tip, seedMessage(want.prefix));
+    must(await git(["merge", "--ff-only", next], { cwd: wt.path }), "the production files could not be updated in the worktree");
+    await saveSeed(root, workerId, next);
+    return { changed: true, commit: next };
   }
 
   /** Our worktrees for this repo: [{ workerId, path, branch, head }]. */
@@ -109,6 +212,7 @@ export function createWorktreeManager({ dataDir }) {
    * Create an isolated worktree for one bee. Returns { path, cwd, branch, base, baseCommit, root, projectHash } or
    * null (non-git folder / repo without commits / git failure): callers then simply run in the project folder.
    * v1.3.0: optional `baseRef` (e.g. an unmerged Round 1 `hmd/*` branch or commit) bases Round 2 off Round 1's work.
+   * v2.9.1: the branch may start one commit later, with the production files; baseCommit stays the commit the work is based on.
    */
   async function create(projectPath, workerId, { baseRef = null } = {}) {
     if (!isWorkerId(workerId)) return null;
@@ -133,7 +237,9 @@ export function createWorktreeManager({ dataDir }) {
     // worktree again. Now a failed add rolls back what IT created (never a pre-existing branch or foreign folder).
     const branchRef = `refs/heads/${branch}`;
     if ((await git(["rev-parse", "--verify", "--quiet", branchRef], { cwd: root })).ok) return null; // stale branch: never reuse / clobber
-    const r = await git(["worktree", "add", "-b", branch, dir, baseCommit], { cwd: root });
+    let plan; try { plan = await planSeed(projectPath, root, baseCommit, baseRef); } catch { return null; } // nothing exists yet
+    let r = await git(["worktree", "add", "-b", branch, dir, plan.start], { cwd: root });
+    if (r.ok) { if (plan.seed) { try { await saveSeed(root, workerId, plan.seed); } catch { r = { ok: false }; } } else await dropSeed(root, workerId); } // never an old seed of the same name
     if (!r.ok) {
       try {
         if (isInside(dir, baseDir(root))) {
@@ -185,7 +291,7 @@ export function createWorktreeManager({ dataDir }) {
   async function diffStat(projectPath, workerId, { baseRef = null } = {}) {
     const { root, wt } = await find(projectPath, workerId);
     if (!wt) throw fail("unknown worktree", 404);
-    const forkPoint = await forkPointOf(root, wt, baseRef, { strict: true });
+    const forkPoint = await diffBase(projectPath, workerId, await forkPointOf(root, wt, baseRef, { strict: true }));
     const snap = await snapshotTree(wt.path);
     if (!snap.ok) throw fail(snap.error || "snapshot failed", 500);
     const files = await changedFiles(wt.path, forkPoint, snap.tree);
@@ -217,7 +323,7 @@ export function createWorktreeManager({ dataDir }) {
   async function diff(projectPath, workerId, { baseRef = null } = {}) {
     const { root, wt } = await find(projectPath, workerId);
     if (!wt) throw fail("unknown worktree", 404);
-    const forkPoint = await forkPointOf(root, wt, baseRef);
+    const forkPoint = await diffBase(projectPath, workerId, await forkPointOf(root, wt, baseRef));
     const snap = await snapshotTree(wt.path);
     if (!snap.ok) throw fail(snap.error || "snapshot failed", 500);
     const files = await changedFiles(wt.path, forkPoint, snap.tree);
@@ -230,6 +336,8 @@ export function createWorktreeManager({ dataDir }) {
    * conflict check runs on a detached snapshot commit BEFORE committing onto the worktree branch!).
    * Uses fallback git identity (-c user.name=Hivemind -c user.email=hivemind@local) when git config lacks one, and
    * rolls back the worktree commit cleanly if the main merge unexpectedly fails.
+   * v2.9.1: ownFiles are paths inside the project. Seeded production files never travel: what is checked and merged is a child
+   * commit of the branch tip with those paths as they were at the merge base. The branch and the folder keep their copies.
    */
   async function merge(projectPath, workerId, { message = "", removeAfter = false, ownFiles = [] } = {}) {
     const { root, wt } = await find(projectPath, workerId);
@@ -239,8 +347,11 @@ export function createWorktreeManager({ dataDir }) {
     if (!into.ok || !into.stdout.trim()) throw fail("refusing to merge: the main working tree is on a detached HEAD", 409);
     const dirty = await git(["status", "--porcelain=v1", "-z", "--untracked-files=all"], { cwd: root });
     if (!dirty.ok) throw fail(errText(dirty, "git status failed"), 500);
-    const dirtyFiles = dirty.stdout.split("\0").filter(Boolean).map((l) => l.slice(3)).filter((f) => !ownFiles.includes(f)); // v2.9.0: ownFiles = unchanged copies the server itself wrote (docs/production)
+    const states = dirty.stdout.split("\0").filter(Boolean); const prefix = ownFiles.length ? await prefixOf(projectPath) : ""; const mine = new Set(ownFiles.map((f) => prefix + f));
+    const staged = states.filter((l) => mine.has(l.slice(3)) && !/^[ ?]/.test(l)).map((l) => l.slice(3));
+    const dirtyFiles = states.map((l) => l.slice(3)).filter((f) => !mine.has(f)); // v2.9.0: ownFiles = unchanged copies the server itself wrote (docs/production)
     if (dirtyFiles.length) throw fail("refusing to merge: the main working tree has uncommitted changes — commit or stash them first", 409, { dirty: dirtyFiles.slice(0, 50) });
+    if (staged.length) throw fail(`refusing to merge: production files are staged in the main working tree — commit or unstage them first: ${staged.join(", ")}`, 409, { dirty: staged });
 
     // 1. Build a detached candidate commit from the worktree snapshot WITHOUT mutating wt.branch or its index!
     const origHead = await headCommit(wt.path);
@@ -260,6 +371,19 @@ export function createWorktreeManager({ dataDir }) {
     const ahead = await git(["rev-list", "--count", `HEAD..${candidate}`], { cwd: root });
     if (ahead.ok && Number(ahead.stdout.trim()) === 0) {
       return { merged: false, nothingToMerge: true, into: into.stdout.trim(), branch: wt.branch };
+    }
+
+    // 2b. v2.9.1: the seeded production files stay behind. A changed copy stops the merge before anything is touched (MTH-02).
+    const seed = await seedOf(root, workerId); let strip = null;
+    if (seed) {
+      const changed = differing(await entriesAt(root, candidate, seed.paths), await entriesAt(root, seed.commit, seed.paths), seed.paths);
+      if (changed.length) throw fail(`refusing to merge: only Hivemind writes the production contract, and this branch changed ${changed.join(", ")}`, 409, { code: "production_docs_changed", files: changed });
+      const mb = await git(["merge-base", "HEAD", candidate], { cwd: root }); if (!mb.ok || !mb.stdout.trim()) throw fail("the commit this worktree started from could not be found", 409);
+      const base = mb.stdout.trim(); strip = (commit) => overlayTree(root, commit, base, seed.paths);
+      strip.tree = await strip(candidate);
+      if (strip.tree === must(await git(["rev-parse", `${base}^{tree}`], { cwd: root }), "git rev-parse failed").trim()) return { merged: false, nothingToMerge: true, into: into.stdout.trim(), branch: wt.branch };
+      strip.commit = (parent) => commitTree(root, strip.tree, parent, `Hivemind worker ${workerId}: without the production files`);
+      candidate = await strip.commit(candidate);
     }
 
     // 3. Conflict check BEFORE mutating/committing inside the worktree or main tree!
@@ -295,10 +419,19 @@ export function createWorktreeManager({ dataDir }) {
 
     // 5. Merge into main; if anything fails unexpectedly, abort AND roll back the worktree commit cleanly.
     const msg = String(message || "").trim().slice(0, 2000) || `Merge ${wt.branch} (Hivemind worker)`;
-    const m = await git([...id.args, "merge", "--no-ff", "--no-edit", "-m", msg, wt.branch], { cwd: root, env: id.env });
+    const rollBack = async () => { if (committedInWorktree && origHead) await git(["reset", "--mixed", origHead], { cwd: wt.path }); };
+    let what = wt.branch;
+    if (strip) {
+      try {
+        const tip = await headCommit(wt.path);
+        if ((await strip(tip)) !== strip.tree) throw fail("the worktree changed while it was being merged. Try again.", 409);
+        what = await strip.commit(tip);
+      } catch (e) { await rollBack(); throw e; }
+    }
+    const m = await git([...id.args, "merge", "--no-ff", "--no-edit", "-m", msg, what], { cwd: root, env: id.env });
     if (!m.ok) {
       await git(["merge", "--abort"], { cwd: root });
-      if (committedInWorktree && origHead) await git(["reset", "--mixed", origHead], { cwd: wt.path });
+      await rollBack();
       throw fail(`merge failed: ${errText(m, "git merge failed")}`, 409);
     }
     const head = await headCommit(root);
@@ -363,6 +496,7 @@ export function createWorktreeManager({ dataDir }) {
     const exists = await git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: root });
     let deletedBranch = false;
     if (exists.ok) deletedBranch = (await git(["branch", "-D", branch], { cwd: root })).ok;
+    if (deletedBranch || !exists.ok) await dropSeed(root, workerId);
     return { ok: true, workerId, branch, removedWorktree, deletedBranch };
   }
 
@@ -500,5 +634,5 @@ export function createWorktreeManager({ dataDir }) {
     return { ok: true, head, branch: expectedBranch };
   }
 
-  return { baseDir, list, find, create, diff, diffStat, commitSnapshot, merge, remove, removeSafe, pruneClean, integrate, resetTo, resetToTree, hold, release, isHeld: (workerId) => held.has(workerId) };
+  return { baseDir, list, find, create, diff, diffStat, diffBase, syncSeed, commitSnapshot, merge, remove, removeSafe, pruneClean, integrate, resetTo, resetToTree, hold, release, isHeld: (workerId) => held.has(workerId) };
 }

@@ -2,6 +2,13 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.9.1
+
+**Production Method Obligations, Fullscreen-Safe Godot Capture & Isolated Worktree Contract Sync**
+- **Runtime-only art obligations + 1-click contract repair (`MTH-05`):** Existing-project audits now only require real runtime images actually used by game code or scenes inside the engine folder — scratch, reference, comparison, and `art_source/` files are never locked as required final obligations. Already-broken contracts get a clean user-approved Repair revision in **Audit & Upgrade Production Methods** without losing custom rules.
+- **Hidden Godot capture blocks known fullscreen paths & title-screen filming (`MTH-06`, `WRK-23`):** Godot proof captures now pass `--windowed --single-window` and a server-set `HIVEMIND_CAPTURE=1` flag on both import and capture, scan `.gd`/`.cs` scripts and `project.godot` (`window/size/mode`) before launching to block known fullscreen/window-move calls (`fullscreen_risk` with exact file:line + 1-line guard), and resolve a dedicated proof/gameplay scene instead of filming a boot or title menu (`proof_scene_needed`).
+- **Uncommitted `docs/production/*` visible in every isolated worktree (`MTH-02`):** Isolated worktrees now receive a verified seed commit of the approved production contract files (refreshed on resume and mid-job switches) while diffs hide untouched seeds and merges strip the seed back to merge-base — so departments see the contract immediately without dirtying, overwriting, or committing your main checkout's files, and worker tampering still fails `MTH-02`.
+
 ## v2.9.0
 
 **Best-Practice Production Methods, Built-In Exceptions, Anti-Placeholder Gates & Wave 0 Proof-Pivot Engine**

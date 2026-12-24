@@ -222,7 +222,7 @@ describe("phase 5: capture", () => {
 
   test("rung 1 builds the pure Vulkan command, off-screen, and refuses a switch that draws nothing", () => {
     const dir = tmp("gd"); write(dir, "main.tscn", "x"); const make = (o) => buildGodotCaptureCommand({ godotPath: GODOT, projectDir: dir, outDir: path.join(dir, "out"), width: 640, height: 360, fps: 10, frames: 4, ...o });
-    const r = make({}); assert.equal(r.ok, true); assert.deepEqual(r.command.args, ["--path", dir, "--rendering-driver", "vulkan", "--audio-driver", "Dummy", "--write-movie", path.join(dir, "out", "frame.png"), "--fixed-fps", "10", "--quit-after", "4", "--resolution", "640x360", "--position", "-32000,-32000"]);
+    const r = make({}); assert.equal(r.ok, true); assert.deepEqual(r.command.args, ["--path", dir, "--rendering-driver", "vulkan", "--audio-driver", "Dummy", "--write-movie", path.join(dir, "out", "frame.png"), "--fixed-fps", "10", "--quit-after", "4", "--resolution", "640x360", "--position", "-32000,-32000", "--windowed", "--single-window"]);
     for (const a of ["--headless", "-NullRHI", "-nographics"]) assert.equal(make({ extraArgs: [a] }).ok, false, a);
     assert.equal(make({ scene: "main.tscn" }).command.args.at(-1), "res://main.tscn"); assert.equal(make({ scene: "../other.tscn" }).ok, false);
   });

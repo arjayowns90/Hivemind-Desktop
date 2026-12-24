@@ -361,6 +361,16 @@ export function serverWrittenFiles(projectDir, contract, hashes = []) {
   return [...untouchedExports(projectDir, contract), ...(typeof base === "string" && hashes.includes(base) ? [BASELINE_FILE] : [])];
 }
 
+/**
+ * v2.9.1: the files of docs/production as every worktree must hold them: rendered from the approved contract, plus the user's
+ * baseline.json when it is one Hivemind wrote. -> { [path]: text or bytes }. Nothing is written here.
+ */
+export function productionFilesOf(projectDir, contract, hashes = []) {
+  const files = renderExports(contract);
+  if (serverWrittenFiles(projectDir, contract, hashes).includes(BASELINE_FILE)) files[BASELINE_FILE] = fs.readFileSync(path.join(projectDir, BASELINE_FILE));
+  return files;
+}
+
 // ------------------------------------------------------------------------------------------------ role cards
 
 /** What a Lead or worker of one department must know, in a few lines. Only grants the server handed in are named. */

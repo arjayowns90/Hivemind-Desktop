@@ -12,7 +12,8 @@ import path from "node:path";
 import { snapshotTree } from "./checkpoints.mjs";
 import { canonicalJson, createMethodStore } from "./db_store.mjs";
 import { validateVerifierCommand } from "./hill_verify.mjs";
-import { auditObligations, isAssetFile, runDetectors } from "./method_checks.mjs";
+import { pickProofScene } from "./godot_capture.mjs";
+import { RASTER, auditObligations, findConsumers, inspectImageFile, isAssetFile, runDetectors } from "./method_checks.mjs";
 import {
   BASELINE_FILE,
   EXPORT_DIR,
@@ -210,11 +211,67 @@ function detectSafeChecks(projectDir) {
   return checks;
 }
 
+const ART_ID = "existing_art_assets";
+const MAX_ART_FILES = 12;
+const MAX_ART_CANDIDATES = 400;
+/** Folders with source art and references: they never ship, and nothing in them shows that the game uses a picture. */
+const SCRATCH_DIRS = new Set(["art_source", "source_art", "references", "concepts", "mockups", "addons"]);
+
+/** isScratch(rel) for one project: scratch folders, comparison_* files, and folders Godot itself ignores (.gdignore). */
+function scratchTest(files, engineRoot) {
+  const ignored = files.filter((f) => path.posix.basename(f).toLowerCase() === ".gdignore").map((f) => path.posix.dirname(f)).filter((d) => d !== "." && d !== engineRoot).map((d) => `${d.toLowerCase()}/`);
+  return (rel) => {
+    const low = slash(rel).toLowerCase(); const parts = low.split("/");
+    return parts.some((p) => SCRATCH_DIRS.has(p)) || parts.at(-1).startsWith("comparison_") || ignored.some((d) => `${low}/`.startsWith(d));
+  };
+}
+/** How code can name a picture without meaning another one: its file name, or as many folders before it as it takes. */
+function namesFor(files, engineRoot) {
+  const inner = (f) => (engineRoot ? f.slice(engineRoot.length + 1) : f).toLowerCase(); const byName = new Map();
+  for (const f of files) { const n = path.posix.basename(f).toLowerCase(); byName.set(n, [...(byName.get(n) || []), inner(f)]); }
+  return (f) => {
+    const own = inner(f); const same = byName.get(path.posix.basename(own)).filter((x) => x !== own); const parts = own.split("/");
+    for (let n = 1; n <= parts.length; n++) { const tail = parts.slice(-n).join("/"); if (!same.some((x) => x === tail || x.endsWith(`/${tail}`))) return [tail]; }
+    return [`res://${own}`];
+  };
+}
+
+/**
+ * v2.9.1 (MTH-05): the art an upgrade may ask for. Only pictures the game itself uses become a required asset, because the
+ * gate's own audit would call every other one missing for ever. Art that nothing uses yet is listed, but not required.
+ */
+function proposeArt({ files, allImages, detected, projectDir }) {
+  const pillarId = "visual_slice"; const engineRoot = slash(detected.engineRoot); const isScratch = scratchTest(files, engineRoot);
+  if (!allImages.length) return [{ id: "hero_art_asset", pillarId, state: "missing", required: true, files: ["assets/hero.png"] }];
+  const candidates = allImages.filter((f) => nameable(f) && (!engineRoot || f.startsWith(`${engineRoot}/`)) && !isScratch(f)).slice(0, MAX_ART_CANDIDATES);
+  if (!candidates.length) return []; // art is there, only not as a file of the game or under a name a contract cannot hold: do not call it missing
+  const names = namesFor(candidates, engineRoot); const consumers = engineRoot ? [`${engineRoot}/**`] : [];
+  const { found } = findConsumers(projectDir, candidates.map((f) => ({ key: f, file: f, names: names(f), consumers })), { skip: isScratch });
+  const problem = (f) => (RASTER.has(extOf(f)) ? inspectImageFile(projectDir, f).problem : null);
+  const real = (list) => { const out = []; for (const f of list) { if (out.length >= MAX_ART_FILES) break; if (!["flat", "unreadable"].includes(problem(f))) out.push(f); } return out; };
+  const entry = (list, required, state = "final") => ({ id: ART_ID, pillarId, state, required, files: list, ...(consumers.length ? { consumers } : {}) });
+  const wired = candidates.filter((f) => found.has(f)); let used = real(wired);
+  // the proposal must pass the gate's own audit: a file that does not is left out
+  const passes = (list) => auditObligations({ contract: { obligations: [entry(list, true)] }, root: projectDir })[0].state === "final";
+  if (used.length && !passes(used)) used = used.filter((f) => passes([f]));
+  if (used.length) return [entry(used, true)];
+  const loose = real(candidates.filter((f) => !found.has(f)));
+  if (loose.length) return [entry(loose, false)];
+  const flat = wired.filter((f) => problem(f) === "flat").slice(0, MAX_ART_FILES); // the game shows nothing but flat stand-ins: real art is still owed
+  return flat.length ? [entry(flat, true, "placeholder")] : [];
+}
+
+/** The Godot project a capture films, relative to the audited folder: the scene picked for it and whether a contract can name it. */
+function proofSceneFor(projectDir, detected) {
+  if (detected.engine !== "godot") return null;
+  const pick = pickProofScene(path.join(projectDir, detected.engineRoot || ""));
+  return { ...pick, fill: pick.ok && ["named", "match"].includes(pick.source) && nameable(pick.scene) ? pick.scene : null };
+}
+
 /** Build a schema-valid proposed Production Contract tailored to the detected project profile. */
-function buildProposedContract({ detected, sourceFiles, assetFiles, projectDir }) {
+function buildProposedContract({ detected, sourceFiles, assetFiles, projectDir, files, proofScene }) {
   const srcGlobs = scopedGlobs(sourceFiles, ["src/**", "scripts/**", "web/**", "app/**", "bin/**"]);
   const allImages = assetFiles.filter((f) => IMAGE_EXTS.has(extOf(f)));
-  const imageAssets = allImages.filter(nameable);
   const assetGlobs = scopedGlobs(assetFiles, ["assets/**", "art/**", "sprites/**", "textures/**"]);
   const checks = detectSafeChecks(projectDir);
 
@@ -256,7 +313,7 @@ function buildProposedContract({ detected, sourceFiles, assetFiles, projectDir }
         ? ["CreatePrimitive", "DrawWireCube", "Debug.DrawLine"]
         : ["DrawDebugBox", "DrawDebugSphere", "draw_rect"];
     const proofCapture = detected.engine === "godot" && (!detected.engineRoot || nameable(detected.engineRoot))
-      ? { adapter: "godot", fps: 12, frames: 24, ...(detected.engineRoot ? { project: detected.engineRoot } : {}) }
+      ? { adapter: "godot", fps: 12, frames: 24, ...(detected.engineRoot ? { project: detected.engineRoot } : {}), ...(proofScene?.fill ? { scene: proofScene.fill } : {}) }
       : undefined;
     const pillars = [
       {
@@ -278,10 +335,7 @@ function buildProposedContract({ detected, sourceFiles, assetFiles, projectDir }
         proof: { maxLaunches: 12, maxNewAssets: 6, ...(proofCapture ? { capture: proofCapture } : {}) },
       },
     ];
-    const obligations = imageAssets.length
-      ? [{ id: "existing_art_assets", pillarId: "visual_slice", state: "final", required: true, files: imageAssets.slice(0, 12) }]
-      : allImages.length ? [] // art is there, only under names a contract cannot hold: do not call it missing
-      : [{ id: "hero_art_asset", pillarId: "visual_slice", state: "missing", required: true, files: ["assets/hero.png"] }];
+    const obligations = proposeArt({ files, allImages, detected, projectDir });
     const rules = [
       {
         id: "NO-PRIMITIVE-ART",
@@ -413,6 +467,31 @@ function buildProposedContract({ detected, sourceFiles, assetFiles, projectDir }
   return canonicalContract({ schemaVersion: METHODS_SCHEMA_VERSION, status: "resolved", pillars, obligations: [], rules, checks });
 }
 
+/**
+ * v2.9.1: what is broken in a contract that is already approved, and the same contract with only that put right. Two things are
+ * looked at: required art the game does not use, and a Godot capture that names no scene. Nothing is saved here: the user sees the
+ * changes and approves them as a new revision, or not. -> { contract, changes: [text] } | null
+ */
+function repairFor({ contract, detected, projectDir, files, allImages, proofScene }) {
+  if (!isObj(contract) || detected.kind !== "game") return null;
+  const next = structuredClone(contract); delete next.revision; const changes = [];
+  const old = arr(next.obligations).find((o) => o.id === ART_ID);
+  const audit = old && old.required !== false ? auditObligations({ contract: { obligations: [old] }, root: projectDir })[0] : null;
+  if (audit && audit.state !== "final") {
+    const fresh = proposeArt({ files, allImages, detected, projectDir }).find((o) => o.id === ART_ID) || null;
+    const put = fresh ? { ...old, state: fresh.state, required: fresh.required, files: fresh.files, consumers: fresh.consumers } : null; if (put && !put.consumers) delete put.consumers;
+    if (allImages.length && canonicalJson(put) !== canonicalJson(old)) {
+      next.obligations = next.obligations.flatMap((o) => (o !== old ? [o] : put ? [put] : []));
+      changes.push(put ? `Existing art: ${put.required ? "only the pictures the game really uses are required" : "listed, but not required, because the game uses none of it yet"} (${put.files.slice(0, 4).join(", ")}${put.files.length > 4 ? ` and ${put.files.length - 4} more` : ""}).` : "Existing art: no longer required, because no picture belongs to the game itself.");
+    }
+  }
+  for (const p of arr(next.pillars)) {
+    const c = p?.proof?.capture; if (c?.adapter !== "godot" || c.scene || !proofScene?.fill || slash(c.project) !== slash(detected.engineRoot)) continue;
+    c.scene = proofScene.fill; changes.push(`Proof picture of "${p.title}": films ${proofScene.fill}.`);
+  }
+  return changes.length && validateContract(canonicalContract(next)).ok ? { contract: next, changes } : null;
+}
+
 /** Extract blueprint-level grants from a proposed contract so audit simulates approved exceptions accurately. */
 function blueprintGrantsOf(contract) {
   const grants = [];
@@ -491,11 +570,11 @@ function readExistingContract(db, projectId) {
     const ms = db.methodStore || (typeof db.activeRevision === "function" ? db : null);
     if (ms && typeof ms.activeRevision === "function") {
       const rev = ms.activeRevision(projectId);
-      return rev ? { revision: rev.revision, status: rev.status, contractHash: rev.contractHash } : null;
+      return rev ? { revision: rev.revision, status: rev.status, contractHash: rev.contractHash, contract: rev.contract } : null;
     }
     if (typeof db.prepare === "function") {
-      const row = db.prepare("SELECT revision, status, contract_hash FROM method_revisions WHERE project_id = ? AND status <> 'superseded' ORDER BY (status = 'approved') DESC, revision DESC LIMIT 1").get(projectId);
-      return row ? { revision: row.revision, status: row.status, contractHash: row.contract_hash } : null;
+      const row = db.prepare("SELECT revision, status, contract_hash, contract_json FROM method_revisions WHERE project_id = ? AND status <> 'superseded' ORDER BY (status = 'approved') DESC, revision DESC LIMIT 1").get(projectId);
+      return row ? { revision: row.revision, status: row.status, contractHash: row.contract_hash, contract: JSON.parse(row.contract_json) } : null;
     }
   } catch {
     return null;
@@ -574,7 +653,8 @@ export async function auditProjectMethods({ projectDir, projectId = null, db = n
     truncated: scan.truncated,
   };
 
-  let proposedContract = buildProposedContract({ detected, sourceFiles, assetFiles, projectDir });
+  const proofScene = proofSceneFor(projectDir, detected);
+  let proposedContract = buildProposedContract({ detected, sourceFiles, assetFiles, projectDir, files: scan.files, proofScene });
   if (typeof askModel === "function") {
     try {
       const refined = await askModel({ projectId, detected, inventory: { totalFiles: inventory.totalFiles, sourceCount: inventory.sourceCount, assetCount: inventory.assetCount, testCount: inventory.testCount }, proposedContract });
@@ -606,7 +686,7 @@ export async function auditProjectMethods({ projectDir, projectId = null, db = n
     blockingHits: detectorResult.blocks.length,
     flaggedHits: detectorResult.flags.length,
     waivedHits: detectorResult.waived.length,
-    missingObligations: obligationAudit.filter((o) => o.state !== "final").length,
+    missingObligations: obligationAudit.filter((o) => o.required && o.state !== "final").length,
     items: detectorResult.hits.map((h) => ({
       key: h.key,
       ruleId: h.ruleId,
@@ -631,7 +711,9 @@ export async function auditProjectMethods({ projectDir, projectId = null, db = n
 
   const preservationPlan = buildPreservationPlan({ sourceFiles, testSuites, assetFiles });
   const probedToolchain = toolchain || probeToolchain({ cwd: projectDir });
-  const existingContract = readExistingContract(db, projectId);
+  const { contract: activeContract = null, ...existing } = readExistingContract(db, projectId) || {};
+  const existingContract = existing.revision ? existing : null;
+  const repair = existing.status === "approved" ? repairFor({ contract: activeContract, detected, projectDir, files: scan.files, allImages: assetFiles.filter((f) => IMAGE_EXTS.has(extOf(f))), proofScene }) : null;
   const riskLevel = baselineDebt.blockingHits > 10 ? "high" : baselineDebt.blockingHits > 0 || baselineDebt.missingObligations > 0 ? "medium" : "low";
   const effortSummary = {
     estimatedWave0Launches: Math.min(12, Math.max(2, proposedContract.pillars.length * 4)),
@@ -660,6 +742,8 @@ export async function auditProjectMethods({ projectDir, projectId = null, db = n
     effortSummary,
     toolchain: probedToolchain,
     existingContract,
+    repair,
+    proofScene: proofScene && { ok: proofScene.ok, scene: proofScene.scene, source: proofScene.source, mainScene: proofScene.mainScene, detail: proofScene.detail },
   };
 }
 
@@ -854,7 +938,7 @@ export async function applyMethodUpgrade({
     totalHits: arr(baselineDebt?.items).length,
     blockingHits: arr(baselineDebt?.items).filter((i) => i.tier === "block").length,
     flaggedHits: arr(baselineDebt?.items).filter((i) => i.tier === "flag").length,
-    missingObligations: arr(baselineDebt?.obligations).filter((o) => o.state !== "final").length,
+    missingObligations: arr(baselineDebt?.obligations).filter((o) => o.required !== false && o.state !== "final").length,
     items: arr(baselineDebt?.items),
     obligations: arr(baselineDebt?.obligations),
   };

@@ -112,9 +112,10 @@ export function validateCaptureCommand(cmdSpec, opts = {}) {
  * The real command runner: runCmd(command, { cwd, signal, onRun }) on top of spawnTracked(). Never rejects.
  * -> { ok, code, stdout, stderr, durationMs, timedOut, aborted, outputExceeded, error }
  * onRun({ runId, pid, done, stop }) lets a job registry own the process.
+ * env (v2.9.1): extra variables from server code only. A command spec cannot bring any: validateVerifierCommand() refuses the key.
  */
 export function createTrackedRunner({ launch = spawnTracked, stop = stopRun } = {}) {
-  return async function runTrackedCommand(command, { cwd = process.cwd(), signal = null, onRun = null } = {}) {
+  return async function runTrackedCommand(command, { cwd = process.cwd(), signal = null, onRun = null, env = null } = {}) {
     const started = Date.now();
     const result = { ok: false, code: null, stdout: "", stderr: "", durationMs: 0, timedOut: false, aborted: false, outputExceeded: false, error: null };
     if (signal?.aborted) return { ...result, aborted: true, error: "aborted" };
@@ -132,7 +133,7 @@ export function createTrackedRunner({ launch = spawnTracked, stop = stopRun } = 
       else result[key] += chunk;
     };
     try {
-      handle = launch(command.file, command.args, { cwd, providerId: "verifier", kind: "verifier", label: "verifier", onStderr: (c) => collect("stderr", c) });
+      handle = launch(command.file, command.args, { cwd, ...(env ? { env: { ...process.env, ...env } } : {}), providerId: "verifier", kind: "verifier", label: "verifier", onStderr: (c) => collect("stderr", c) });
     } catch (e) { return { ...result, error: String(e?.message || e) }; }
     handle.child.stdout.on("data", (c) => collect("stdout", c)); // raw chunks: a huge line without a newline is capped too
     const onAbort = () => kill("aborted");

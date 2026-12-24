@@ -5,7 +5,7 @@
 //  - The verdict is computed here from facts, in a fixed order, without scores. No model decides, grants or counts anything.
 import { decodePng, luminance, meanAndDeviation, sha256 } from "./image_metrics.mjs";
 import { auditObligations, isAssetFile, runDetectors } from "./method_checks.mjs";
-import { EXPIRY_EVENTS, EXPORT_FILES, PREDICATES, PROOF_LIMITS, VERDICTS, canonicalContract, checkExportDrift, hashContract, hashInputs, matchesAny, matchesGlob, renderRoleCard, serializeContract, serverWrittenFiles, validateContract, validateGlob, writeExports } from "./methods.mjs";
+import { EXPIRY_EVENTS, EXPORT_FILES, PREDICATES, PROOF_LIMITS, VERDICTS, canonicalContract, checkExportDrift, hashContract, hashInputs, matchesAny, matchesGlob, productionFilesOf, renderRoleCard, serializeContract, serverWrittenFiles, validateContract, validateGlob, writeExports } from "./methods.mjs";
 
 export const MAX_FOCUSED_FIXES = 2;
 export const MAX_PIVOTS = 2;
@@ -477,12 +477,14 @@ export function createProductionGate({ store, now = Date.now }) {
   const approvedChecks = (projectId) => { const rev = contractRev(projectId); return rev?.status === "approved" ? arr(rev.contract.checks).map((c) => ({ id: c.id, label: c.label, command: structuredClone(c.command), mandatory: c.mandatory !== false })) : []; };
   /** Files of docs/production that the server wrote (exports with its exact bytes, and the baseline of an upgrade): they never stand in the way of a merge. */
   const ownFiles = (projectId, root) => { const rev = contractRev(projectId); return rev?.status === "approved" ? serverWrittenFiles(root, rev.contract, db().listRevisions(projectId).map((r) => r.contractHash)) : []; };
+  /** v2.9.1: what a worktree of this project gets as docs/production (server/git_worktrees.mjs), or null without an approved contract. */
+  const productionFiles = (projectId) => { const rev = contractRev(projectId); const dir = projectDir(projectId); return dir && rev?.status === "approved" ? productionFilesOf(dir, rev.contract, db().listRevisions(projectId).map((r) => r.contractHash)) : null; };
   /** What the exceptions in force are, in short lines for the seal, the evidence and the Queen. */
   const exceptionLines = (projectId) => evaluateGrants(projectId).map((g) => `${g.predicateId} (${g.ruleId}; ${[arr(g.scope?.paths).join(", "), g.scope?.pillarId, arr(g.scope?.obligationIds).join(", ")].filter(Boolean).join("; ")}): ${g.recordedAs}, at most ${g.ceiling}`);
 
   return {
     admit, status, isOpen, hasContract: (projectId) => Boolean(projectId && db()?.hasContract(projectId)), saveDraft, approve, exportContract, issueGrant, revokeGrant, evaluateGrants, acceptUnproven, approveProof, pivot, switchMethod, otherMethods, recordVerdict,
-    reserveProofLaunch, noteProofAssets, checkFiles, noteDebt, refreshDebt, noteDelivery, obligations, rejectedMethods, recipeHash, roleCard, approvedChecks, ownFiles, exceptionLines,
+    reserveProofLaunch, noteProofAssets, checkFiles, noteDebt, refreshDebt, noteDelivery, obligations, rejectedMethods, recipeHash, roleCard, approvedChecks, ownFiles, productionFiles, exceptionLines,
     attempts: (projectId, pillarId) => { const rev = contractRev(projectId); return rev ? db().listAttempts(projectId, pillarId, rev.revision) : []; },
     evidence: (projectId, filter) => db()?.listEvidence(projectId, filter) || [],
   };

@@ -12,6 +12,7 @@ export const guardMeta = {
 };
 
 const METHODS = "server/methods.mjs"; const GATE = "server/production_gate.mjs"; const CHECKS = "server/method_checks.mjs"; const STUDIO = "server/studio.mjs"; const ORCH = "server/orchestrator.mjs"; const ROUTES = "server/v2_routes.mjs"; const DB = "server/db_store.mjs";
+const TREES = "server/git_worktrees.mjs"; const SCENE = "server/godot_capture.mjs"; const UPGRADE = "server/methods_upgrade.mjs";
 const PROOF = "server/proof_capture.mjs"; const CRITIC = "server/visual_critic.mjs"; const CARD = "web/pivot_card.js";
 
 /** Body of a function or method whose head matches `re`, brace matched; "" when missing. */
@@ -65,6 +66,14 @@ export async function run(ctx) {
     need(/!alive\(g, rev\)/.test(fn(gate, "evaluateGrants")), `${GATE}: evaluateGrants() must ask alive() at every use`);
     for (const [rel, text] of [[METHODS, methods], [GATE, gate], [CHECKS, checks], [STUDIO, studio], [ORCH, orch]]) need(!/METHOD_OK/.test(text), `${rel}: a marker in code must never count as permission`);
     need(/matchesGlob\(file, EXPORT_DIR\)/.test(fn(checks, "runDetectors")), `${CHECKS}: a bee's edit of docs/production must be refused`);
+    // v2.9.1: worktrees get the approved files, a diff hides them only while unchanged, and a merge leaves them behind
+    const trees = src(TREES); const index = src("server/index.mjs"); const merge = fn(trees, "merge");
+    need(/createWorktreeManager\(\{ dataDir, productionFiles: /.test(index), "server/index.mjs: worktrees must be created with the approved production files");
+    need(/planSeed\(projectPath, root, baseCommit, baseRef\)/.test(fn(trees, "create")) && /worktrees\.syncSeed\(/.test(fn(studio, "prepareWorkspace")), `${TREES}: a new and a resumed worktree must hold the approved production files`);
+    for (const name of ["diffStat", "diff"]) need(/await diffBase\(projectPath, workerId, /.test(fn(trees, name)), `${TREES}: ${name}() must compare through diffBase()`);
+    need((studio.match(/await worktrees\.diffBase\(/g) || []).length === 2, `${STUDIO}: both diffs of a job must start from diffBase()`);
+    need(before(merge, /code: "production_docs_changed"/, /\["add", "-A"/) && before(merge, /strip\.commit\(candidate\)/, /"merge-tree"/) && /msg, what\]/.test(merge), `${TREES}: merge() must refuse a changed production file first, then check and merge the stripped commit`);
+    for (const [rel, text] of [["server/index.mjs", index], [STUDIO, studio]]) for (const m of text.matchAll(/worktrees\.merge\([^\n]*/g)) need(/ownFiles: /.test(m[0]), `${rel}: worktrees.merge() needs ownFiles`);
   });
 
   // MTH-03
@@ -109,6 +118,7 @@ export async function run(ctx) {
     need(!/new RegExp|child_process|\bspawn/.test(checks), `${CHECKS}: detectors never build a pattern or start a program`);
     const audit = fn(checks, "auditObligations");
     need(/if \(o\.state !== "final" && !own\) return/.test(audit) && /const gone = files\.filter\(/.test(audit) && /findConsumers\(root, wanted\)/.test(audit), `${CHECKS}: auditObligations() must look for delivery, files on disk and their use`);
+    const art = fn(src(UPGRADE), "proposeArt"); need(/skip: isScratch/.test(art) && /auditObligations\(/.test(art) && /entry\(loose, false\)/.test(art), `${UPGRADE}: only art the game uses may be proposed as required, and the proposal must pass the gate's own audit`);
     need(/if \(wt && r\.blocks\.length\) return \{ reject:/.test(fn(studio, "checkMethods")), `${STUDIO}: an Isolated job must refuse a clear stand-in`);
     need(/const methods = checkMethods\([^)]*\);\s*if \(methods\.reject\) throw new Error\(methods\.reject\);\s*const merged = wt \? await integrateWorker\(ctx, wt\) : null;\s*methods\.settle\(\);/.test(studio), `${STUDIO}: the check must run before the work is taken over`);
     need(/!g\.hasContract\(ctx\.projectId\)/.test(fn(studio, "checkMethods")), `${STUDIO}: a legacy project is not checked`);
@@ -125,6 +135,13 @@ export async function run(ctx) {
     const P = await load(PROOF); const { validateCaptureCommand } = await load("server/hill_verify.mjs");
     const shot = P.buildGodotCaptureCommand({ godotPath: "C:/tools/godot.exe", projectDir: "C:/game", outDir: "C:/out", width: 640, height: 360 }); const words = (shot.command?.args || []).join(" ");
     need(shot.ok && validateCaptureCommand(shot.command, { resolve: false }).ok && /--rendering-driver vulkan/.test(words) && /--write-movie/.test(words) && /--quit-after/.test(words), `${PROOF}: the Godot capture must use the real Vulkan renderer and end by itself`);
+    need(/"--windowed", "--single-window", \.\.\.extraArgs/.test(proof) && /--windowed --single-window/.test(words) && ["--fullscreen", "-f", "--maximized", "-m", "--always-on-top", "-t"].every((a) => !P.buildGodotCaptureCommand({ godotPath: "C:/tools/godot.exe", projectDir: "C:/game", outDir: "C:/out", extraArgs: [a] }).ok), `${PROOF}: the Godot capture stays windowed, and no switch may show it`);
+    const godot = fn(proof, "captureGodot"); const custom = fn(proof, "captureCommand");
+    need(before(godot, /scanWindowCalls\(projectDir\)/, /runCheckCommand\(/) && before(godot, /pickProofScene\(projectDir/, /runCheckCommand\(/) && before(custom, /godotCommandRisk\(v\.command, cwd\)/, /runCmd\(/), `${PROOF}: the fullscreen scan and the scene choice come before every launch, the import included`);
+    need((godot.match(/env: CAPTURE_ENV/g) || []).length === 2 && /env: CAPTURE_ENV/.test(custom), `${PROOF}: every capture launch must carry HIVEMIND_CAPTURE`);
+    const S = await load(SCENE);
+    need(S.windowCallsIn("func a(m):\n\tDisplayServer.window_set_mode(m)\n").length === 1 && S.windowCallsIn(`func a(m):\n\t${S.CAPTURE_GUARD_LINE}\n\tDisplayServer.window_set_mode(m)\n`).length === 0 && S.isMenuLike("ui/title_screen.tscn") && !S.isMenuLike("fight.tscn"), `${SCENE}: an unguarded window call is found, the advised line settles it, and a title scene is no proof`);
+    need(!/child_process|\bspawn|writeFile/.test(src(SCENE)), `${SCENE}: it only reads`);
     const seen = fn(proof, "verifyCaptureProvenance");
     for (const [re, what] of [[/"work_changed"/, "work that changed"], [/startedAt/, "an old picture"], [/"wrong_size"/, "a wrong size"], [/blank/, "a blank picture"], [/hasMotion/, "a still picture of a moving part"], [/isReferenceCopy\(/, "a copy of a concept picture"]]) need(re.test(seen), `${PROOF}: verifyCaptureProvenance() must refuse ${what}`);
     need(!/child_process|\bfetch\s*\(|https?:\/\//.test(proof), `${PROOF}: programs start only through the tracked runner, and nothing is downloaded`);

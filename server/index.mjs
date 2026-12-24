@@ -42,6 +42,7 @@ import { createCliLock, seatToCli } from "./cli_lock.mjs"; // v2.5.0 (V2M-04): O
 import { listCliModels } from "./cli_models.mjs"; // v2.5.0 (MOD-03): the only `agy models` spawner
 import { createCliPlugins, PLUGIN_CLIS } from "./cli_plugins.mjs"; // v2.5.0 (PLG-01 / PLG-02): the only CLI plugin spawner
 import { createWorktreeManager, isWorkerId } from "./git_worktrees.mjs";
+import { productionGateOf } from "./production_gate.mjs";
 import { createStudioServices } from "./studio_services.mjs"; // v2.6.0 Hive Studio, Honey Climb, Ever-Buzz, Council
 import { createCheckpointService, snapshotTree, restoreFiles, changedFiles, diffTrees, uncommittedDiff, branchDiff, resolveBaseBranch, repoRoot, findCheckpoint, pushCheckpoint, patchCheckpoint, newCheckpointId, safeRelPath } from "./checkpoints.mjs";
 import * as gitOps from "./git_ops.mjs";
@@ -797,7 +798,9 @@ export async function startServer({
 
   const hardwareSnapshot = () => hardware.snapshot(store.getSafety(), { heavyActive: orchestrator.heavyActive() });
   // v1.2.5 Wave 3: isolated worktrees under <dataDir>/worktrees and per-turn checkpoints (git via execHiddenAsync only)
-  const worktrees = createWorktreeManager({ dataDir });
+  // v2.9.1 (MTH-02): every worktree starts with the approved production contract, also when the user's own copy is not committed
+  const projectAt = (dir) => (store.state.projects || []).find((p) => p?.path && path.relative(path.resolve(p.path), path.resolve(dir)) === "") || null;
+  const worktrees = createWorktreeManager({ dataDir, productionFiles: (dir) => { const p = projectAt(dir); return p ? productionGateOf(store).productionFiles(p.id) : null; } });
   const checkpoints = createCheckpointService();
   // v1.2.18 Wave 4 Smart Capability Routing: which API-key image options exist right now, and the image call itself.
   const envKey = (...names) => { for (const n of names) { const v = capabilityEnv?.[n]; if (typeof v === "string" && v.trim()) return v.trim(); } return null; };
@@ -1226,7 +1229,7 @@ export async function startServer({
       }
       if (m === "POST" && r[2] === "merge") {
         const body = await readBody(req, 16 * 1024); needConfirm(body);
-        const out = await worktrees.merge(dir, wid, { message: typeof body.message === "string" ? body.message : "", removeAfter: body.keepWorktree !== true });
+        const out = await worktrees.merge(dir, wid, { message: typeof body.message === "string" ? body.message : "", removeAfter: body.keepWorktree !== true, ownFiles: productionGateOf(store).ownFiles(pr.id, dir) });
         if (out.merged && store.getWorker?.(wid)) { try { store.upsertWorker({ id: wid, worktreeMergedAt: Date.now(), ...(out.cleanedUp ? { worktreeRemovedAt: Date.now() } : {}) }); } catch { /* record optional */ } }
         broadcast("worktrees", { projectId: pr.id, workerId: wid, merged: out.merged, cleanedUp: Boolean(out.cleanedUp) });
         return send(res, 200, out);

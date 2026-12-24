@@ -9,6 +9,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { whichOnPath } from "./discovery.mjs";
+import { CAPTURE_ENV, pickProofScene, scanWindowCalls, startsGodot, visibleWindowSwitch } from "./godot_capture.mjs";
 import { projectFile, runCheckCommand, runTrackedCommand, validateCaptureCommand } from "./hill_verify.mjs";
 import { NEAR_EXACT_PIXEL_DIFF, decodePng, luminance, meanAndDeviation, pixelDifference, sha256 } from "./image_metrics.mjs";
 import { inspectImage } from "./method_checks.mjs";
@@ -95,15 +96,17 @@ export const captureSize = (c) => ({ width: whole(c?.width, 1280, 16, 3840), hei
 
 /**
  * The verified Godot capture: the real Vulkan renderer writes PNG frames from a hidden window far outside every screen.
- * -> { ok, command: { cmd, args, timeoutSec } } | { ok: false, reason }. A switch that turns the renderer off is refused.
+ * -> { ok, command: { cmd, args, timeoutSec } } | { ok: false, reason }. A switch that turns the renderer off is refused, and so is
+ * one that would show the window (v2.9.1): --windowed also overrides a fullscreen setting of the project itself.
  */
 export function buildGodotCaptureCommand({ godotPath, projectDir, outDir, width, height, fps = 12, frames = 24, scene = null, timeoutSec = 120, extraArgs = [] }) {
   const size = captureSize({ width, height });
   if (scene != null && !projectFile(projectDir, scene)) return no("the scene must be a file inside the project");
+  const shown = visibleWindowSwitch(extraArgs); if (shown) return no(`a proof picture is taken off-screen, so ${oneLine(shown, 60)} is not allowed here`);
   const command = {
     cmd: godotPath, timeoutSec,
     args: ["--path", projectDir, "--rendering-driver", "vulkan", "--audio-driver", "Dummy", "--write-movie", path.join(outDir, "frame.png"), "--fixed-fps", String(whole(fps, 12, 1, 60)), "--quit-after", String(whole(frames, 24, 2, 600)),
-      "--resolution", `${size.width}x${size.height}`, "--position", "-32000,-32000", ...extraArgs, ...(scene ? [`res://${String(scene).replace(/\\/g, "/")}`] : [])],
+      "--resolution", `${size.width}x${size.height}`, "--position", "-32000,-32000", "--windowed", "--single-window", ...extraArgs, ...(scene ? [`res://${String(scene).replace(/\\/g, "/")}`] : [])],
   };
   const v = validateCaptureCommand(command, { resolve: false });
   return v.ok ? { ok: true, reason: null, command } : no(v.reason);
@@ -233,23 +236,34 @@ async function captureGodot({ capture, cwd, outDir, godotPath, runCmd, signal, o
   const projectDir = godotProject(cwd, capture);
   if (!projectDir) return no("no_project", "there is no project.godot");
   if (!godotPath) return no("no_engine", "Godot was not found on this PC");
+  // v2.9.1: both answers come before any launch, the import included, and there is never a second try on the visible desktop
+  const risk = scanWindowCalls(projectDir); if (!risk.ok) return no(risk.reason, risk.detail, { hits: risk.hits });
+  const pick = pickProofScene(projectDir, { approved: capture?.scene ?? null }); if (!pick.ok) return no(pick.reason, pick.detail);
   const size = godotViewport(projectDir);
-  const built = buildGodotCaptureCommand({ godotPath, projectDir, outDir, ...size, fps: capture?.fps, frames: capture?.frames, scene: capture?.scene ?? null });
+  const built = buildGodotCaptureCommand({ godotPath, projectDir, outDir, ...size, fps: capture?.fps, frames: capture?.frames, scene: pick.scene });
   if (!built.ok) return no("invalid_capture", built.reason);
   const cache = path.join(projectDir, ".godot"); const hadCache = fs.existsSync(cache); const before = sideFiles(projectDir);
   try {
-    const imp = await runCheckCommand({ cmd: godotPath, args: [`--${["head", "less"].join("")}`, "--path", projectDir, "--import"], timeoutSec: 600 }, { cwd: projectDir, signal, runCmd: (c, o) => runCmd(c, { ...o, onRun }) });
+    const imp = await runCheckCommand({ cmd: godotPath, args: [`--${["head", "less"].join("")}`, "--path", projectDir, "--import"], timeoutSec: 600 }, { cwd: projectDir, signal, runCmd: (c, o) => runCmd(c, { ...o, onRun, env: CAPTURE_ENV }) });
     if (signal?.aborted) return no("aborted");
     if (!imp.ok) return no("import_failed", oneLine(imp.reason, 200));
     const v = validateCaptureCommand(built.command, { cwd: projectDir });
     if (!v.ok) return no("invalid_capture", v.reason);
-    const startedAt = Date.now(); const r = await runCmd(v.command, { cwd: projectDir, signal, onRun });
+    const startedAt = Date.now(); const r = await runCmd(v.command, { cwd: projectDir, signal, onRun, env: CAPTURE_ENV });
     if (!r.ok || signal?.aborted) return failed(signal?.aborted ? { aborted: true } : r);
     return { ok: true, rung: 1, startedAt, ...size, frames: framesOf(sequenceOf(path.join(outDir, "frame.png"))) };
   } finally {
     for (const f of sideFiles(projectDir)) if (!before.has(f)) { try { fs.rmSync(f, { force: true }); } catch { /* the work check names it */ } }
     if (!hadCache) { try { fs.rmSync(cache, { recursive: true, force: true, maxRetries: 3 }); } catch { /* git ignores it in nearly every project */ } }
   }
+}
+
+/** v2.9.1: a command of the project that starts Godot gets the same two checks; no grant of the user switches them off. */
+function godotCommandRisk(command, cwd) {
+  if (!startsGodot([command.file, ...command.args])) return null;
+  const shown = visibleWindowSwitch(command.args); if (shown) return no("fullscreen_risk", `the capture command uses ${oneLine(shown, 60)}, which shows the window on your screen, so nothing was started`);
+  const at = command.args.indexOf("--path"); const dir = at >= 0 && command.args[at + 1] ? path.resolve(cwd, command.args[at + 1]) : cwd;
+  const risk = scanWindowCalls(dir); return risk.ok ? null : no(risk.reason, risk.detail, { hits: risk.hits });
 }
 
 /** Rung 2 and 3: the project's own capture command from the approved contract. It runs hidden; only the grant differs. The project is left as it was. */
@@ -259,9 +273,10 @@ async function captureCommand({ capture, cwd, outDir, rung, runCmd, signal, onRu
   if (!file) return no("invalid_capture", "the picture must be written inside the project");
   const v = validateCaptureCommand(cmd, { cwd });
   if (!v.ok) return no("invalid_capture", v.reason);
+  const risk = godotCommandRisk(v.command, cwd); if (risk) return risk;
   const kept = sequenceOf(file).map((from, i) => { const to = path.join(outDir, `kept_${i}`); fs.copyFileSync(from, to); fs.rmSync(from, { force: true }); return { from, to }; });
   try {
-    const startedAt = Date.now(); const r = await runCmd(v.command, { cwd, signal, onRun });
+    const startedAt = Date.now(); const r = await runCmd(v.command, { cwd, signal, onRun, env: CAPTURE_ENV });
     if (!r.ok || signal?.aborted) return failed(signal?.aborted ? { aborted: true } : r);
     if (!projectFile(cwd, output)) return no("invalid_capture", "the picture left the project folder");
     return { ok: true, rung, startedAt, width, height, frames: framesOf(sequenceOf(file).filter((f) => !fs.lstatSync(f).isSymbolicLink())) };

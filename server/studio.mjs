@@ -560,6 +560,8 @@ export function createStudio({
     if (ctx.integration) {
       if (!fs.existsSync(ctx.integration.path)) throw httpError(409, "The job's branch folder is gone, so it cannot be resumed.");
       worktrees.hold?.(owner);
+      // v2.9.1: the contract may have a new revision since the job stopped (a method switch). Its start commit is never moved.
+      try { await lockFor(`merge:${ctx.id}`)(() => worktrees.syncSeed(ctx.project.path, owner, { baseCommit: ctx.integration.baseCommit })); } catch (e) { throw httpError(409, `The job's branch could not get the current production contract, so nothing was started: ${oneLine(e?.message || e, 200)}`); }
       return;
     }
     let wt = null;
@@ -1059,7 +1061,8 @@ export function createStudio({
     if (ctx.isolated) {
       const { head } = await worktrees.commitSnapshot(ctx.project.path, ctx.integration.ownerId, "Studio integration");
       if (head) noteHead(ctx.id, head);
-      const r = await git(["diff", "--name-only", "-z", "--no-renames", ctx.integration.baseCommit, "HEAD", "--"], { cwd: ctx.integration.path });
+      const from = await worktrees.diffBase(ctx.project.path, ctx.integration.ownerId, ctx.integration.baseCommit); // without the production files the server itself put there
+      const r = await git(["diff", "--name-only", "-z", "--no-renames", from, "HEAD", "--"], { cwd: ctx.integration.path });
       if (!r.ok) throw new Error("the job branch could not be compared");
       return { root: ctx.integration.path, files: r.stdout.split("\0").filter(Boolean) };
     }
@@ -1184,7 +1187,8 @@ export function createStudio({
     const names = new Map(rows().listDepartments(job.projectId, { includeArchived: true }).map((d) => [d.id, d.name]));
     let changes = "";
     if (it && fs.existsSync(it.path)) {
-      const r = await git(["diff", "--no-color", "--no-ext-diff", "--stat", "--patch", it.baseCommit, "--"], { cwd: it.path });
+      const from = await worktrees.diffBase(project.path, it.ownerId, it.baseCommit).catch(() => it.baseCommit);
+      const r = await git(["diff", "--no-color", "--no-ext-diff", "--stat", "--patch", from, "--"], { cwd: it.path });
       changes = r.ok ? r.stdout : "The diff could not be read.";
     } else if (!it && job.spent?.snapshotId) {
       const c = await snapshots.compareSnapshot({ snapshotId: job.spent.snapshotId });

@@ -35,6 +35,23 @@
 
   const SHELL = `<div class="modal hmd-methods-upgrade" role="dialog" aria-modal="true" aria-label="Audit and Upgrade Production Methods" style="max-width:740px;width:92vw;max-height:84vh;display:flex;flex-direction:column;background:#121318;border:1px solid rgba(212,175,55,0.38);border-radius:12px;color:#ece9e2;overflow:hidden;">`;
 
+  /** v2.9.1: an approved contract with a broken part is repaired as it is; otherwise the audit's own proposal is saved. */
+  const contractToSave = (audit) => (arr(audit?.repair?.changes).length ? audit.repair.contract : audit?.proposedContract);
+
+  function repairHtml(audit) {
+    const changes = arr(audit.repair?.changes); if (!changes.length) return "";
+    return `<section data-mu-repair style="margin-bottom:12px;padding:10px 12px;border:1px solid rgba(212,175,55,0.45);border-radius:8px;background:rgba(24,22,18,0.92);">
+          <div style="font-size:13px;font-weight:600;color:#f3d27a;">Repair Your Approved Contract (Revision ${esc(audit.existingContract?.revision ?? "?")})</div>
+          <ul style="margin:6px 0 0 18px;padding:0;font-size:12px;">${changes.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>
+          <p class="muted" style="margin:6px 0 0 0;font-size:12px;">Everything else stays as you approved it. This saves a new revision, so earlier proof pictures and permissions have to be renewed.</p>
+        </section>`;
+  }
+  function proofSceneHtml(audit) {
+    const p = audit.proofScene; if (!p) return "";
+    const text = !p.ok ? `No proof scene yet: ${p.detail || "name one in the contract"}.` : p.scene ? `The proof picture films ${p.scene}.` : p.mainScene ? `The proof picture films the game's main scene (${p.mainScene}).` : "";
+    return text ? `<p class="muted" data-mu-scene style="margin:6px 0 0 0;font-size:12px;">${esc(text)}</p>` : "";
+  }
+
   /** The whole dialog as pure HTML. */
   const renderAuditUpgradeHtml = (state) => `${SHELL}${renderInner(state)}</div>`;
 
@@ -63,8 +80,9 @@
       const inv = audit.inventory || {};
       const debt = audit.baselineDebt || {};
       const plan = audit.preservationPlan || {};
-      const pillars = arr(audit.proposedContract?.pillars);
-      const customRules = arr(audit.proposedContract?.rules).filter((r) => !/^MTH-/i.test(String(r.id)));
+      const contract = contractToSave(audit);
+      const pillars = arr(contract?.pillars);
+      const customRules = arr(contract?.rules).filter((r) => !/^MTH-/i.test(String(r.id)));
       const debtItems = arr(debt.items);
       const preserved = arr(plan.preservedSystems);
 
@@ -95,9 +113,11 @@
           <span class="hs-chip ${debt.totalHits ? "warn" : "ok"}">Inherited baseline.json debt: ${esc(debt.totalHits || 0)}</span>
         </div>
         ${state.error ? `<div class="hs-err" role="alert" style="margin-bottom:10px;">${esc(state.error)}</div>` : ""}
+        ${repairHtml(audit)}
         <section style="margin-bottom:12px;">
           <h4 style="margin:0 0 6px 0;font-size:13px;color:#e8c56d;">Proposed Production Methods</h4>
           ${pillarsHtml}
+          ${proofSceneHtml(audit)}
           ${rulesHtml ? `<ul style="margin:6px 0 0 18px;padding:0;font-size:12px;">${rulesHtml}</ul>` : ""}
         </section>
         <section style="margin-bottom:12px;padding:10px 12px;border:1px solid rgba(255,255,255,0.08);border-radius:8px;background:rgba(16,16,20,0.85);">
@@ -184,7 +204,7 @@
       render();
       try {
         state.upgraded = await post(url("upgrade"), {
-          proposedContract: state.audit.proposedContract,
+          proposedContract: contractToSave(state.audit),
           baselineDebt: state.audit.baselineDebt,
           approvedBy: "user_click",
         });
