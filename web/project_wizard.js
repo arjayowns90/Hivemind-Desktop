@@ -47,11 +47,14 @@ function generatorChoice(image) {
   const first = image.preferredImageBackend;
   // every service a picture may be sent to is named, because each one can cost money on the user's key
   const order = Array.isArray(image.order) ? image.order : [first, image.hasLocalImage && "local_image", image.hasGeminiApi && "gemini_image", image.hasOpenAiApi && "openai_image"];
-  const rest = [...new Set(order)].filter((id) => id && id !== first && Object.hasOwn(BACKEND_LABELS, id)); const named = (paid) => rest.filter((id) => PAID_BACKENDS.includes(id) === paid).map((id) => BACKEND_LABELS[id]);
-  const spare = named(false); const paid = named(true);
+  const rest = [...new Set(order)].filter((id) => id && id !== first && Object.hasOwn(BACKEND_LABELS, id));
+  const named = (paid) => rest.filter((id) => PAID_BACKENDS.includes(id) === paid).map((id) => BACKEND_LABELS[id]);
+  const spare = named(false);
+  const paid = named(true);
   if (first) return `Pictures come from ${BACKEND_LABELS[first]}.${spare.length ? ` If that fails: ${spare.join(", then ")}.` : ""}${paid.length ? ` Asks you before it uses ${paid.join(" or ")}.` : ""}`;
   if (image.geminiOnSave) return "Gemini is on SAVE. Generate asks before it is used, or upload your own pictures.";
-  if (image.nanoBananaCoolingDown && image.hasGeminiSeat && !image.geminiAtLimit) return "Generate asks before it tries anyway, or upload your own pictures.";
+  if (image.nanoBananaCoolingDown && image.hasGeminiSeat && !image.geminiAtLimit)
+    return "Generate asks before it tries anyway, or upload your own pictures.";
   if (image.geminiAtLimit) return "Gemini is at its usage limit. Upload your own pictures, or continue without any.";
   return "No image generator is set up. Upload your own pictures, or continue without any.";
 }
@@ -90,7 +93,8 @@ export function conceptCardHtml(s, c = {}) {
     + `<div class="pw-acts">${acts}</div></div></article>`;
 }
 export function conceptStepHtml(m) {
-  const slots = arr(m.type.conceptSlots); const left = slots.filter((s) => !m.concepts[s.id]?.url && !m.concepts[s.id]?.busy).length;
+  const slots = arr(m.type.conceptSlots);
+  const left = slots.filter((s) => !m.concepts[s.id]?.url && !m.concepts[s.id]?.busy).length;
   return `<div class="pw-askhead"><div><b>Approve the look you want to build</b><span>${esc(generatorLine(m.image))}</span></div><button type="button" class="btn sm primary" data-gen-all data-keep="gen-all"${left ? "" : " disabled"}>Generate All</button></div><div class="pw-cards">${slots.map((s) => conceptCardHtml(s, m.concepts[s.id])).join("")}</div>`;
 }
 const BUILD_TASKS = (m) => ["Create the project folders", m.approved ? `Save ${plural(m.approved, "approved picture")} as references` : "List the pictures that are still missing", m.methodReady === "approved" ? "Lock the approved method and write Wave 0" : "Write the discovery task for the open method", "Write the design bible and visual targets", "Make the first local git commit", ...(m.type.departments ? [`Give ${plural(m.type.departments, "Studio department")} their folders`] : ["Turn on Hive Studio"])];
@@ -98,7 +102,9 @@ export function buildStepHtml(m) {
   return `<div class="pw-build"><h3>${m.building ? `Building ${esc(m.name)}…` : m.buildError ? "The project was not finished" : `Ready to build ${esc(m.name)}`}</h3><ul>${BUILD_TASKS(m).map((t) => `<li>${m.building ? '<i class="pw-spin" aria-hidden="true"></i>' : '<i class="pw-dot" aria-hidden="true"></i>'}${esc(t)}</li>`).join("")}</ul>${m.buildError ? `<p class="hs-err" role="alert">${esc(m.buildError)}</p>` : `<p class="pw-note" role="status">${m.building ? "This usually takes a few seconds. " : ""}Nothing is uploaded.</p>`}</div>`;
 }
 export function launchStepHtml(m) {
-  const r = m.result || {}; const refs = arr(r.referencesCopied); const depts = arr(r.studio?.departments);
+  const r = m.result || {};
+  const refs = arr(r.referencesCopied);
+  const depts = arr(r.studio?.departments);
   return `<div class="pw-done"><div class="pw-donehead"><span>${TICK}</span><div><h3>${esc(r.project?.name || m.name)} is ready</h3><code>${esc(r.project?.path || "")}</code></div></div>`
     + `<div class="pw-facts"><div><b>${r.method?.status === "resolved" && r.method.active ? "Locked" : "Open"}</b><span>${r.method?.status === "resolved" ? "production method" : "method: discovery comes first"}</span></div><div><b>${refs.length}</b><span>${refs.length === 1 ? "approved picture" : "approved pictures"}</span></div><div><b>${depts.length}</b><span>${depts.length === 1 ? "Studio department" : "Studio departments"}</span></div><div><b>${r.gitCommitted ? "Yes" : "No"}</b><span>local git commit</span></div></div>`
     + (refs.length ? `<div class="pw-thumbs">${refs.map((x) => `<figure>${x.url ? `<button type="button" data-zoom="${esc(x.slotId)}" data-keep="zoom:${esc(x.slotId)}" aria-label="View ${esc(x.label)} full size"><img src="${esc(withToken(x.url))}" alt="${esc(x.label)}"></button>` : ""}<figcaption>${esc(x.label)}</figcaption></figure>`).join("")}</div>` : "")
@@ -107,7 +113,9 @@ export function launchStepHtml(m) {
 }
 function footHtml(m) {
   const back = ["design", "concept", "method", "build"].includes(m.step) && !m.building ? `<button type="button" class="btn" data-back data-keep="back">Back</button>` : "";
-  const cs = Object.values(m.concepts); const open = cs.filter((c) => c.url && !c.approved).length; const busy = cs.filter((c) => c.busy).length;
+  const cs = Object.values(m.concepts);
+  const open = cs.filter((c) => c.url && !c.approved).length;
+  const busy = cs.filter((c) => c.busy).length;
   const mt = m.step === "method" ? methodFoot(m.method, m.approved) : null;
   const hint = m.message ? `<span class="pw-msg err" role="alert">${esc(m.message)}</span>` : m.step === "concept" && busy ? `<span class="pw-msg">${plural(busy, "picture")} in progress</span>` : m.step === "concept" && open ? `<span class="pw-msg">${plural(open, "picture")} not approved, so ${open === 1 ? "it is" : "they are"} left out</span>` : `<span class="pw-msg">${mt ? esc(mt.hint) : m.step === "concept" ? "Next, an AI looks for the best way to build it" : ""}</span>`;
   const next = mt ? mt.next : m.step === "type" ? `<button type="button" class="btn primary" data-next data-keep="next"${m.type ? "" : " disabled"}>Next</button>`
@@ -134,73 +142,178 @@ export function createProjectWizard({ modal, confirmBox, toast, api, storage = g
 
   function open() {
     if (session) { if (session.live()) return true; session.end(); } // replaced by another dialog: that session is over
-    let closed = false; const runs = new Map(); let asking = null; // slot id -> AbortController
+    let closed = false;
+    const runs = new Map();
+    let asking = null; // slot id -> AbortController
     const m = { step: "type", draft: readDraft(storage), types: [], image: null, type: null, typeId: null, name: "", parentDir: "", pitch: "", answers: {}, custom: {}, questions: [], replies: {}, askNote: "", asking: false, concepts: {}, canBrowse: Boolean(pickFolder), message: "", loadError: "", checking: false, building: false, buildError: "", result: null, zoom: null, approved: 0 };
     const { back, close } = modal(`<div class="modal pw" aria-label="Guided Project Creator" tabindex="-1"></div>`, { onDismiss: () => end() }); const el = back.querySelector(".pw");
-    const render = () => { if (closed) return; m.method = method.state; m.methodReady = method.ready() && method.state.approval ? "approved" : "open"; m.approved = Object.values(m.concepts).filter((c) => c.approved).length; paint(el, wizardHtml(m)); saveSoon(); };
-    const focusOn = (sel) => { const f = el.querySelector(sel); (f || el).focus({ preventScroll: true }); };
+    const render = () => {
+      if (closed) return;
+      m.method = method.state;
+      m.methodReady = method.ready() && method.state.approval ? "approved" : "open";
+      m.approved = Object.values(m.concepts).filter((c) => c.approved).length;
+      paint(el, wizardHtml(m));
+      saveSoon();
+    };
+    const focusOn = (sel) => {
+      const f = el.querySelector(sel);
+      (f || el).focus({ preventScroll: true });
+    };
     const slotOf = (id) => arr(m.type?.conceptSlots).find((s) => s.id === id);
     const concept = (id) => (m.concepts[id] ||= {});
     const approvedNow = () => Object.entries(m.concepts).filter(([, c]) => c.approved && c.name).map(([slotId, c]) => ({ slotId, attachmentName: c.name, prompt: c.prompt || "", notes: c.backend === "upload" ? "Supplied by the project owner." : c.tweak || "" }));
     const method = createMethodStep({
-      api, inputs: () => ({ typeId: m.typeId, name: m.name.trim(), answers: answersNow(), followUps: followUps(), approvedConcepts: approvedNow() }), render: () => render(), focusOn: (sel) => { if (!closed && m.step === "method") focusOn(sel); },
-      done: () => { if (closed) return; m.message = ""; m.buildError = ""; m.step = "build"; render(); focusOn("[data-next]"); }, fail: (text) => { m.message = text; render(); },
+      api, inputs: () => ({ typeId: m.typeId, name: m.name.trim(), answers: answersNow(), followUps: followUps(), approvedConcepts: approvedNow() }), render: () => render(), focusOn: (sel) => { if (!closed && m.step === "method")
+        focusOn(sel); },
+      done: () => {
+        if (closed) return;
+        m.message = "";
+        m.buildError = "";
+        m.step = "build";
+        render();
+        focusOn("[data-next]");
+      }, fail: (text) => {
+        m.message = text;
+        render();
+      },
     });
     // the draft: everything the user typed, picked and approved, never a running request
-    let saving = null; const KEPT = ["url", "name", "prompt", "backend", "approved", "tweak"];
+    let saving = null;
+    const KEPT = ["url", "name", "prompt", "backend", "approved", "tweak"];
     function saveNow() {
       clearTimeout(saving); saving = null; if (!m.typeId || !dirty()) return; // an empty dialog never replaces a kept draft
       const concepts = Object.fromEntries(Object.entries(m.concepts).filter(([, c]) => c.url).map(([id, c]) => [id, Object.fromEntries(KEPT.map((k) => [k, c[k]]))]));
       const d = { v: 1, at: Date.now(), step: m.step === "build" ? "method" : m.step, typeId: m.typeId, name: m.name, parentDir: m.parentDir, pitch: m.pitch, answers: m.answers, custom: m.custom, questions: m.questions, replies: m.replies, concepts, method: method.save() };
-      try { storage?.setItem(DRAFT_KEY, JSON.stringify(d)); } catch { /* storage full or off: the open dialog still works */ }
+      try {
+        storage?.setItem(DRAFT_KEY, JSON.stringify(d));
+      } catch { /* storage full or off: the open dialog still works */ }
     }
     const saveSoon = () => { if (!saving && !closed) saving = setTimeout(saveNow, 400); };
-    const dropDraft = () => { clearTimeout(saving); saving = null; m.draft = null; try { storage?.removeItem(DRAFT_KEY); } catch { /* nothing kept */ } };
+    const dropDraft = () => {
+      clearTimeout(saving);
+      saving = null;
+      m.draft = null;
+      try { storage?.removeItem(DRAFT_KEY); } catch { /* nothing kept */ }
+    };
     function openDraft() {
-      const d = m.draft; const type = m.types.find((t) => t.id === d?.typeId); if (!type) { dropDraft(); render(); return; }
-      m.draft = null; Object.assign(m, { typeId: type.id, type, name: String(d.name || ""), parentDir: String(d.parentDir || m.parentDir), pitch: String(d.pitch || ""), answers: d.answers || {}, custom: d.custom || {}, questions: arr(d.questions), replies: d.replies || {}, concepts: d.concepts || {}, step: ["build", "launch"].includes(d.step) ? "method" : d.step, message: "" });
-      method.restore(d.method); render(); focusOn(".pw-foot .btn.primary");
+      const d = m.draft;
+      const type = m.types.find((t) => t.id === d?.typeId);
+      if (!type) {
+        dropDraft();
+        render();
+        return;
+      }
+      m.draft = null;
+      Object.assign(m, { typeId: type.id, type, name: String(d.name || ""), parentDir: String(d.parentDir || m.parentDir), pitch: String(d.pitch || ""), answers: d.answers || {}, custom: d.custom || {}, questions: arr(d.questions), replies: d.replies || {}, concepts: d.concepts || {}, step: ["build", "launch"].includes(d.step) ? "method" : d.step, message: "" });
+      method.restore(d.method);
+      render();
+      focusOn(".pw-foot .btn.primary");
     }
-    function end() { if (closed) return; if (m.step !== "launch") saveNow(); closed = true; clearTimeout(saving); method.stop(); if (session === me) session = null; window.removeEventListener("keydown", onEsc, true); asking?.abort(); for (const r of runs.values()) r.abort(); runs.clear(); }
-    const finish = () => { end(); close(); };
+    function end() {
+      if (closed) return;
+      if (m.step !== "launch") saveNow();
+      closed = true;
+      clearTimeout(saving);
+      method.stop();
+      if (session === me) session = null;
+      window.removeEventListener("keydown", onEsc, true);
+      asking?.abort();
+      for (const r of runs.values()) r.abort();
+      runs.clear();
+    }
+    const finish = () => {
+      end();
+      close();
+    };
     const dirty = () => m.step !== "launch" && Boolean(m.name.trim() || m.pitch.trim() || Object.keys(m.answers).length || Object.values(m.custom).some(Boolean) || Object.values(m.concepts).some((c) => c.url || c.busy));
     let asked = false;
     async function tryClose() {
-      if (asked) return; if (m.building) { toast("The project is being created. One moment.", { ms: 2000 }); return; }
-      if (dirty()) { asked = true; let yes; try { yes = await confirmBox({ title: "Close this project?", text: `Your answers, pictures and method stay here as a draft for 7 days.${runs.size || method.busy ? " What the AI is doing right now stops." : ""}`, ok: "Close", danger: false, overlay: true }); } finally { asked = false; } if (!yes || m.building) return; }
+      if (asked) return;
+      if (m.building) {
+        toast("The project is being created. One moment.", { ms: 2000 });
+        return;
+      }
+      if (dirty()) {
+        asked = true;
+        let yes;
+        try {
+          yes = await confirmBox({ title: "Close this project?", text: `Your answers, pictures and method stay here as a draft for 7 days.${runs.size || method.busy ? " What the AI is doing right now stops." : ""}`, ok: "Close", danger: false, overlay: true });
+        } finally {
+          asked = false;
+        }
+        if (!yes || m.building) return;
+      }
       if (!closed) finish();
     }
     // Esc closes the innermost thing first and never drops answers silently
     function onEsc(e) {
       if (e.key !== "Escape" || e.defaultPrevented || overlayAbove(el) || !el.isConnected) return;
-      e.preventDefault(); e.stopImmediatePropagation();
+      e.preventDefault();
+      e.stopImmediatePropagation();
       if (m.zoom) closeZoom(); else tryClose();
     }
     const me = { live: () => el.isConnected && !back.hidden, end };
-    window.addEventListener("keydown", onEsc, true); back.onmousedown = (e) => { if (e.target === back) tryClose(); };
+    window.addEventListener("keydown", onEsc, true);
+    back.onmousedown = (e) => { if (e.target === back) tryClose(); };
     session = me;
-    const closeZoom = () => { const id = m.zoom?.id; m.zoom = null; render(); focusOn(`[data-zoom="${id}"]`); };
+    const closeZoom = () => {
+      const id = m.zoom?.id;
+      m.zoom = null;
+      render();
+      focusOn(`[data-zoom="${id}"]`);
+    };
 
     async function load() {
-      m.loadError = ""; render();
-      try { const r = await api("/api/v2/wizard/meta"); if (closed) return; m.types = arr(r?.types); m.image = r?.image || {}; m.parentDir ||= r?.defaultParentDir || ""; } catch (e) { if (closed) return; m.loadError = `The wizard could not be loaded: ${e.message}`; }
-      render(); focusOn(m.loadError ? "[data-reload]" : m.draft ? "[data-draft-open]" : "[data-type]");
+      m.loadError = "";
+      render();
+      try {
+        const r = await api("/api/v2/wizard/meta");
+        if (closed) return;
+        m.types = arr(r?.types);
+        m.image = r?.image || {};
+        m.parentDir ||= r?.defaultParentDir || "";
+      } catch (e) {
+        if (closed) return;
+        m.loadError = `The wizard could not be loaded: ${e.message}`;
+      }
+      render();
+      focusOn(m.loadError ? "[data-reload]" : m.draft ? "[data-draft-open]" : "[data-type]");
     }
     /** Every answer in the shape the server takes: a typed answer replaces the option, or joins it where many are allowed. */
     const answersNow = () => {
       const out = { title: m.name.trim(), pitch: m.pitch.trim() };
-      for (const f of arr(m.type?.fields)) { const own = (m.custom[f.id] || "").trim(); const v = m.answers[f.id]; out[f.id] = f.multi ? [...arr(v), ...(own ? [own] : [])] : own || v || ""; }
+      for (const f of arr(m.type?.fields)) {
+        const own = (m.custom[f.id] || "").trim();
+        const v = m.answers[f.id];
+        out[f.id] = f.multi ? [...arr(v), ...(own ? [own] : [])] : own || v || "";
+      }
       return out;
     };
     const followUps = () => m.questions.filter((q) => m.replies[q.id]).map((q) => ({ question: q.question, answer: m.replies[q.id] }));
 
     async function ask() {
-      if (m.asking) return; m.asking = true; m.askNote = ""; render(); const ctl = asking = new AbortController(); const typeId = m.typeId;
+      if (m.asking) return;
+      m.asking = true;
+      m.askNote = "";
+      render();
+      const ctl = asking = new AbortController();
+      const typeId = m.typeId;
       try {
         const r = await api("/api/v2/wizard/questions", { typeId, answers: answersNow() }, { signal: ctl.signal });
         if (closed || typeId !== m.typeId) return;
-        m.questions = arr(r?.questions); m.replies = {}; m.askNote = r?.notice || "";
-      } catch (e) { if (closed || ctl.signal.aborted) return; m.askNote = e.message; } finally { if (asking === ctl) { asking = null; m.asking = false; render(); } }
+        m.questions = arr(r?.questions);
+        m.replies = {};
+        m.askNote = r?.notice || "";
+      } catch (e) {
+        if (closed || ctl.signal.aborted) return;
+        m.askNote = e.message;
+      } finally {
+        if (asking === ctl) {
+          asking = null;
+          m.asking = false;
+          render();
+        }
+      }
     }
     /** SAVE is only ever bypassed after a yes in this dialog. -> the backend to ask for, or false */
     async function backendToUse() {
@@ -212,20 +325,33 @@ export function createProjectWizard({ modal, confirmBox, toast, api, storage = g
       }
       if (m.saveOk) return "gemini";
       const yes = await confirmBox({ title: "Use Gemini while it is on SAVE?", text: "Gemini is set to SAVE. It is used only for the pictures in this dialog.", ok: "Use Gemini", danger: false, overlay: true });
-      if (yes) m.saveOk = true; return yes ? "gemini" : false;
+      if (yes) m.saveOk = true;
+      return yes ? "gemini" : false;
     }
     async function generate(ids, named = null) {
-      const backend = named || await backendToUse(); if (backend === false || closed) return;
+      const backend = named || await backendToUse();
+      if (backend === false || closed) return;
       const unpaid = []; // slots nothing free could paint
       await Promise.all(ids.filter((id) => !runs.has(id)).map(async (id) => {
-        const c = concept(id); const was = Boolean(c.approved); const ctl = new AbortController(); runs.set(id, ctl); Object.assign(c, { busy: "generate", error: "", notice: "", approved: false }); render();
+        const c = concept(id);
+        const was = Boolean(c.approved);
+        const ctl = new AbortController();
+        runs.set(id, ctl);
+        Object.assign(c, { busy: "generate", error: "", notice: "", approved: false });
+        render();
         try {
           const r = await api("/api/v2/wizard/concept", { typeId: m.typeId, slotId: id, answers: { ...answersNow(), followUps: followUps() }, customPrompt: c.tweak || "", backend }, { signal: ctl.signal });
           Object.assign(c, { url: r.url, name: r.name, prompt: r.prompt || "", backend: r.backend, notice: r.notice || "", tweakOpen: false });
         } catch (e) { c.approved = was; if (!ctl.signal.aborted) { c.error = e.message; if (e.data?.code === "paid_confirm") unpaid.push(id); } } finally { if (runs.get(id) === ctl) runs.delete(id); c.busy = null; render(); }
       }));
       if (closed) return; // v2.8.4: a generator may have hit its limit just now, so the next click knows what is left
-      try { const r = await api("/api/v2/wizard/meta"); if (!closed && r?.image) { m.image = r.image; render(); } } catch { /* the old line stays */ }
+      try {
+        const r = await api("/api/v2/wizard/meta");
+        if (!closed && r?.image) {
+          m.image = r.image;
+          render();
+        }
+      } catch { /* the old line stays */ }
       const paid = named ? null : arr(m.image?.order).find((id) => PAID_BACKENDS.includes(id));
       if (!unpaid.length || !paid || closed) return;
       const yes = await confirmBox({ title: "Use a paid image service?", text: `The free generators could not make ${plural(unpaid.length, "picture")}. ${BACKEND_LABELS[paid]} can.`, ok: `Generate ${plural(unpaid.length, "picture")}`, danger: false, overlay: true });
@@ -237,79 +363,257 @@ export function createProjectWizard({ modal, confirmBox, toast, api, storage = g
       input.click();
     }
     async function useFile(id, file) {
-      const c = concept(id); if (c.busy || closed) return; const ctl = new AbortController(); runs.set(id, ctl); Object.assign(c, { busy: "upload", error: "", notice: "" }); render();
+      const c = concept(id);
+      if (c.busy || closed) return;
+      const ctl = new AbortController();
+      runs.set(id, ctl);
+      Object.assign(c, { busy: "upload", error: "", notice: "" });
+      render();
       try {
-        if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) throw new Error("Use a PNG, JPEG or WebP picture.");
+        if (!["image/png", "image/jpeg", "image/webp"].includes(file.type))
+          throw new Error("Use a PNG, JPEG or WebP picture.");
         const p = await prepareImageAttachment(file, { name: file.name });
         const r = await api("/api/v2/wizard/upload", { typeId: m.typeId, slotId: id, name: p.name, dataUrl: p.dataUrl }, { signal: ctl.signal });
         Object.assign(c, { url: r.url, name: r.name, prompt: "", backend: "upload", approved: true, tweakOpen: false }); // choosing a file is the approval
-      } catch (e) { if (!ctl.signal.aborted) c.error = e.message; } finally { if (runs.get(id) === ctl) runs.delete(id); c.busy = null; render(); }
+      } catch (e) {
+        if (!ctl.signal.aborted) c.error = e.message;
+      } finally {
+        if (runs.get(id) === ctl) runs.delete(id);
+        c.busy = null;
+        render();
+      }
     }
     async function toConcepts() {
-      if (m.checking) return; m.message = "";
-      if (!m.name.trim()) { m.message = "Give the project a name."; render(); focusOn('[data-text="name"]'); return; }
-      if (!m.parentDir.trim()) { m.message = "Choose the folder to create it in."; render(); focusOn('[data-text="parentDir"]'); return; }
-      m.checking = true; render();
-      try { const r = await api("/api/v2/wizard/check-target", { parentDir: m.parentDir.trim(), name: m.name.trim() }); if (!r?.ok) m.message = r?.error || "That folder cannot be used."; } catch (e) { m.message = e.message; }
-      m.checking = false; if (closed) return; if (!m.message) m.step = "concept"; render(); focusOn(m.message ? '[data-text="parentDir"]' : "[data-gen-all]:not([disabled]), [data-next]");
+      if (m.checking) return;
+      m.message = "";
+      if (!m.name.trim()) {
+        m.message = "Give the project a name.";
+        render();
+        focusOn('[data-text="name"]');
+        return;
+      }
+      if (!m.parentDir.trim()) {
+        m.message = "Choose the folder to create it in.";
+        render();
+        focusOn('[data-text="parentDir"]');
+        return;
+      }
+      m.checking = true;
+      render();
+      try {
+        const r = await api("/api/v2/wizard/check-target", { parentDir: m.parentDir.trim(), name: m.name.trim() });
+        if (!r?.ok) m.message = r?.error || "That folder cannot be used.";
+      } catch (e) {
+        m.message = e.message;
+      }
+      m.checking = false;
+      if (closed) return;
+      if (!m.message) m.step = "concept";
+      render();
+      focusOn(m.message ? '[data-text="parentDir"]' : "[data-gen-all]:not([disabled]), [data-next]");
     }
     async function build() {
-      if (m.building || runs.size) return; if (method.invalidate() || !method.ready()) { m.step = "method"; render(); return; }
-      m.step = "build"; m.building = true; m.buildError = ""; m.message = ""; render(); focusOn(".none");
+      if (m.building || runs.size) return;
+      if (method.invalidate() || !method.ready()) {
+        m.step = "method";
+        render();
+        return;
+      }
+      m.step = "build";
+      m.building = true;
+      m.buildError = "";
+      m.message = "";
+      render();
+      focusOn(".none");
       try {
-        m.result = await api("/api/v2/wizard/scaffold", { typeId: m.typeId, name: m.name.trim(), parentDir: m.parentDir.trim(), answers: answersNow(), followUps: followUps(), approvedConcepts: approvedNow(), method: method.scaffoldValue(), enableStudio: true }); m.step = "launch"; dropDraft();
+        m.result = await api("/api/v2/wizard/scaffold", { typeId: m.typeId, name: m.name.trim(), parentDir: m.parentDir.trim(), answers: answersNow(), followUps: followUps(), approvedConcepts: approvedNow(), method: method.scaffoldValue(), enableStudio: true });
+        m.step = "launch";
+        dropDraft();
       } catch (e) { m.buildError = e.message; if (e.data?.code === "method_approval_stale") { method.reset(e.message); m.buildError = ""; m.step = "method"; } }
       m.building = false;
-      if (m.result) { try { await onCreated(m.result); } catch { /* the sidebar catches up with the next refresh */ } if (closed) { toast(`${m.result.project?.name || "The project"} was created`, { ms: 2600 }); return; } }
-      render(); focusOn(m.result ? '[data-launch="open"]' : "[data-next]");
+      if (m.result) {
+        try { await onCreated(m.result); } catch { /* the sidebar catches up with the next refresh */ }
+        if (closed) {
+          toast(`${m.result.project?.name || "The project"} was created`, { ms: 2600 });
+          return;
+        }
+      }
+      render();
+      focusOn(m.result ? '[data-launch="open"]' : "[data-next]");
     }
-    async function launch(setup) { const r = m.result; finish(); await openProject(r, { setup }); }
+    async function launch(setup) {
+      const r = m.result;
+      finish();
+      await openProject(r, { setup });
+    }
 
     el.addEventListener("input", (e) => {
-      const t = e.target; m.message = ""; saveSoon();
-      if (t.dataset.text) { m[t.dataset.text] = t.value; return; }
-      if (t.dataset.tweakText) { concept(t.dataset.tweakText).tweak = t.value; return; }
-      if (t.dataset.own) { const was = Boolean(m.custom[t.dataset.own]); m.custom[t.dataset.own] = t.value; if (was !== Boolean(t.value) && !e.isComposing) render(); }
+      const t = e.target;
+      m.message = "";
+      saveSoon();
+      if (t.dataset.text) {
+        m[t.dataset.text] = t.value;
+        return;
+      }
+      if (t.dataset.tweakText) {
+        concept(t.dataset.tweakText).tweak = t.value;
+        return;
+      }
+      if (t.dataset.own) {
+        const was = Boolean(m.custom[t.dataset.own]);
+        m.custom[t.dataset.own] = t.value;
+        if (was !== Boolean(t.value) && !e.isComposing) render();
+      }
     });
     el.addEventListener("compositionend", () => render());
     el.addEventListener("click", async (e) => {
-      const at = (s) => e.target.closest(s); const val = (s, k) => at(s)?.dataset[k];
-      if (at("[data-zoom-close]")) { closeZoom(); return; }
-      if (at("[data-close]")) { tryClose(); return; }
-      if (at("[data-reload]")) { load(); return; }
-      if (at("[data-draft-open]")) { openDraft(); return; }
-      if (at("[data-draft-drop]")) { dropDraft(); render(); focusOn("[data-type]"); return; }
+      const at = (s) => e.target.closest(s);
+      const val = (s, k) => at(s)?.dataset[k];
+      if (at("[data-zoom-close]")) {
+        closeZoom();
+        return;
+      }
+      if (at("[data-close]")) {
+        tryClose();
+        return;
+      }
+      if (at("[data-reload]")) {
+        load();
+        return;
+      }
+      if (at("[data-draft-open]")) {
+        openDraft();
+        return;
+      }
+      if (at("[data-draft-drop]")) {
+        dropDraft();
+        render();
+        focusOn("[data-type]");
+        return;
+      }
       if (m.step === "method" && method.click(e)) return;
       const ty = val("[data-type]", "type");
       if (ty) {
-        if (ty !== m.typeId) { asking?.abort(); asking = null; for (const r of runs.values()) r.abort(); runs.clear(); method.reset(); Object.assign(m, { typeId: ty, type: m.types.find((x) => x.id === ty), answers: {}, custom: {}, questions: [], replies: {}, askNote: "", asking: false, concepts: {} }); }
-        render(); return;
+        if (ty !== m.typeId) {
+          asking?.abort();
+          asking = null;
+          for (const r of runs.values()) r.abort();
+          runs.clear();
+          method.reset();
+          Object.assign(m, { typeId: ty, type: m.types.find((x) => x.id === ty), answers: {}, custom: {}, questions: [], replies: {}, askNote: "", asking: false, concepts: {} });
+        }
+        render();
+        return;
       }
       const ch = at("[data-chip]");
       if (ch) {
-        const f = m.type.fields.find((x) => x.id === ch.dataset.chip); const o = f.options[Number(ch.dataset.opt)]; const cur = m.answers[f.id];
+        const f = m.type.fields.find((x) => x.id === ch.dataset.chip);
+        const o = f.options[Number(ch.dataset.opt)];
+        const cur = m.answers[f.id];
         if (f.multi) m.answers[f.id] = arr(cur).includes(o) ? cur.filter((x) => x !== o) : [...arr(cur), o];
-        else { const off = cur === o && !m.custom[f.id]; m.custom[f.id] = ""; if (off) delete m.answers[f.id]; else m.answers[f.id] = o; }
-        render(); return;
-      }
-      const qb = at("[data-q]"); if (qb) { const q = m.questions[Number(qb.dataset.q)]; const o = q.options[Number(qb.dataset.opt)]; if (m.replies[q.id] === o) delete m.replies[q.id]; else m.replies[q.id] = o; render(); return; }
-      if (at("[data-ask]")) { ask(); return; }
-      if (at("[data-browse]")) { try { const d = await pickFolder("Choose where to create the project"); if (typeof d === "string" && d && !closed) { m.parentDir = d; m.message = ""; render(); } } catch (err) { m.message = `Folder picker: ${err?.message || err}`; render(); } return; }
-      if (at("[data-gen-all]")) { generate(arr(m.type.conceptSlots).map((s) => s.id).filter((id) => !m.concepts[id]?.url && !m.concepts[id]?.busy)); return; }
-      const gen = val("[data-gen]", "gen") || val("[data-reroll]", "reroll") || val("[data-tweak-go]", "tweakGo"); if (gen) { generate([gen]); return; }
-      const stop = val("[data-cancel]", "cancel"); if (stop) { runs.get(stop)?.abort(); return; }
-      const yes = val("[data-approve]", "approve"); if (yes) { concept(yes).approved = !concept(yes).approved; render(); return; }
-      const tw = val("[data-tweak]", "tweak"); if (tw) { const c = concept(tw); c.tweakOpen = !c.tweakOpen; render(); if (c.tweakOpen) focusOn(`[data-tweak-text="${tw}"]`); return; }
-      const up = val("[data-upload]", "upload"); if (up) { upload(up); return; }
-      const z = val("[data-zoom]", "zoom"); if (z) { m.zoom = { id: z, url: m.concepts[z]?.url || arr(m.result?.referencesCopied).find((r) => r.slotId === z)?.url, label: slotOf(z)?.label || "Picture" }; render(); focusOn("button[data-zoom-close]"); return; }
-      if (at("[data-back]")) { m.message = ""; m.buildError = ""; method.cancel(); m.step = WIZARD_STEPS[Math.max(0, stepAt(m.step) - 1)].id; render(); focusOn(".pw-foot .btn.primary"); return; }
-      if (at("[data-next]")) {
-        m.message = "";
-        if (m.step === "type" && m.type) { m.step = "design"; render(); focusOn('[data-text="name"]'); } else if (m.step === "design") toConcepts();
-        else if (m.step === "concept" && !runs.size) { m.step = "method"; method.enter(); render(); } else if (m.step === "method" && method.ready()) { m.step = "build"; render(); focusOn("[data-next]"); } else if (m.step === "build") build();
+        else {
+          const off = cur === o && !m.custom[f.id];
+          m.custom[f.id] = "";
+          if (off) delete m.answers[f.id]; else m.answers[f.id] = o;
+        }
+        render();
         return;
       }
-      const go = val("[data-launch]", "launch"); if (go) launch(go === "setup");
+      const qb = at("[data-q]");
+      if (qb) {
+        const q = m.questions[Number(qb.dataset.q)];
+        const o = q.options[Number(qb.dataset.opt)];
+        if (m.replies[q.id] === o) delete m.replies[q.id]; else m.replies[q.id] = o;
+        render();
+        return;
+      }
+      if (at("[data-ask]")) {
+        ask();
+        return;
+      }
+      if (at("[data-browse]")) {
+        try {
+          const d = await pickFolder("Choose where to create the project");
+          if (typeof d === "string" && d && !closed) {
+            m.parentDir = d;
+            m.message = "";
+            render();
+          }
+        } catch (err) {
+          m.message = `Folder picker: ${err?.message || err}`;
+          render();
+        }
+        return;
+      }
+      if (at("[data-gen-all]")) {
+        generate(arr(m.type.conceptSlots).map((s) => s.id).filter((id) => !m.concepts[id]?.url && !m.concepts[id]?.busy));
+        return;
+      }
+      const gen = val("[data-gen]", "gen") || val("[data-reroll]", "reroll") || val("[data-tweak-go]", "tweakGo");
+      if (gen) {
+        generate([gen]);
+        return;
+      }
+      const stop = val("[data-cancel]", "cancel");
+      if (stop) {
+        runs.get(stop)?.abort();
+        return;
+      }
+      const yes = val("[data-approve]", "approve");
+      if (yes) {
+        concept(yes).approved = !concept(yes).approved;
+        render();
+        return;
+      }
+      const tw = val("[data-tweak]", "tweak");
+      if (tw) {
+        const c = concept(tw);
+        c.tweakOpen = !c.tweakOpen;
+        render();
+        if (c.tweakOpen) focusOn(`[data-tweak-text="${tw}"]`);
+        return;
+      }
+      const up = val("[data-upload]", "upload");
+      if (up) {
+        upload(up);
+        return;
+      }
+      const z = val("[data-zoom]", "zoom");
+      if (z) {
+        m.zoom = { id: z, url: m.concepts[z]?.url || arr(m.result?.referencesCopied).find((r) => r.slotId === z)?.url, label: slotOf(z)?.label || "Picture" };
+        render();
+        focusOn("button[data-zoom-close]");
+        return;
+      }
+      if (at("[data-back]")) {
+        m.message = "";
+        m.buildError = "";
+        method.cancel();
+        m.step = WIZARD_STEPS[Math.max(0, stepAt(m.step) - 1)].id;
+        render();
+        focusOn(".pw-foot .btn.primary");
+        return;
+      }
+      if (at("[data-next]")) {
+        m.message = "";
+        if (m.step === "type" && m.type) {
+          m.step = "design";
+          render();
+          focusOn('[data-text="name"]');
+        } else if (m.step === "design") toConcepts();
+        else if (m.step === "concept" && !runs.size) {
+          m.step = "method";
+          method.enter();
+          render();
+        } else if (m.step === "method" && method.ready()) {
+          m.step = "build";
+          render();
+          focusOn("[data-next]");
+        } else if (m.step === "build") build();
+        return;
+      }
+      const go = val("[data-launch]", "launch");
+      if (go) launch(go === "setup");
     });
     load();
     return true;

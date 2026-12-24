@@ -29,7 +29,13 @@ const MAX_LIST = 40;
 const MAX_CONTRACT_BYTES = 512 * 1024;
 
 const text = (v, max = 400) => typeof v === "string" && v.trim().length > 0 && v.length <= max;
-const deepFreeze = (v) => { if (v && typeof v === "object" && !Object.isFrozen(v)) { Object.freeze(v); Object.values(v).forEach(deepFreeze); } return v; };
+const deepFreeze = (v) => {
+  if (v && typeof v === "object" && !Object.isFrozen(v)) {
+    Object.freeze(v);
+    Object.values(v).forEach(deepFreeze);
+  }
+  return v;
+};
 
 // ------------------------------------------------------------------------------------------------ hashing
 
@@ -49,19 +55,35 @@ export function validateGlob(glob) {
   if (typeof glob !== "string" || !glob.trim()) return { ok: false, reason: "a path glob must be a text" };
   const g = glob.trim().replace(/\\/g, "/").replace(/^\.\//, "");
   if (g.length > 200) return { ok: false, reason: "a path glob is limited to 200 characters" };
-  if (g.startsWith("/") || /^[a-z]:/i.test(g)) return { ok: false, reason: `a path glob must be relative to the project: ${g.slice(0, 60)}` };
-  if (!/^[\p{L}\p{N}_ .\-/*?()&+,']+$/u.test(g)) return { ok: false, reason: `a path glob only takes names, / and the wildcards * ** ?: ${g.slice(0, 60)}` };
+  if (g.startsWith("/") || /^[a-z]:/i.test(g))
+    return { ok: false, reason: `a path glob must be relative to the project: ${g.slice(0, 60)}` };
+  if (!/^[\p{L}\p{N}_ .\-/*?()&+,']+$/u.test(g))
+    return { ok: false, reason: `a path glob only takes names, / and the wildcards * ** ?: ${g.slice(0, 60)}` };
   const segs = g.split("/");
-  if (segs.some((s) => !s || s === "." || s === "..")) return { ok: false, reason: `a path glob must not contain empty, . or .. parts: ${g.slice(0, 60)}` };
-  if (segs.some((s) => s.includes("**") && s !== "**") || (g.match(/\*/g) || []).length > 12) return { ok: false, reason: `** must be a path part of its own: ${g.slice(0, 60)}` };
+  if (segs.some((s) => !s || s === "." || s === ".."))
+    return { ok: false, reason: `a path glob must not contain empty, . or .. parts: ${g.slice(0, 60)}` };
+  if (segs.some((s) => s.includes("**") && s !== "**") || (g.match(/\*/g) || []).length > 12)
+    return { ok: false, reason: `** must be a path part of its own: ${g.slice(0, 60)}` };
   return { ok: true, glob: g };
 }
 
 /** One path part against * and ?, in linear steps: no regular expression, so no slow pattern exists. */
 function partMatches(name, pat) {
-  let i = 0; let j = 0; let star = -1; let back = 0;
+  let i = 0;
+  let j = 0;
+  let star = -1;
+  let back = 0;
   while (i < name.length) {
-    if (j < pat.length && pat[j] === "*") { star = j++; back = i; } else if (j < pat.length && (pat[j] === "?" || pat[j] === name[i])) { i++; j++; } else if (star >= 0) { j = star + 1; i = ++back; } else return false;
+    if (j < pat.length && pat[j] === "*") {
+      star = j++;
+      back = i;
+    } else if (j < pat.length && (pat[j] === "?" || pat[j] === name[i])) {
+      i++;
+      j++;
+    } else if (star >= 0) {
+      j = star + 1;
+      i = ++back;
+    } else return false;
   }
   while (pat[j] === "*") j++;
   return j === pat.length;
@@ -72,11 +94,17 @@ export function matchesGlob(file, glob) {
   const pats = String(glob ?? "").toLowerCase().split("/").filter(Boolean);
   if (!parts.length || !pats.length) return false;
   let reach = new Set([0]); // positions in pats that the parts read so far can stand at
-  const spread = (set) => { for (const p of set) if (pats[p] === "**") set.add(p + 1); return set; };
+  const spread = (set) => {
+    for (const p of set) if (pats[p] === "**") set.add(p + 1);
+    return set;
+  };
   spread(reach);
   for (const part of parts) {
     const next = new Set();
-    for (const p of reach) { if (p >= pats.length) continue; if (pats[p] === "**") next.add(p); else if (partMatches(part, pats[p])) next.add(p + 1); }
+    for (const p of reach) {
+      if (p >= pats.length) continue;
+      if (pats[p] === "**") next.add(p); else if (partMatches(part, pats[p])) next.add(p + 1);
+    }
     if (reach.has(pats.length)) next.add(pats.length); // the glob named a folder above this file
     reach = spread(next);
     if (!reach.size) return false;
@@ -147,98 +175,178 @@ const SCOPE_KEYS = ["paths", "pillarId", "obligationIds", "taskTypes"];
 const DETECTOR_KEYS = ["id", "literals", "globs", "extensions", "tier"];
 
 function checkScope(scope, where, out) {
-  if (!isObj(scope)) { out.push(`${where}: scope must name folders, a pillar or obligations`); return; }
+  if (!isObj(scope)) {
+    out.push(`${where}: scope must name folders, a pillar or obligations`);
+    return;
+  }
   const extra = Object.keys(scope).find((k) => !SCOPE_KEYS.includes(k));
   if (extra) out.push(`${where}: unknown scope field "${extra.slice(0, 40)}"`);
   const paths = arr(scope.paths);
   for (const p of paths) { const g = validateGlob(p); if (!g.ok) out.push(`${where}: ${g.reason}`); else if (catchAll(g.glob)) out.push(`${where}: project-wide scope is not allowed ("${g.glob}")`); }
-  if (!paths.length && !text(scope.pillarId, 64) && !arr(scope.obligationIds).length) out.push(`${where}: project-wide scope is not allowed; name folders, a pillar or obligations`);
+  if (!paths.length && !text(scope.pillarId, 64) && !arr(scope.obligationIds).length)
+    out.push(`${where}: project-wide scope is not allowed; name folders, a pillar or obligations`);
 }
 
 function checkException(x, where, out, { builtin }) {
-  if (!isObj(x)) { out.push(`${where}: an exception must be an object`); return; }
+  if (!isObj(x)) {
+    out.push(`${where}: an exception must be an object`);
+    return;
+  }
   for (const f of EXCEPTION_FIELDS) { const v = x[f]; if (v == null || (typeof v === "string" && !v.trim()) || (Array.isArray(v) && !v.length) || (isObj(v) && !Object.keys(v).length)) out.push(`${where}: missing ${f}`); }
   const p = typeof x.predicateId === "string" && Object.hasOwn(PREDICATES, x.predicateId) ? PREDICATES[x.predicateId] : null;
-  if (x.predicateId != null && !p) out.push(`${where}: unknown predicateId "${String(x.predicateId).slice(0, 60)}" (only the server's own predicates count)`);
-  if (x.grantedBy != null && !GRANTED_BY.includes(x.grantedBy)) out.push(`${where}: grantedBy must be ${GRANTED_BY.join(", ")}`);
-  else if (p && x.grantedBy != null && !p.grantedBy.includes(x.grantedBy)) out.push(`${where}: ${p.id} can only be granted by ${p.grantedBy.join(" or ")}`);
-  if (x.ceiling != null && !VERDICTS.includes(x.ceiling)) out.push(`${where}: ceiling must be one of ${VERDICTS.join(", ")}`);
-  else if (p && x.ceiling != null && VERDICTS.indexOf(x.ceiling) > VERDICTS.indexOf(p.maxCeiling)) out.push(`${where}: ceiling ${x.ceiling} is above what ${p.id} allows (${p.maxCeiling})`);
-  if (p && x.recordedAs != null && x.recordedAs !== p.recordedAs) out.push(`${where}: ${p.id} is recorded as "${p.recordedAs}"`);
+  if (x.predicateId != null && !p)
+    out.push(`${where}: unknown predicateId "${String(x.predicateId).slice(0, 60)}" (only the server's own predicates count)`);
+  if (x.grantedBy != null && !GRANTED_BY.includes(x.grantedBy))
+    out.push(`${where}: grantedBy must be ${GRANTED_BY.join(", ")}`);
+  else if (p && x.grantedBy != null && !p.grantedBy.includes(x.grantedBy))
+    out.push(`${where}: ${p.id} can only be granted by ${p.grantedBy.join(" or ")}`);
+  if (x.ceiling != null && !VERDICTS.includes(x.ceiling))
+    out.push(`${where}: ceiling must be one of ${VERDICTS.join(", ")}`);
+  else if (p && x.ceiling != null && VERDICTS.indexOf(x.ceiling) > VERDICTS.indexOf(p.maxCeiling))
+    out.push(`${where}: ceiling ${x.ceiling} is above what ${p.id} allows (${p.maxCeiling})`);
+  if (p && x.recordedAs != null && x.recordedAs !== p.recordedAs)
+    out.push(`${where}: ${p.id} is recorded as "${p.recordedAs}"`);
   const events = Array.isArray(x.expires) ? x.expires : typeof x.expires === "string" ? [x.expires] : [];
-  if (x.expires != null && (!events.length || events.some((e) => !EXPIRY_EVENTS.includes(e)))) out.push(`${where}: expires must be one or more of ${EXPIRY_EVENTS.join(", ")}`);
+  if (x.expires != null && (!events.length || events.some((e) => !EXPIRY_EVENTS.includes(e))))
+    out.push(`${where}: expires must be one or more of ${EXPIRY_EVENTS.join(", ")}`);
   if (!builtin && x.scope != null) checkScope(x.scope, where, out);
 }
 
 function checkDetector(d, where, out) {
-  if (!isObj(d)) { out.push(`${where}: a detector must be an object with a curated id`); return; }
+  if (!isObj(d)) {
+    out.push(`${where}: a detector must be an object with a curated id`);
+    return;
+  }
   const extra = Object.keys(d).filter((k) => !DETECTOR_KEYS.includes(k));
-  if (extra.length) out.push(`${where}: a detector takes no "${extra[0].slice(0, 40)}": patterns and code are never part of a contract`);
+  if (extra.length)
+    out.push(`${where}: a detector takes no "${extra[0].slice(0, 40)}": patterns and code are never part of a contract`);
   const def = typeof d.id === "string" && Object.hasOwn(DETECTORS, d.id) ? DETECTORS[d.id] : null;
-  if (!def) { out.push(`${where}: unknown detector "${String(d.id).slice(0, 60)}"`); return; }
+  if (!def) {
+    out.push(`${where}: unknown detector "${String(d.id).slice(0, 60)}"`);
+    return;
+  }
   for (const k of def.needs) if (!arr(d[k]).length) out.push(`${where}: ${d.id} needs ${k}`);
-  for (const k of ["literals", "globs", "extensions"]) { if (d[k] != null && !Array.isArray(d[k])) out.push(`${where}: ${k} must be a list`); if (arr(d[k]).length > MAX_LIST) out.push(`${where}: at most ${MAX_LIST} ${k}`); }
+  for (const k of ["literals", "globs", "extensions"]) {
+    if (d[k] != null && !Array.isArray(d[k])) out.push(`${where}: ${k} must be a list`);
+    if (arr(d[k]).length > MAX_LIST) out.push(`${where}: at most ${MAX_LIST} ${k}`);
+  }
   // eslint-disable-next-line no-control-regex
-  for (const l of arr(d.literals)) if (!text(l, MAX_LITERAL_CHARS) || l.trim().length < 3 || /[\u0000-\u001f]/.test(l) || /^\/.*\/[a-z]*$/i.test(l) || /\\[bdswBDSW]|\.\*|\.\+|\(\?|\[\^/.test(l)) out.push(`${where}: a literal is 3 to ${MAX_LITERAL_CHARS} plain characters, never a pattern: ${String(l).slice(0, 40)}`);
-  for (const g of arr(d.globs)) { const r = validateGlob(g); if (!r.ok) out.push(`${where}: ${r.reason}`); }
-  for (const e of arr(d.extensions)) if (typeof e !== "string" || !/^\.[a-z0-9]{1,10}$/i.test(e)) out.push(`${where}: an extension looks like ".svg"`);
+  for (const l of arr(d.literals))
+    if (!text(l, MAX_LITERAL_CHARS) || l.trim().length < 3 || /[\u0000-\u001f]/.test(l) || /^\/.*\/[a-z]*$/i.test(l) || /\\[bdswBDSW]|\.\*|\.\+|\(\?|\[\^/.test(l))
+      out.push(`${where}: a literal is 3 to ${MAX_LITERAL_CHARS} plain characters, never a pattern: ${String(l).slice(0, 40)}`);
+  for (const g of arr(d.globs)) {
+    const r = validateGlob(g);
+    if (!r.ok) out.push(`${where}: ${r.reason}`);
+  }
+  for (const e of arr(d.extensions))
+    if (typeof e !== "string" || !/^\.[a-z0-9]{1,10}$/i.test(e)) out.push(`${where}: an extension looks like ".svg"`);
   if (d.tier != null && !def.tiers.includes(d.tier)) out.push(`${where}: tier must be ${def.tiers.join(" or ")}`);
 }
 
-const ids = (list, what, out) => { const seen = new Set(); for (const x of list) { const id = isObj(x) ? x.id : null; if (typeof id !== "string" || !OBLIGATION_ID_RE.test(id)) out.push(`${what}: every entry needs a plain id`); else if (seen.has(id)) out.push(`${what}: "${id}" is used twice`); else seen.add(id); } return seen; };
-const relFile = (f) => { const g = validateGlob(f); return g.ok && !/[*?]/.test(g.glob); };
+const ids = (list, what, out) => {
+  const seen = new Set();
+  for (const x of list) {
+    const id = isObj(x) ? x.id : null;
+    if (typeof id !== "string" || !OBLIGATION_ID_RE.test(id)) out.push(`${what}: every entry needs a plain id`);
+    else if (seen.has(id)) out.push(`${what}: "${id}" is used twice`);
+    else seen.add(id);
+  }
+  return seen;
+};
+const relFile = (f) => {
+  const g = validateGlob(f);
+  return g.ok && !/[*?]/.test(g.glob);
+};
 
 /** A capture the server builds itself: the contract only gives names and small numbers, never a command. Godot records in the project's own size. */
 const ADAPTER_KEYS = { godot: ["adapter", "fps", "frames", "scene", "project"], web: ["adapter", "url", "width", "height"] };
 function checkAdapter(c, at, out) {
   const keys = Object.hasOwn(ADAPTER_KEYS, String(c.adapter)) ? ADAPTER_KEYS[c.adapter] : null;
-  if (!keys) { out.push(`${at}: capture.adapter must be "godot", "web" or "command"`); return; }
-  const extra = Object.keys(c).find((k) => !keys.includes(k)); if (extra) out.push(`${at}: a ${c.adapter} capture takes no "${extra.slice(0, 40)}"`);
-  for (const [k, lo, hi] of [["width", 16, 3840], ["height", 16, 2160], ["fps", 1, 60], ["frames", 2, 600]]) if (c[k] != null && (!Number.isInteger(c[k]) || c[k] < lo || c[k] > hi)) out.push(`${at}: capture.${k} must be a whole number from ${lo} to ${hi}`);
-  for (const k of ["scene", "project"]) if (c[k] != null && !relFile(c[k])) out.push(`${at}: capture.${k} must be a plain path inside the project`);
-  if (c.adapter === "web") { let u = null; try { u = new URL(c.url); } catch { /* named below */ } if (!u || !["http:", "https:"].includes(u.protocol) || u.username || u.password) out.push(`${at}: capture.url must be a normal web address`); }
+  if (!keys) {
+    out.push(`${at}: capture.adapter must be "godot", "web" or "command"`);
+    return;
+  }
+  const extra = Object.keys(c).find((k) => !keys.includes(k));
+  if (extra) out.push(`${at}: a ${c.adapter} capture takes no "${extra.slice(0, 40)}"`);
+  for (const [k, lo, hi] of [["width", 16, 3840], ["height", 16, 2160], ["fps", 1, 60], ["frames", 2, 600]])
+    if (c[k] != null && (!Number.isInteger(c[k]) || c[k] < lo || c[k] > hi))
+      out.push(`${at}: capture.${k} must be a whole number from ${lo} to ${hi}`);
+  for (const k of ["scene", "project"])
+    if (c[k] != null && !relFile(c[k])) out.push(`${at}: capture.${k} must be a plain path inside the project`);
+  if (c.adapter === "web") {
+    let u = null;
+    try { u = new URL(c.url); } catch { /* named below */ }
+    if (!u || !["http:", "https:"].includes(u.protocol) || u.username || u.password)
+      out.push(`${at}: capture.url must be a normal web address`);
+  }
 }
 
 /** Problems with a contract in plain words. -> { ok, errors } */
 export function validateContract(contract) {
   const out = [];
   if (!isObj(contract)) return { ok: false, errors: ["the contract must be an object"] };
-  let size = 0; try { size = JSON.stringify(contract).length; } catch { return { ok: false, errors: ["the contract must be plain data"] }; }
+  let size = 0;
+  try {
+    size = JSON.stringify(contract).length;
+  } catch {
+    return { ok: false, errors: ["the contract must be plain data"] };
+  }
   if (size > MAX_CONTRACT_BYTES) return { ok: false, errors: ["the contract is too large"] };
   if (contract.schemaVersion !== METHODS_SCHEMA_VERSION) out.push(`schemaVersion must be ${METHODS_SCHEMA_VERSION}`);
   if (!["resolved", "unresolved"].includes(contract.status)) out.push('status must be "resolved" or "unresolved"');
-  for (const k of ["pillars", "rules", "obligations", "checks"]) if (contract[k] != null && !Array.isArray(contract[k])) out.push(`${k} must be a list`);
-  const pillars = arr(contract.pillars); const obligations = arr(contract.obligations); const rules = arr(contract.rules);
+  for (const k of ["pillars", "rules", "obligations", "checks"])
+    if (contract[k] != null && !Array.isArray(contract[k])) out.push(`${k} must be a list`);
+  const pillars = arr(contract.pillars);
+  const obligations = arr(contract.obligations);
+  const rules = arr(contract.rules);
   if (!pillars.length) out.push("at least one pillar (a hard part that must be proven) is required");
-  const pillarIds = ids(pillars, "pillars", out); const obligationIds = ids(obligations, "obligations", out);
+  const pillarIds = ids(pillars, "pillars", out);
+  const obligationIds = ids(obligations, "obligations", out);
 
   for (const p of pillars.filter(isObj)) {
     const at = `pillar ${String(p.id).slice(0, 64)}`;
     if (!text(p.title, 200)) out.push(`${at}: a title is required`);
     if (p.visual != null && typeof p.visual !== "boolean") out.push(`${at}: visual must be true or false`);
     if (p.hasMotion != null && typeof p.hasMotion !== "boolean") out.push(`${at}: hasMotion must be true or false`);
-    if (p.references != null && (!Array.isArray(p.references) || p.references.length > 6 || p.references.some((f) => !relFile(f)))) out.push(`${at}: references must be up to 6 picture files inside the project`);
+    if (p.references != null && (!Array.isArray(p.references) || p.references.length > 6 || p.references.some((f) => !relFile(f))))
+      out.push(`${at}: references must be up to 6 picture files inside the project`);
     const candidates = ids(arr(p.candidates), `${at} candidates`, out);
-    if (p.methodId != null && !candidates.has(p.methodId)) out.push(`${at}: the chosen method must be one of its candidates`);
+    if (p.methodId != null && !candidates.has(p.methodId))
+      out.push(`${at}: the chosen method must be one of its candidates`);
     if (contract.status === "resolved" && !p.methodId) out.push(`${at}: a resolved contract needs a chosen method`);
-    const observables = arr(p.observables); ids(observables, `${at} observables`, out);
-    for (const o of observables.filter(isObj)) { if (!text(o.text, 600)) out.push(`${at}: observable ${o.id} needs a text`); if (!["must", "should"].includes(o.level)) out.push(`${at}: observable ${o.id} must be "must" or "should"`); }
+    const observables = arr(p.observables);
+    ids(observables, `${at} observables`, out);
+    for (const o of observables.filter(isObj)) {
+      if (!text(o.text, 600)) out.push(`${at}: observable ${o.id} needs a text`);
+      if (!["must", "should"].includes(o.level)) out.push(`${at}: observable ${o.id} must be "must" or "should"`);
+    }
     if (!observables.some((o) => o?.level === "must")) out.push(`${at}: at least one "must" observable is required`);
     const proof = p.proof;
     if (proof != null && !isObj(proof)) out.push(`${at}: proof must be an object`);
     else if (proof) {
-      for (const [k, cap] of [["maxLaunches", PROOF_LIMITS.maxLaunches], ["maxNewAssets", PROOF_LIMITS.maxNewAssets]]) if (proof[k] != null && (!Number.isInteger(proof[k]) || proof[k] < 0 || proof[k] > cap)) out.push(`${at}: proof.${k} must be a whole number up to ${cap}`);
-      for (const g of arr(proof.paths)) { const r = validateGlob(g); if (!r.ok) out.push(`${at}: ${r.reason}`); }
+      for (const [k, cap] of [["maxLaunches", PROOF_LIMITS.maxLaunches], ["maxNewAssets", PROOF_LIMITS.maxNewAssets]])
+        if (proof[k] != null && (!Number.isInteger(proof[k]) || proof[k] < 0 || proof[k] > cap))
+          out.push(`${at}: proof.${k} must be a whole number up to ${cap}`);
+      for (const g of arr(proof.paths)) {
+        const r = validateGlob(g);
+        if (!r.ok) out.push(`${at}: ${r.reason}`);
+      }
       if (proof.capture != null) {
         const { adapter = "command", output, width, height, ...cmd } = isObj(proof.capture) ? proof.capture : {};
         if (adapter !== "command") checkAdapter(proof.capture, at, out);
         else {
           const v = validateCaptureCommand(cmd, { resolve: false }); if (!v.ok) out.push(`${at}: capture: ${v.reason}`);
-          if (!relFile(output) || !Number.isInteger(width) || !Number.isInteger(height) || width < 16 || height < 16) out.push(`${at}: capture needs an output file in the project, a width and a height`);
+          if (!relFile(output) || !Number.isInteger(width) || !Number.isInteger(height) || width < 16 || height < 16)
+            out.push(`${at}: capture needs an output file in the project, a width and a height`);
         }
       }
-      for (const [name, c] of [["check", proof.check], ...(isObj(proof.persistence) ? [["persistence.write", proof.persistence.write], ["persistence.read", proof.persistence.read]] : [])]) if (c != null || name !== "check") { const v = validateVerifierCommand(c, { resolve: false }); if (!v.ok) out.push(`${at}: proof.${name}: ${v.reason}`); }
-      if (proof.persistence != null && !text(proof.persistence?.expect, 200)) out.push(`${at}: proof.persistence needs the text that must be found again (expect)`);
+      for (const [name, c] of [["check", proof.check], ...(isObj(proof.persistence) ? [["persistence.write", proof.persistence.write], ["persistence.read", proof.persistence.read]] : [])])
+        if (c != null || name !== "check") {
+          const v = validateVerifierCommand(c, { resolve: false });
+          if (!v.ok) out.push(`${at}: proof.${name}: ${v.reason}`);
+        }
+      if (proof.persistence != null && !text(proof.persistence?.expect, 200))
+        out.push(`${at}: proof.persistence needs the text that must be found again (expect)`);
     }
   }
 
@@ -249,12 +357,16 @@ export function validateContract(contract) {
     if (o.required != null && typeof o.required !== "boolean") out.push(`${at}: required must be true or false`);
     if (arr(o.files).some((f) => !relFile(f))) out.push(`${at}: files must be plain paths inside the project`);
     if (o.state === "final" && !arr(o.files).length) out.push(`${at}: a final obligation names its files`);
-    for (const g of arr(o.consumers)) { const r = validateGlob(g); if (!r.ok) out.push(`${at}: ${r.reason}`); }
+    for (const g of arr(o.consumers)) {
+      const r = validateGlob(g);
+      if (!r.ok) out.push(`${at}: ${r.reason}`);
+    }
   }
 
   const ruleIds = ids(rules, "rules", out);
   for (const r of rules.filter(isObj)) {
-    const at = `rule ${String(r.id).slice(0, 64)}`; const own = BUILTIN_BY_ID.get(r.id) || null;
+    const at = `rule ${String(r.id).slice(0, 64)}`;
+    const own = BUILTIN_BY_ID.get(r.id) || null;
     if (/^MTH-/i.test(String(r.id)) && !own) out.push(`${at}: MTH ids belong to Hivemind's own rules`);
     if (!text(r.title, 300)) out.push(`${at}: a title is required`);
     if (!["rule", "ban"].includes(r.type)) out.push(`${at}: type must be "rule" or "ban"`);
@@ -264,7 +376,12 @@ export function validateContract(contract) {
     const builtin = Boolean(own) && canonicalJson(own) === canonicalJson(r);
     r.exceptions.forEach((x, i) => checkException(x, `${at}, exception ${isObj(x) && x.id ? x.id : i + 1}`, out, { builtin }));
     if (own && !builtin) out.push(`${at}: a built-in rule cannot be changed`);
-    for (const x of r.exceptions.filter(isObj)) if (!builtin && isObj(x.scope)) { if (x.scope.pillarId != null && !pillarIds.has(x.scope.pillarId)) out.push(`${at}: exception ${x.id} names an unknown pillar`); for (const id of arr(x.scope.obligationIds)) if (!obligationIds.has(id)) out.push(`${at}: exception ${x.id} names an unknown obligation`); }
+    for (const x of r.exceptions.filter(isObj)) if (!builtin && isObj(x.scope)) {
+      if (x.scope.pillarId != null && !pillarIds.has(x.scope.pillarId))
+        out.push(`${at}: exception ${x.id} names an unknown pillar`);
+      for (const id of arr(x.scope.obligationIds))
+        if (!obligationIds.has(id)) out.push(`${at}: exception ${x.id} names an unknown obligation`);
+    }
     if (r.detector != null) checkDetector(r.detector, at, out);
     else if (r.enforcedBy === "detector" && !own) out.push(`${at}: a rule enforced by a detector needs one`);
     if (r.pillarId != null && !pillarIds.has(r.pillarId)) out.push(`${at}: unknown pillar`);
@@ -272,11 +389,14 @@ export function validateContract(contract) {
   const lost = BUILTIN_METHOD_RULES.filter((r) => !ruleIds.has(r.id)).map((r) => r.id);
   if (lost.length) out.push(`the built-in rules ${lost.join(", ")} are missing`);
 
-  const checks = arr(contract.checks); ids(checks, "checks", out);
+  const checks = arr(contract.checks);
+  ids(checks, "checks", out);
   for (const c of checks.filter(isObj)) {
     if (!text(c.label, 80)) out.push(`check ${c.id}: a label is required`);
-    const v = validateVerifierCommand(c.command, { resolve: false }); if (!v.ok) out.push(`check ${c.id}: ${v.reason}`);
-    if (c.mandatory != null && typeof c.mandatory !== "boolean") out.push(`check ${c.id}: mandatory must be true or false`);
+    const v = validateVerifierCommand(c.command, { resolve: false });
+    if (!v.ok) out.push(`check ${c.id}: ${v.reason}`);
+    if (c.mandatory != null && typeof c.mandatory !== "boolean")
+      out.push(`check ${c.id}: mandatory must be true or false`);
   }
   return { ok: out.length === 0, errors: [...new Set(out)] };
 }
@@ -287,7 +407,8 @@ export function validateContract(contract) {
  */
 export function canonicalContract(draft, { revision = null } = {}) {
   const d = isObj(draft) ? structuredClone(draft) : {};
-  const given = arr(d.rules); const have = new Set(given.map((r) => r?.id));
+  const given = arr(d.rules);
+  const have = new Set(given.map((r) => r?.id));
   return {
     ...d, schemaVersion: d.schemaVersion ?? METHODS_SCHEMA_VERSION, status: d.status ?? (arr(d.pillars).every((p) => p?.methodId) ? "resolved" : "unresolved"),
     ...(revision ? { revision } : {}), pillars: arr(d.pillars), obligations: arr(d.obligations), checks: arr(d.checks),
@@ -303,7 +424,8 @@ const line = (v, max = 300) => String(v ?? "").replace(/\s+/g, " ").replace(/[`|
 /** The three files of docs/production for one contract, always the same bytes for the same contract. -> { [path]: text } */
 export function renderExports(contract) {
   const hash = hashContract(contract);
-  const pillars = arr(contract.pillars); const obligations = arr(contract.obligations);
+  const pillars = arr(contract.pillars);
+  const obligations = arr(contract.obligations);
   const rules = arr(contract.rules).filter((r) => !BUILTIN_BY_ID.has(r.id));
   const md = [
     "# Production methods", "", `Revision ${contract.revision ?? "?"} · ${contract.status} · ${hash.slice(0, 12)}`, "",
@@ -318,7 +440,8 @@ export function renderExports(contract) {
 /** Write the export into a project folder (each file through a temporary one). Returns the written paths. */
 export function writeExports(projectDir, contract) {
   const files = renderExports(contract);
-  const dir = path.join(projectDir, EXPORT_DIR); fs.mkdirSync(dir, { recursive: true });
+  const dir = path.join(projectDir, EXPORT_DIR);
+  fs.mkdirSync(dir, { recursive: true });
   const back = path.relative(fs.realpathSync.native(projectDir), fs.realpathSync.native(dir));
   if (back.startsWith("..") || path.isAbsolute(back)) throw new Error(`${EXPORT_DIR} leads out of the project folder`);
   for (const [rel, body] of Object.entries(files)) { const abs = path.join(projectDir, rel); const tmp = `${abs}.${process.pid}.tmp`; fs.writeFileSync(tmp, body); fs.renameSync(tmp, abs); }
@@ -326,8 +449,17 @@ export function writeExports(projectDir, contract) {
 }
 
 const diskHash = (projectDir) => {
-  let raw; try { raw = fs.readFileSync(path.join(projectDir, EXPORT_FILES.methods), "utf8"); } catch (e) { return { missing: e?.code === "ENOENT", hash: null }; }
-  try { return { missing: false, hash: hashContract(JSON.parse(raw)) }; } catch { return { missing: false, hash: null }; } // unreadable = changed
+  let raw;
+  try {
+    raw = fs.readFileSync(path.join(projectDir, EXPORT_FILES.methods), "utf8");
+  } catch (e) {
+    return { missing: e?.code === "ENOENT", hash: null };
+  }
+  try {
+    return { missing: false, hash: hashContract(JSON.parse(raw)) };
+  } catch {
+    return { missing: false, hash: null };
+  } // unreadable = changed
 };
 /**
  * Does docs/production/methods.json still say what the database says? dbRevision: { contractHash } of the active revision.
@@ -345,7 +477,9 @@ export function checkExportDrift(projectDir, dbRevision) {
 }
 /** The exported files that are byte for byte what the server wrote (a merge may ignore exactly these). */
 export function untouchedExports(projectDir, contract) {
-  const read = (rel) => { try { return fs.readFileSync(path.join(projectDir, rel), "utf8").replace(/\r\n/g, "\n"); } catch { return null; } };
+  const read = (rel) => {
+    try { return fs.readFileSync(path.join(projectDir, rel), "utf8").replace(/\r\n/g, "\n"); } catch { return null; }
+  };
   return Object.entries(renderExports(contract)).filter(([rel, body]) => read(rel) === body).map(([rel]) => rel);
 }
 
@@ -356,7 +490,10 @@ export const BASELINE_FILE = `${EXPORT_DIR}/baseline.json`;
  * a contract of this project (hashes: the contract hashes the database knows; a method switch leaves the older one in the file).
  */
 export function serverWrittenFiles(projectDir, contract, hashes = []) {
-  let base = null; try { base = JSON.parse(fs.readFileSync(path.join(projectDir, BASELINE_FILE), "utf8"))?.contractHash; } catch { /* none, or unreadable: not ours */ }
+  let base = null;
+  try {
+    base = JSON.parse(fs.readFileSync(path.join(projectDir, BASELINE_FILE), "utf8"))?.contractHash;
+  } catch { /* none, or unreadable: not ours */ }
   return [...untouchedExports(projectDir, contract), ...(typeof base === "string" && hashes.includes(base) ? [BASELINE_FILE] : [])];
 }
 
@@ -366,7 +503,8 @@ export function serverWrittenFiles(projectDir, contract, hashes = []) {
  */
 export function productionFilesOf(projectDir, contract, hashes = []) {
   const files = renderExports(contract);
-  if (serverWrittenFiles(projectDir, contract, hashes).includes(BASELINE_FILE)) files[BASELINE_FILE] = fs.readFileSync(path.join(projectDir, BASELINE_FILE));
+  if (serverWrittenFiles(projectDir, contract, hashes).includes(BASELINE_FILE))
+    files[BASELINE_FILE] = fs.readFileSync(path.join(projectDir, BASELINE_FILE));
   return files;
 }
 
@@ -376,7 +514,8 @@ export function productionFilesOf(projectDir, contract, hashes = []) {
 export function renderRoleCard(contract, deptKey = null, activeGrants = []) {
   if (!isObj(contract)) return "";
   const mine = (x) => !arr(x?.deptKeys).length || !deptKey || arr(x.deptKeys).some((k) => String(k).toLowerCase() === String(deptKey).toLowerCase());
-  const pillars = arr(contract.pillars).filter(mine); const pillarIds = new Set(pillars.map((p) => p.id));
+  const pillars = arr(contract.pillars).filter(mine);
+  const pillarIds = new Set(pillars.map((p) => p.id));
   const obligations = arr(contract.obligations).filter((o) => pillarIds.has(o.pillarId) && o.state !== "final");
   const bans = arr(contract.rules).filter((r) => !BUILTIN_BY_ID.has(r.id) && mine(r));
   const where = (s) => [arr(s?.paths).join(", "), s?.pillarId ? `pillar ${s.pillarId}` : "", arr(s?.obligationIds).join(", ")].filter(Boolean).join("; ");

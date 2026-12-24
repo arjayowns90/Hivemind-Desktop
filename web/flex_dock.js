@@ -44,7 +44,8 @@ export const TIGHT_PX = 250;
 export const HORIZONTAL = Object.freeze({ minWidth: 340, maxHeight: 210, minRatio: 1.75 });
 /** Pure: the data attributes for a pane of `width` x `height` CSS px. */
 export function paneShape(width, height, { narrow = NARROW_PX, tight = TIGHT_PX } = {}) {
-  const w = Number(width) || 0; const h = Number(height) || 0;
+  const w = Number(width) || 0;
+  const h = Number(height) || 0;
   return {
     narrow: w > 0 && w < narrow,
     tight: w > 0 && w < tight,
@@ -65,8 +66,10 @@ export const TOPBAR_SHAPE = Object.freeze({ narrow: 1020, tight: 760 });
 const shapeObserver = typeof ResizeObserver === "function"
   ? new ResizeObserver((entries) => {
     for (const e of entries) {
-      const el = e.target; const box = e.contentBoxSize?.[0];
-      const w = box ? box.inlineSize : e.contentRect.width; const h = box ? box.blockSize : e.contentRect.height;
+      const el = e.target;
+      const box = e.contentBoxSize?.[0];
+      const w = box ? box.inlineSize : e.contentRect.width;
+      const h = box ? box.blockSize : e.contentRect.height;
       applyPaneShape(el, w, h, el.classList.contains("topbar") ? TOPBAR_SHAPE : undefined);
     }
   })
@@ -74,7 +77,9 @@ const shapeObserver = typeof ResizeObserver === "function"
 /** Keep `el`'s responsive data attributes in sync with its size (used for the top bar; panes are observed on render). */
 export function observeShape(el) { if (el && shapeObserver) { shapeObserver.observe(el); const r = el.getBoundingClientRect(); applyPaneShape(el, r.width, r.height, el.classList.contains("topbar") ? TOPBAR_SHAPE : undefined); } }
 export const SCROLLERS = ".chat-scroll, .term-out, .diff-view, .file-list, .stream, .models, .bees, #threadList";
-const reducedMotion = () => { try { return matchMedia("(prefers-reduced-motion: reduce)").matches; } catch { return false; } };
+const reducedMotion = () => {
+  try { return matchMedia("(prefers-reduced-motion: reduce)").matches; } catch { return false; }
+};
 
 /**
  * Pure: merge edge tabs that sit on the same kind of edge within `gap` px of each other (mergeEdgeTabs).
@@ -128,7 +133,11 @@ function seenSpan(cell, row, o) {
 /** Pure: the tooltip of an edge tab: "Show X (then Y, Z)". */
 export const edgeTabLabel = (names) => `Show ${names[0]}${names.length > 1 ? ` (then ${names.slice(1).join(", ")})` : ""}`;
 /** Pure: insertion slot among tab midpoints (`mids` in strip order) for pointer coordinate `x`. */
-export const insertSlot = (mids, x) => { let k = 0; while (k < mids.length && x > mids[k]) k++; return k; };
+export const insertSlot = (mids, x) => {
+  let k = 0;
+  while (k < mids.length && x > mids[k]) k++;
+  return k;
+};
 
 /**
  * createDock(root, {
@@ -188,7 +197,11 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   function elFor(id) {
     if (!els.has(id) && isChatPane(id) && createPanel) {
       const el = createPanel(id);
-      if (el) { el.dataset.panel = id; store.appendChild(el); els.set(id, el); }
+      if (el) {
+        el.dataset.panel = id;
+        store.appendChild(el);
+        els.set(id, el);
+      }
     }
     return els.get(id) || null;
   }
@@ -196,7 +209,8 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   const titleFor = (id) => titles[id] || titleOf?.(id) || panelTitle(id);
 
   function park() {
-    for (const { el, parent, next } of extraHomes.values()) if (el.parentElement !== parent) parent.insertBefore(el, next && next.parentElement === parent ? next : null);
+    for (const { el, parent, next } of extraHomes.values())
+      if (el.parentElement !== parent) parent.insertBefore(el, next && next.parentElement === parent ? next : null);
     for (const [id, el] of els) {
       if (el.parentElement === store) continue;
       const body = el.parentElement;
@@ -206,9 +220,12 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     }
   }
   function restoreScroll(id, body) {
-    const memo = scrollMemo.get(id); if (!memo) return;
+    const memo = scrollMemo.get(id);
+    if (!memo) return;
     body.scrollTop = memo.body;
-    [...els.get(id).querySelectorAll(SCROLLERS)].forEach((x, i) => { if (memo.inner[i] != null) x.scrollTop = memo.inner[i]; });
+    [...els.get(id).querySelectorAll(SCROLLERS)].forEach((x, i) => {
+      if (memo.inner[i] != null) x.scrollTop = memo.inner[i];
+    });
   }
 
   function buildPane(node, { withCommands = false, path = [], parentDir = null } = {}) {
@@ -216,7 +233,8 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     pane.dataset.active = node.active;
     pane.dataset.path = JSON.stringify(path);
     if (!fixedTree && isMergedStage(node)) pane.dataset.stage = "merged"; // switched from the top-bar tabs: no inner tab bar
-    else if (!fixedTree && node.panels.length === 1 && STAGE_PANELS.includes(node.active)) pane.dataset.stage = "solo"; // permanent rule: stage panels never show a redundant .dock-head tab strip; drag their own top bar to move/redock
+    else if (!fixedTree && node.panels.length === 1 && STAGE_PANELS.includes(node.active))
+      pane.dataset.stage = "solo"; // permanent rule: stage panels never show a redundant .dock-head tab strip; drag their own top bar to move/redock
     else if (!fixedTree && node.panels.length === 1 && isSidebarModule(node.active)) pane.dataset.module = "1"; // v1.3.12 Concept 2: self-contained tab-free right-sidebar docked module (Left Sidebar "threads" untouched)
     if (withCommands) pane.dataset.attached = COMMANDS_PANEL;
     if (node.rail && parentDir === "row") pane.dataset.rail = node.rail;
@@ -229,7 +247,9 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     const strip = div("dock-tabs");
     for (const p of node.panels) {
       const b = document.createElement("button");
-      b.type = "button"; b.className = `dock-tab${p === node.active ? " on" : ""}`; b.dataset.panel = p;
+      b.type = "button";
+      b.className = `dock-tab${p === node.active ? " on" : ""}`;
+      b.dataset.panel = p;
       b.title = `${titleFor(p)} — drag to dock anywhere`;
       b.innerHTML = `<span class="grip" aria-hidden="true"></span><span class="t">${esc(titleFor(p))}</span>${fixedTree || p === "chat" ? "" : `<span class="x" data-close="${esc(p)}" title="${isSidebarPanel(p) ? `Dock ${esc(titleFor(p))} shut (sidebars never close)` : `Close ${esc(titleFor(p))} (re-open from the Layout menu)`}">×</span>`}`; // v1.3.24: Chat has no ×; a sidebar × docks it
       strip.appendChild(b);
@@ -258,7 +278,9 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   /** A collapsed stack: one 26 px strip with its title; a click expands it back to its saved size. */
   function buildStrip(node, path, parentDir) {
     const pane = div("dock-pane dock-strip");
-    pane.dataset.active = node.active; pane.dataset.path = JSON.stringify(path); pane.dataset.collapsed = "1";
+    pane.dataset.active = node.active;
+    pane.dataset.path = JSON.stringify(path);
+    pane.dataset.collapsed = "1";
     pane.dataset.axis = parentDir === "row" ? "v" : "h";
     const names = node.panels.map(titleFor).join(" · ");
     pane.innerHTML = `<button type="button" class="dock-strip-btn" data-expand="${esc(node.active)}" title="Expand ${esc(names)}" aria-label="Expand ${esc(names)}"><span class="t">${esc(names)}</span></button>`;
@@ -268,7 +290,9 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   function build(node, path, restore, o = {}) {
     if (node.type === "tabs") {
       if (node.collapsed && path.length && !fixedTree) return buildStrip(node, path, o.parentDir);
-      const r = buildPane(node, { ...o, path }); restore.push(r); return r.pane;
+      const r = buildPane(node, { ...o, path });
+      restore.push(r);
+      return r.pane;
     }
     // only open children are drawn; docked ones get an edge tab (drawEdges)
     const vis = node.children.map((c, i) => ({ c, i })).filter(({ c }) => isOpenNode(c));
@@ -281,12 +305,14 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       else groups.push({ idx: [i], child: c, path: [...path, i] });
     }
     if (groups.length === 1 && vis.length === node.children.length) { // e.g. the default stage column: Commands (attached) + Chat stack -> just the Chat pane
-      const g = groups[0]; if (g.withCommands) attached = true;
+      const g = groups[0];
+      if (g.withCommands) attached = true;
       return build(g.child, g.path, restore, { withCommands: g.withCommands, parentDir: o.parentDir });
     }
     const box = div(`dock-split ${node.type}`);
     box.dataset.path = JSON.stringify(path);
-    let flexible = 0; const cells = [];
+    let flexible = 0;
+    const cells = [];
     groups.forEach((g, k) => {
       if (k) {
         const sp = div("dock-splitter"); sp.dataset.index = String(k); sp.setAttribute("role", "separator"); sp.setAttribute("aria-orientation", node.type === "row" ? "vertical" : "horizontal");
@@ -298,17 +324,30 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       const cell = div("dock-cell");
       cell.dataset.idx = JSON.stringify(g.idx);
       const ch = g.child;
-      if (ch.type === "tabs" && ch.collapsed && !fixedTree) { cell.style.flex = `0 0 ${COLLAPSED_PX}px`; cell.dataset.fixed = "collapsed"; }
-      else if (node.type === "row" && ch.type === "tabs" && ch.rail && canRail(ch)) { cell.style.flex = `0 0 ${railPx(ch.rail)}px`; cell.dataset.fixed = "rail"; }
-      else if (node.type === "col" && !g.withCommands && isRigidNode(ch) && !fixedTree) { cell.style.flex = `0 0 ${ch.px || COMMANDS_BOX_PX}px`; cell.dataset.fixed = "rigid"; }
-      else if (ch.px) { cell.style.flex = `0 1 ${ch.px}px`; cell.dataset.px = String(ch.px); }
-      else { cell.style.flex = `${g.idx.reduce((a, j) => a + node.sizes[j], 0)} 1 0px`; flexible++; }
+      if (ch.type === "tabs" && ch.collapsed && !fixedTree) {
+        cell.style.flex = `0 0 ${COLLAPSED_PX}px`;
+        cell.dataset.fixed = "collapsed";
+      } else if (node.type === "row" && ch.type === "tabs" && ch.rail && canRail(ch)) {
+        cell.style.flex = `0 0 ${railPx(ch.rail)}px`;
+        cell.dataset.fixed = "rail";
+      } else if (node.type === "col" && !g.withCommands && isRigidNode(ch) && !fixedTree) {
+        cell.style.flex = `0 0 ${ch.px || COMMANDS_BOX_PX}px`;
+        cell.dataset.fixed = "rigid";
+      } else if (ch.px) {
+        cell.style.flex = `0 1 ${ch.px}px`;
+        cell.dataset.px = String(ch.px);
+      } else {
+        cell.style.flex = `${g.idx.reduce((a, j) => a + node.sizes[j], 0)} 1 0px`;
+        flexible++;
+      }
       if (g.withCommands) attached = true;
       cell.appendChild(build(ch, g.path, restore, { withCommands: g.withCommands, parentDir: node.type }));
-      box.appendChild(cell); cells.push(cell);
+      box.appendChild(cell);
+      cells.push(cell);
     });
     if (!fixedTree) { // v1.3.24: docked runs before the first / after the last cell get a gutter on that outer side
-      const lead = dockedBetween(node, -1, groups[0].idx[0]); const tail = dockedBetween(node, groups[groups.length - 1].idx.slice(-1)[0], node.children.length);
+      const lead = dockedBetween(node, -1, groups[0].idx[0]);
+      const tail = dockedBetween(node, groups[groups.length - 1].idx.slice(-1)[0], node.children.length);
       if (lead) { box.dataset.edgeStart = String(lead); box.style.setProperty("--edge-start-w", `${edgeTabThick(lead)}px`); }
       if (tail) { box.dataset.edgeEnd = String(tail); box.style.setProperty("--edge-end-w", `${edgeTabThick(tail)}px`); }
     }
@@ -328,7 +367,8 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   /** v1.3.24: how many docked-shut (not open) children lie strictly between child indexes `a` and `b` (0 in a pop-out). */
   function dockedBetween(node, a, b) {
     if (fixedTree) return 0;
-    let n = 0; for (let i = a + 1; i < b; i++) if (!isOpenNode(node.children[i])) n++;
+    let n = 0;
+    for (let i = a + 1; i < b; i++) if (!isOpenNode(node.children[i])) n++;
     return n;
   }
   /** Tree sizes of a split from its rendered cells (a merged cell's grow is shared by its children pro rata). */
@@ -338,12 +378,20 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     const sizes = node ? [...node.sizes] : cells.map(() => 1);
     cells.forEach((c, k) => {
       if (grows[k] == null) return;
-      const idx = JSON.parse(c.dataset.idx || "[]"); const old = idx.reduce((a, j) => a + (sizes[j] || 0), 0) || 1;
+      const idx = JSON.parse(c.dataset.idx || "[]");
+      const old = idx.reduce((a, j) => a + (sizes[j] || 0), 0) || 1;
       for (const j of idx) sizes[j] = ((sizes[j] || old / idx.length) * grows[k]) / old;
     });
     return sizes;
   }
-  function nodeAtPath(p) { let n = tree; for (const i of p) { if (!n || n.type === "tabs") return null; n = n.children[i]; } return n || null; }
+  function nodeAtPath(p) {
+    let n = tree;
+    for (const i of p) {
+      if (!n || n.type === "tabs") return null;
+      n = n.children[i];
+    }
+    return n || null;
+  }
   /** Attach / detach the Commands strip in the chat composer's inline slot. */
   function placeInline() {
     if (!inlineSlot) return;
@@ -357,8 +405,12 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   function applyOpts() {
     const set = (k, v) => { if (v) root.style.setProperty(k, `${v}px`); else root.style.removeProperty(k); };
     set("--dock-gap", opts.gap); set("--dock-pad", opts.padding); set("--dock-radius", opts.radius); set("--head-h", opts.titleBarH);
-    root.toggleAttribute("data-gap", opts.gap > 0); root.toggleAttribute("data-radius", opts.radius > 0);
-    if (!fixedTree) { if (opts.topBarH) document.body.style.setProperty("--topbar-h", `${opts.topBarH}px`); else document.body.style.removeProperty("--topbar-h"); }
+    root.toggleAttribute("data-gap", opts.gap > 0);
+    root.toggleAttribute("data-radius", opts.radius > 0);
+    if (!fixedTree) {
+      if (opts.topBarH) document.body.style.setProperty("--topbar-h", `${opts.topBarH}px`);
+      else document.body.style.removeProperty("--topbar-h");
+    }
   }
 
   // ------------------------------------------------------------------ v1.2.18 temporary root sizes (Annotate focus)
@@ -366,7 +418,10 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   // room left). Never committed, so the saved layout on disk stays intact; dropped on a profile switch or once the user
   // drags a root-level line (their drag then commits normally from what they see).
   let temp = null;
-  const rootBox = () => { const b = root.firstElementChild; return b?.classList?.contains("dock-split") && b.dataset.path === "[]" ? b : null; };
+  const rootBox = () => {
+    const b = root.firstElementChild;
+    return b?.classList?.contains("dock-split") && b.dataset.path === "[]" ? b : null;
+  };
   const rootCells = (box) => (box ? [...box.children].filter((c) => c.classList.contains("dock-cell")) : []);
   function applyTemp() {
     if (!temp) return false;
@@ -375,17 +430,22 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     for (const cell of cells) {
       const idx = JSON.parse(cell.dataset.idx || "[]");
       const w = idx.length === 1 ? temp.widths[idx[0]] : null;
-      if (!cell.dataset.temp) { cell.dataset.flex0 = cell.style.flex; cell.dataset.temp = "1"; }
+      if (!cell.dataset.temp) {
+        cell.dataset.flex0 = cell.style.flex;
+        cell.dataset.temp = "1";
+      }
       cell.style.flex = Number.isFinite(w) && w > 0 ? `0 0 ${Math.round(w)}px` : "1 1 0px";
     }
     return cells.length > 0;
   }
   function forgetTemp({ restore = true } = {}) {
-    const had = Boolean(temp); temp = null;
+    const had = Boolean(temp);
+    temp = null;
     for (const cell of rootCells(rootBox())) {
       if (!cell.dataset.temp) continue;
       if (restore) cell.style.flex = cell.dataset.flex0 || "";
-      delete cell.dataset.temp; delete cell.dataset.flex0;
+      delete cell.dataset.temp;
+      delete cell.dataset.flex0;
     }
     return had;
   }
@@ -393,7 +453,10 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   function render() {
     // v1.2.3: a re-render mid divider-drag (SSE layout push, profile switch...) ends the drag cleanly first, so no
     // stale pointer listeners, body resize classes or Escape handler outlive the splitter they belonged to.
-    if (resizing) { try { resizing.cancel(); } catch { /* already gone */ } resizing = null; }
+    if (resizing) {
+      try { resizing.cancel(); } catch { /* already gone */ }
+      resizing = null;
+    }
     tree = fixedTree || activeTree(getLayout());
     opts = fixedTree ? { ...DEFAULT_PROFILE_OPTS } : profileOptions(getLayout());
     root.classList.toggle("locked", locked());
@@ -417,9 +480,12 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     const next = new Set(visiblePanels(tree).filter((p) => fixedTree || !popped.has(p)));
     if (attached && !next.has("chat")) next.delete(COMMANDS_PANEL); // the inline strip lives inside the Chat panel
     const changed = [];
-    for (const p of new Set([...PANEL_IDS, ...els.keys(), ...visible, ...next])) if (visible.has(p) !== next.has(p)) changed.push([p, next.has(p)]);
+    for (const p of new Set([...PANEL_IDS, ...els.keys(), ...visible, ...next]))
+      if (visible.has(p) !== next.has(p)) changed.push([p, next.has(p)]);
     visible = next;
-    for (const [p, on] of changed) { try { onVisibility?.(p, on); } catch (e) { console.warn("[dock] visibility", p, e); } }
+    for (const [p, on] of changed) {
+      try { onVisibility?.(p, on); } catch (e) { console.warn("[dock] visibility", p, e); }
+    }
     try { onRender?.(); } catch (e) { console.warn("[dock] onRender", e); }
   }
 
@@ -432,12 +498,16 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     if (!rr.width || !rr.height) return;
     const items = [];
     for (const box of root.querySelectorAll(".dock-split")) {
-      const path = JSON.parse(box.dataset.path); const node = nodeAtPath(path);
+      const path = JSON.parse(box.dataset.path);
+      const node = nodeAtPath(path);
       if (!node || node.type === "tabs") continue;
-      const row = node.type === "row"; const br = box.getBoundingClientRect();
+      const row = node.type === "row";
+      const br = box.getBoundingClientRect();
       const kids = [...box.children];
       const cellOf = new Map();
-      kids.forEach((c) => { if (c.classList.contains("dock-cell")) for (const i of JSON.parse(c.dataset.idx)) cellOf.set(i, c); });
+      kids.forEach((c) => {
+        if (c.classList.contains("dock-cell")) for (const i of JSON.parse(c.dataset.idx)) cellOf.set(i, c);
+      });
       const emit = (run, prev, next) => {
         const o = row ? rr.left : rr.top;
         const anchor = edgeRunAnchor({ row, prev: prev && seenSpan(prev, row, o), next: next && seenSpan(next, row, o), boxStart: (row ? br.left : br.top) - o, boxEnd: (row ? br.right : br.bottom) - o });
@@ -449,10 +519,14 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
         const side = anchor.side;
         items.push({ dir: node.type, side, arrow: anchor.arrow, pos, cross, crossLen, sp, entries: order.map((i) => ({ path: [...path, i], name: listPanels(node.children[i]).map(titleFor).join(" + "), dockedAt: Number(node.children[i].dockedAt) || 0 })) });
       };
-      let run = []; let prev = null;
+      let run = [];
+      let prev = null;
       node.children.forEach((c, i) => {
-        if (cellOf.has(i)) { if (run.length) emit(run, prev, cellOf.get(i)); run = []; prev = cellOf.get(i); }
-        else if (!isOpenNode(c)) run.push(i);
+        if (cellOf.has(i)) {
+          if (run.length) emit(run, prev, cellOf.get(i));
+          run = [];
+          prev = cellOf.get(i);
+        } else if (!isOpenNode(c)) run.push(i);
       });
       if (run.length) emit(run, prev, null);
     }
@@ -469,12 +543,14 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       b.dataset.side = side;
       b.dataset.paths = JSON.stringify(entries.map((e) => e.path));
       const label = edgeTabLabel(entries.map((e) => e.name));
-      b.title = label; b.setAttribute("aria-label", label);
+      b.title = label;
+      b.setAttribute("aria-label", label);
       if (count > 1) b.dataset.count = String(count);
       const arrow = it.arrow || side;
       const arrowSide = arrow === "mid-v" ? "left" : arrow === "mid-h" ? "top" : arrow;
       b.innerHTML = chevronSvg(count, arrowSide);
-      const w = row ? thick : len; const h = row ? len : thick;
+      const w = row ? thick : len;
+      const h = row ? len : thick;
       // v1.3.24: flush on the docked run's OWN edge (its split box side, or the middle of the line's reserved gutter),
       // never the root edge of an unrelated box and never centred over pane content
       const left = row ? edgeTabOffset(side, it.pos, w) : it.cross - w / 2;
@@ -495,7 +571,8 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     const paths = JSON.parse(b.dataset.paths || "[]");
     if (!paths.length) return;
     const n = nodeAtPath(paths[0]);
-    if (apply({ kind: "open", path: paths[0] }, { animate: n ? listPanels(n)[0] : null })) notify?.(`${n ? listPanels(n).map(titleFor).join(" + ") : "Panel"} re-opened`);
+    if (apply({ kind: "open", path: paths[0] }, { animate: n ? listPanels(n)[0] : null }))
+      notify?.(`${n ? listPanels(n).map(titleFor).join(" + ") : "Panel"} re-opened`);
   }
 
   // ------------------------------------------------------------------ apply + undo
@@ -503,10 +580,19 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   function apply(op, { render: rerender = true, chip, animate = null } = {}) {
     const before = getLayout();
     const r = applyLayoutOp(before, op);
-    if (r.reason === "locked") { notify?.("Layout is locked — unlock it (padlock) to rearrange panels"); return false; }
-    if (r.reason === "last panel" && (op.kind === "dock" || op.kind === "resize" || op.kind === "remove")) { notify?.("At least one pane always stays open"); return false; }
+    if (r.reason === "locked") {
+      notify?.("Layout is locked — unlock it (padlock) to rearrange panels");
+      return false;
+    }
+    if (r.reason === "last panel" && (op.kind === "dock" || op.kind === "resize" || op.kind === "remove")) {
+      notify?.("At least one pane always stays open");
+      return false;
+    }
     if (r.reason === "chat stays open") { notify?.("Chat always stays open on the Chat tab — split other panes in beside it"); return false; }
-    if (r.reason === "limit") { notify?.("That drop would nest the layout too deeply (max 8 levels / 12 panes per split)"); return false; }
+    if (r.reason === "limit") {
+      notify?.("That drop would nest the layout too deeply (max 8 levels / 12 panes per split)");
+      return false;
+    }
     if (!r.changed) return false;
     // v1.2.18: a manual drag of a root-level line ends the temporary Annotate sizes (the drag commits what is on screen)
     if (temp && (op.kind === "resize" || op.kind === "sizes") && Array.isArray(op.path) && !op.path.length) forgetTemp({ restore: false });
@@ -522,25 +608,40 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     }
     return true;
   }
-  const chipEl = div("dock-undo"); chipEl.hidden = true; chipEl.setAttribute("role", "status");
+  const chipEl = div("dock-undo");
+  chipEl.hidden = true;
+  chipEl.setAttribute("role", "status");
   chipEl.innerHTML = `<span class="du-t"></span><button type="button" data-undo>Undo</button><kbd>Ctrl+Z</kbd>`;
   let chipT = 0;
   function showUndoChip(text) {
     if (fixedTree) return;
     chipEl.querySelector(".du-t").textContent = text;
-    chipEl.hidden = false; clearTimeout(chipT); chipT = setTimeout(() => { chipEl.hidden = true; }, UNDO_CHIP_MS);
+    chipEl.hidden = false;
+    clearTimeout(chipT);
+    chipT = setTimeout(() => { chipEl.hidden = true; }, UNDO_CHIP_MS);
   }
   chipEl.addEventListener("click", (e) => { if (e.target.closest("[data-undo]")) undo(); });
   function undo() {
     if (fixedTree) return false;
-    if (getLayout()?.locked) { notify?.("Layout is locked — unlock it to undo layout changes"); return false; }
+    if (getLayout()?.locked) {
+      notify?.("Layout is locked — unlock it to undo layout changes");
+      return false;
+    }
     const { stack, layout: snap } = popUndo(undoStack);
-    if (!snap) { notify?.("Nothing to undo"); return false; }
+    if (!snap) {
+      notify?.("Nothing to undo");
+      return false;
+    }
     // Only the active profile's tree / options come back; every saved profile (and the profile list) stays as it is.
     const restored = restoreProfileSnapshot(getLayout(), snap);
-    if (!restored) { undoStack = []; notify?.("Nothing to undo"); return false; } // profile switched / removed since
+    if (!restored) {
+      undoStack = [];
+      notify?.("Nothing to undo");
+      return false;
+    } // profile switched / removed since
     undoStack = stack;
-    commit({ ...restored, locked: false }, { render: true }); render();
+    commit({ ...restored, locked: false }, { render: true });
+    render();
     chipEl.hidden = true;
     notify?.("Layout change undone");
     return true;
@@ -548,27 +649,50 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
 
   // ------------------------------------------------------------------ clicks
   root.addEventListener("click", (e) => {
-    if (suppressClick) { suppressClick = false; return; }
+    if (suppressClick) {
+      suppressClick = false;
+      return;
+    }
     const et = e.target.closest(".dock-edge-tab");
-    if (et) { openEdgeTab(et); return; }
+    if (et) {
+      openEdgeTab(et);
+      return;
+    }
     const ex = e.target.closest("[data-expand]");
-    if (ex) { apply({ kind: "collapse", panel: ex.dataset.expand, on: false }, { chip: null, animate: ex.dataset.expand }); return; }
+    if (ex) {
+      apply({ kind: "collapse", panel: ex.dataset.expand, on: false }, { chip: null, animate: ex.dataset.expand });
+      return;
+    }
     const close = e.target.closest("[data-close]");
-    if (close) { e.stopPropagation(); apply({ kind: "remove", panel: close.dataset.close }); return; }
+    if (close) {
+      e.stopPropagation();
+      apply({ kind: "remove", panel: close.dataset.close });
+      return;
+    }
     const pop = e.target.closest("[data-popout]");
-    if (pop) { onPopout?.(pop.dataset.popout); return; }
+    if (pop) {
+      onPopout?.(pop.dataset.popout);
+      return;
+    }
     const re = e.target.closest("[data-redock]");
-    if (re) { onRedock?.(re.dataset.redock); return; }
+    if (re) {
+      onRedock?.(re.dataset.redock);
+      return;
+    }
     const tab = e.target.closest(".dock-tab");
     if (tab && !fixedTree) apply({ kind: "activate", panel: tab.dataset.panel });
   });
 
   // ------------------------------------------------------------------ drag a panel (pointer events: works in WebView2)
-  let drag = null; let suppressClick = false;
-  const overlay = div("dock-drop"); overlay.hidden = true; overlay.innerHTML = `<span class="dz-label"></span>`;
+  let drag = null;
+  let suppressClick = false;
+  const overlay = div("dock-drop");
+  overlay.hidden = true;
+  overlay.innerHTML = `<span class="dz-label"></span>`;
   const compass = div("dock-compass"); compass.hidden = true;
   compass.innerHTML = ["top", "left", "center", "right", "bottom"].map((z) => `<i data-z="${z}" title="${ZONE_LABELS[z]}"></i>`).join("");
-  const ghost = div("dock-ghost"); ghost.hidden = true;
+  const ghost = div("dock-ghost");
+  ghost.hidden = true;
   const marker = div("dock-tab-marker"); marker.hidden = true;
   document.body.append(overlay, compass, ghost, marker, chipEl);
 
@@ -576,7 +700,8 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   function dropLabel(h, id) {
     if (!h) return "";
     if (h.kind === "reorder" || h.kind === "bar") return "Reorder tab";
-    if (h.target === ROOT_TARGET) return `Dock ${h.zone[0].toUpperCase()}${h.zone.slice(1)} · along the whole ${h.zone}`;
+    if (h.target === ROOT_TARGET)
+      return `Dock ${h.zone[0].toUpperCase()}${h.zone.slice(1)} · along the whole ${h.zone}`;
     const t = titleFor(h.target);
     if (h.zone === "center") return h.target === id ? "(no change)" : h.stack ? `Stack with ${t}` : `Swap with ${t}`;
     return `Dock ${SIDE[h.zone]} ${t}`;
@@ -585,9 +710,13 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     if (!isSidebarModule(id)) {
       for (const strip of root.querySelectorAll(".dock-pane:not([data-stage]):not([data-module]) .dock-tabs")) {
         const r = strip.getBoundingClientRect();
-        if (x < r.left || x > r.right || y < r.top - TAB_STRIP_SLOP.above || y > r.bottom + TAB_STRIP_SLOP.below) continue;
+        if (x < r.left || x > r.right || y < r.top - TAB_STRIP_SLOP.above || y > r.bottom + TAB_STRIP_SLOP.below)
+          continue;
         const tabs = [...strip.querySelectorAll(".dock-tab")];
-        const mids = tabs.map((t) => { const b = t.getBoundingClientRect(); return (b.left + b.right) / 2; });
+        const mids = tabs.map((t) => {
+          const b = t.getBoundingClientRect();
+          return (b.left + b.right) / 2;
+        });
         const slot = insertSlot(mids, x);
         const at = slot < tabs.length ? tabs[slot].getBoundingClientRect().left - 2 : (tabs.length ? tabs[tabs.length - 1].getBoundingClientRect().right + 1 : r.left);
         const pane = strip.closest(".dock-pane");
@@ -600,7 +729,10 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       if (!onBarReorder || x < r.left || x > r.right || y < r.top - 4 || y > r.bottom + 4) continue;
       const tabs = [...bar.querySelectorAll("[data-tab]")].filter((t) => !t.hidden);
       if (!tabs.some((t) => t.dataset.tab === id)) return null;
-      const mids = tabs.map((t) => { const b = t.getBoundingClientRect(); return (b.left + b.right) / 2; });
+      const mids = tabs.map((t) => {
+        const b = t.getBoundingClientRect();
+        return (b.left + b.right) / 2;
+      });
       const slot = insertSlot(mids, x);
       const at = slot < tabs.length ? tabs[slot].getBoundingClientRect().left - 2 : tabs[tabs.length - 1].getBoundingClientRect().right + 1;
       return { kind: "bar", bar, slot, marker: { left: at, top: r.top + 4, height: r.height - 8 } };
@@ -647,13 +779,20 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   function showDrop(h, id) {
     marker.hidden = true;
     const ga = ghost.querySelector(".dg-a");
-    if (!h) { overlay.hidden = true; compass.hidden = true; if (ga) ga.textContent = ""; return; }
+    if (!h) {
+      overlay.hidden = true;
+      compass.hidden = true;
+      if (ga) ga.textContent = "";
+      return;
+    }
     const label = dropLabel(h, id);
     if (ga) ga.textContent = label ? `→ ${label}` : "";
     if (h.kind === "reorder" || h.kind === "bar") {
-      overlay.hidden = true; compass.hidden = true;
+      overlay.hidden = true;
+      compass.hidden = true;
       Object.assign(marker.style, { left: `${Math.round(h.marker.left)}px`, top: `${Math.round(h.marker.top)}px`, height: `${Math.round(h.marker.height)}px` });
-      marker.hidden = false; return;
+      marker.hidden = false;
+      return;
     }
     Object.assign(overlay.style, { left: `${h.rect.left + 3}px`, top: `${h.rect.top + 3}px`, width: `${Math.max(0, h.rect.width - 6)}px`, height: `${Math.max(0, h.rect.height - 6)}px` });
     overlay.dataset.zone = h.zone;
@@ -669,7 +808,10 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     } else compass.hidden = true;
   }
   function endDrag() {
-    overlay.hidden = true; compass.hidden = true; ghost.hidden = true; marker.hidden = true;
+    overlay.hidden = true;
+    compass.hidden = true;
+    ghost.hidden = true;
+    marker.hidden = true;
     document.body.classList.remove("dock-dragging");
     if (!resizing) clearResizeCursor(document); // v1.2.10: a panel move never leaves a stale divider cursor behind
     root.querySelectorAll(".dock-pane.drag-src").forEach((p) => p.classList.remove("drag-src"));
@@ -678,14 +820,19 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   function startVisual(id, x, y) {
     if (!resizing) clearResizeCursor(document); // v1.2.10: a stolen divider press must not keep its resize cursor
     document.body.classList.add("dock-dragging");
-    ghost.innerHTML = `<b></b><span class="dg-a"></span>`; ghost.querySelector("b").textContent = titleFor(id); ghost.hidden = false;
+    ghost.innerHTML = `<b></b><span class="dg-a"></span>`;
+    ghost.querySelector("b").textContent = titleFor(id);
+    ghost.hidden = false;
     Object.assign(ghost.style, { left: `${x + 12}px`, top: `${y + 10}px` });
     for (const p of root.querySelectorAll(".dock-pane")) if (p.dataset.active === id) p.classList.add("drag-src");
   }
   const chatPaneCount = () => listPanels(tree).filter(isChatPane).length;
   function draggable(id) {
     if (!isPanelId(id) || locked()) return false;
-    if (isChatPane(id) && !hasPanel(tree, id) && chatPaneCount() >= MAX_CHAT_PANES) { notify?.(`At most ${MAX_CHAT_PANES} chat-thread panes — close one first`); return false; }
+    if (isChatPane(id) && !hasPanel(tree, id) && chatPaneCount() >= MAX_CHAT_PANES) {
+      notify?.(`At most ${MAX_CHAT_PANES} chat-thread panes — close one first`);
+      return false;
+    }
     return true;
   }
 
@@ -716,15 +863,21 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     drag = { id, x0: e.clientX, y0: e.clientY, started: true, held: true, hit: null };
     startVisual(id, e.clientX, e.clientY);
     try { window.getSelection?.()?.removeAllRanges(); } catch { /* no selection */ }
-    drag.hit = hitTest(e.clientX, e.clientY, { shift: e.shiftKey, id }); showDrop(drag.hit, id);
+    drag.hit = hitTest(e.clientX, e.clientY, { shift: e.shiftKey, id });
+    showDrop(drag.hit, id);
     return true;
   }
   root.addEventListener("pointerdown", (e) => {
     if (e.button === 1 && !fixedTree) { // middle-click gestures (default Ctrl+middle-click: dock this pane closed; the Browser closes)
       const combo = gestureCombo(e, "MiddleClick");
       const sp = e.target.closest(".dock-splitter");
-      if (sp && root.contains(sp) && gestures?.divider?.[combo]) { e.preventDefault(); if (!locked() && !sp.dataset.fixed) runAction(gestures.divider[combo], { splitter: sp }); return; }
-      const pane = e.target.closest(".dock-pane"); if (!pane || !root.contains(pane)) return;
+      if (sp && root.contains(sp) && gestures?.divider?.[combo]) {
+        e.preventDefault();
+        if (!locked() && !sp.dataset.fixed) runAction(gestures.divider[combo], { splitter: sp });
+        return;
+      }
+      const pane = e.target.closest(".dock-pane");
+      if (!pane || !root.contains(pane)) return;
       const name = paneMiddleAction(pane.dataset.active, combo, { gestures, binds });
       if (!name) return;
       e.preventDefault();
@@ -733,16 +886,24 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     }
     if (e.button !== 0) return;
     const et = e.target.closest(".dock-edge-tab");
-    if (et) { const sp = edgeSplitters.get(et); if (sp && !locked()) edgePress = { et, sp, x0: e.clientX, y0: e.clientY, pointerId: e.pointerId }; return; }
+    if (et) {
+      const sp = edgeSplitters.get(et);
+      if (sp && !locked()) edgePress = { et, sp, x0: e.clientX, y0: e.clientY, pointerId: e.pointerId };
+      return;
+    }
     const sp = e.target.closest(".dock-splitter");
     if (sp && root.contains(sp)) { e.stopPropagation(); if (!locked() && !sp.dataset.fixed) startResize(e, sp); return; } // v1.2.10: never a pane drag
     const tab = e.target.closest(".dock-tab, [data-drag-panel]");
-    if (tab) { if (!e.target.closest("[data-close]")) beginDrag(tab.dataset.panel || tab.dataset.dragPanel, e, tab); return; }
+    if (tab) {
+      if (!e.target.closest("[data-close]")) beginDrag(tab.dataset.panel || tab.dataset.dragPanel, e, tab);
+      return;
+    }
     // v2.3 MNU-09: empty space of a grip-less strip (inline Commands row, fixed-height box head) picks up its panel; a plain
     // click on a real control inside it stays a click (body drag only captures the pointer once it really moves)
     const space = e.target.closest("[data-drag-space]");
     if (space && root.contains(space)) {
-      if (!fixedTree && !locked() && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.target.closest(DRAG_SPACE_SKIP)) beginDrag(space.dataset.dragSpace, e, space, { body: true });
+      if (!fixedTree && !locked() && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.target.closest(DRAG_SPACE_SKIP))
+        beginDrag(space.dataset.dragSpace, e, space, { body: true });
       return;
     }
     const pane = bodyDragPane(e); // v1.2.7 immediate click-and-drag on the slim label line / empty panel space
@@ -757,8 +918,10 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   // move / up listen on the window: a drag may start outside the dock (top-bar tabs) and its pointer is captured
   window.addEventListener("pointermove", (e) => {
     if (edgePress && Math.hypot(e.clientX - edgePress.x0, e.clientY - edgePress.y0) > CLICK_SLOP_PX) {
-      const p = edgePress; edgePress = null;
-      suppressClick = true; setTimeout(() => { suppressClick = false; }, 0);
+      const p = edgePress;
+      edgePress = null;
+      suppressClick = true;
+      setTimeout(() => { suppressClick = false; }, 0);
       startResize({ clientX: p.x0, clientY: p.y0, pointerId: p.pointerId }, p.sp);
       return;
     }
@@ -779,9 +942,13 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     const d = drag;
     endDrag();
     if (!d.started) return; // a plain click: handled by the click listener (activate)
-    suppressClick = true; setTimeout(() => { suppressClick = false; }, 0); // swallow only the click of THIS release
+    suppressClick = true;
+    setTimeout(() => { suppressClick = false; }, 0); // swallow only the click of THIS release
     if (d.body) { // a body drag's release click must not reach the panel's own handlers either
-      const stop = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+      const stop = (ev) => {
+        ev.stopPropagation();
+        ev.preventDefault();
+      };
       window.addEventListener("click", stop, { capture: true, once: true });
       setTimeout(() => window.removeEventListener("click", stop, { capture: true }), 0);
     }
@@ -800,16 +967,27 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   }
   function dropUnsafe(id, h) {
     if (!h) return;
-    if (h.kind === "reorder") { apply({ kind: "reorder", panel: id, target: h.target, slot: h.slot }); return; }
-    if (h.kind === "bar") { try { onBarReorder?.(h.bar, id, h.slot); } catch (err) { console.warn("[dock] bar reorder", err); } return; }
-    if (h.target === id && h.zone === "center") return;
-    if (h.zone === "center" && h.target !== ROOT_TARGET && findTabs(tree, h.target)?.node.panels.includes(id)) { apply({ kind: "activate", panel: id }); return; } // already stacked there
-    const attach = id === COMMANDS_PANEL && findTabs(tree, h.target)?.node.panels.includes("chat");
-    if (h.zone === "center" && !h.stack && !attach) { // center drop swaps the two panes (Shift = stack as tabs)
-      if (apply({ kind: "swap", panel: id, target: h.target }, { animate: id })) notify?.(`${titleFor(id)} ⇄ ${titleFor(h.target)}`);
+    if (h.kind === "reorder") {
+      apply({ kind: "reorder", panel: id, target: h.target, slot: h.slot });
       return;
     }
-    if (apply({ kind: "move", panel: id, target: h.target, zone: h.zone }, { animate: id })) notify?.(`${titleFor(id)} → ${h.target === ROOT_TARGET ? "dock edge" : titleFor(h.target)} · ${h.zone === "center" ? "Stack as Tab" : ZONE_LABELS[h.zone]}`);
+    if (h.kind === "bar") {
+      try { onBarReorder?.(h.bar, id, h.slot); } catch (err) { console.warn("[dock] bar reorder", err); }
+      return;
+    }
+    if (h.target === id && h.zone === "center") return;
+    if (h.zone === "center" && h.target !== ROOT_TARGET && findTabs(tree, h.target)?.node.panels.includes(id)) {
+      apply({ kind: "activate", panel: id });
+      return;
+    } // already stacked there
+    const attach = id === COMMANDS_PANEL && findTabs(tree, h.target)?.node.panels.includes("chat");
+    if (h.zone === "center" && !h.stack && !attach) { // center drop swaps the two panes (Shift = stack as tabs)
+      if (apply({ kind: "swap", panel: id, target: h.target }, { animate: id }))
+        notify?.(`${titleFor(id)} ⇄ ${titleFor(h.target)}`);
+      return;
+    }
+    if (apply({ kind: "move", panel: id, target: h.target, zone: h.zone }, { animate: id }))
+      notify?.(`${titleFor(id)} → ${h.target === ROOT_TARGET ? "dock edge" : titleFor(h.target)} · ${h.zone === "center" ? "Stack as Tab" : ZONE_LABELS[h.zone]}`);
   }
   window.addEventListener("pointerup", (e) => finish(e));
   window.addEventListener("pointercancel", (e) => finish(e, true));
@@ -819,25 +997,42 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   window.addEventListener("blur", () => { if (drag) { if (drag.started) lastDragEnd = performance.now(); endDrag(); } });
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && drag?.started && !drag.cancelled) { // cancel the drag; only ITS release click is swallowed (finish)
-      overlay.hidden = true; compass.hidden = true; ghost.hidden = true; marker.hidden = true;
+      overlay.hidden = true;
+      compass.hidden = true;
+      ghost.hidden = true;
+      marker.hidden = true;
       document.body.classList.remove("dock-dragging");
       root.querySelectorAll(".dock-pane.drag-src").forEach((p) => p.classList.remove("drag-src"));
       drag.cancelled = true; lastDragEnd = performance.now();
       return;
     }
-    if (e.key === "Shift" && drag?.started && drag.hit?.zone === "center") { drag.hit.stack = true; showDrop(drag.hit, drag.id); }
+    if (e.key === "Shift" && drag?.started && drag.hit?.zone === "center") {
+      drag.hit.stack = true;
+      showDrop(drag.hit, drag.id);
+    }
   });
-  window.addEventListener("keyup", (e) => { if (e.key === "Shift" && drag?.started && drag.hit?.zone === "center") { drag.hit.stack = false; showDrop(drag.hit, drag.id); } });
+  window.addEventListener("keyup", (e) => {
+    if (e.key === "Shift" && drag?.started && drag.hit?.zone === "center") {
+      drag.hit.stack = false;
+      showDrop(drag.hit, drag.id);
+    }
+  });
 
   // ------------------------------------------------------------------ splitters (push-through, dock at 24 px, rails, snap, catch)
   function splitInfo(box) {
-    const path = JSON.parse(box.dataset.path); const node = nodeAtPath(path);
-    const dir = box.classList.contains("row") ? "row" : "col"; const axis = dir === "row" ? "w" : "h";
+    const path = JSON.parse(box.dataset.path);
+    const node = nodeAtPath(path);
+    const dir = box.classList.contains("row") ? "row" : "col";
+    const axis = dir === "row" ? "w" : "h";
     const cells = [...box.children].filter((c) => c.classList.contains("dock-cell"));
     const z = cssZoom(box);
-    const len = (el) => { const r = el.getBoundingClientRect(); return (dir === "row" ? r.width : r.height) / z; };
+    const len = (el) => {
+      const r = el.getBoundingClientRect();
+      return (dir === "row" ? r.width : r.height) / z;
+    };
     const kids = cells.map((c) => {
-      const idx = JSON.parse(c.dataset.idx); const tn = node?.children[idx[idx.length - 1]];
+      const idx = JSON.parse(c.dataset.idx);
+      const tn = node?.children[idx[idx.length - 1]];
       const px = len(c); const ah = Boolean(c.dataset.ah); const f = ah ? "collapsed" : c.dataset.fixed; // v1.2.34: an auto-hidden column keeps its saved share
       return {
         px, idx, node: tn, ah, fixed: f === "collapsed", rigid: f === "rigid", canRail: dir === "row" && canRail(tn), rail: dir === "row" && tn?.rail ? tn.rail : null,
@@ -851,48 +1046,94 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   }
   function startResize(e, sp) {
     e.preventDefault?.();
-    const box = sp.parentElement; const i = Number(sp.dataset.index);
+    const box = sp.parentElement;
+    const i = Number(sp.dataset.index);
     const z = cssZoom(box);
-    const info = splitInfo(box); const { dir, cells, kids } = info;
-    const br = box.getBoundingClientRect(); const groupPx = (dir === "row" ? br.width : br.height) / z;
+    const info = splitInfo(box);
+    const { dir, cells, kids } = info;
+    const br = box.getBoundingClientRect();
+    const groupPx = (dir === "row" ? br.width : br.height) / z;
     const sr = sp.getBoundingClientRect();
     const line0 = ((dir === "row" ? (sr.left + sr.right) / 2 - br.left : (sr.top + sr.bottom) / 2 - br.top)) / z;
     const start = dir === "row" ? e.clientX : e.clientY;
     const lines = [...root.querySelectorAll(`.dock-split.${dir} > .dock-splitter`)].filter((x) => x.parentElement !== box && x.offsetParent)
-      .map((x) => { const r = x.getBoundingClientRect(); return ((dir === "row" ? (r.left + r.right) / 2 - br.left : (r.top + r.bottom) / 2 - br.top)) / z; });
+      .map((x) => {
+        const r = x.getBoundingClientRect();
+        return ((dir === "row" ? (r.left + r.right) / 2 - br.left : (r.top + r.bottom) / 2 - br.top)) / z;
+      });
     const saved = cells.map((c) => c.style.flex);
     const splitters = [...box.children].filter((c) => c.classList.contains("dock-splitter"));
     sp.classList.add("drag"); root.classList.add("dock-resizing"); document.body.classList.add(dir === "row" ? "dock-resize-x" : "dock-resize-y", "dock-resizing");
     try { sp.setPointerCapture(e.pointerId); } catch { /* synthetic */ }
     // v1.2.13: every rect above is read ONCE on press; a pointermove only stores the latest pointer (gaming mice fire
     // 500-1000 Hz) and the plan + its single layout write run at most once per animation frame (flushed on release).
-    let raf = 0; let last = null; let moved = 0; let pend = null;
+    let raf = 0;
+    let last = null;
+    let moved = 0;
+    let pend = null;
     const paint = (plan) => {
       cells.forEach((c, j) => {
         if (kids[j].ah) return; // v1.3.5: CSS holds auto-hidden strips at 8 px; never clobber their saved inline flex!
         const pane = c.firstElementChild;
-        if (plan.closed[j]) { c.style.flex = "0 0 0px"; c.classList.add("closing"); }
-        else { c.style.flex = `0 0 ${plan.px[j]}px`; c.classList.remove("closing"); }
-        if (pane?.classList.contains("dock-pane")) { if (plan.rail[j]) pane.dataset.rail = plan.rail[j]; else delete pane.dataset.rail; }
+        if (plan.closed[j]) {
+          c.style.flex = "0 0 0px";
+          c.classList.add("closing");
+        } else {
+          c.style.flex = `0 0 ${plan.px[j]}px`;
+          c.classList.remove("closing");
+        }
+        if (pane?.classList.contains("dock-pane")) {
+          if (plan.rail[j]) pane.dataset.rail = plan.rail[j]; else delete pane.dataset.rail;
+        }
       });
       // one visible line between two open panes (the dragged one always stays)
-      splitters.forEach((s) => { s.style.visibility = ""; s.style.flexBasis = ""; });
-      let open = 0; let pending = [];
+      splitters.forEach((s) => {
+        s.style.visibility = "";
+        s.style.flexBasis = "";
+      });
+      let open = 0;
+      let pending = [];
       [...box.children].forEach((el) => {
         if (el.classList.contains("dock-cell")) {
           const shut = el.classList.contains("closing");
-          if (!shut) { if (pending.length) { const keep = pending.includes(sp) ? sp : pending[pending.length - 1]; for (const s of pending) if (s !== keep) hide(s); if (!open) hide(keep); } pending = []; open++; }
+          if (!shut) {
+            if (pending.length) {
+              const keep = pending.includes(sp) ? sp : pending[pending.length - 1];
+              for (const s of pending) if (s !== keep) hide(s);
+              if (!open) hide(keep);
+            }
+            pending = [];
+            open++;
+          }
         } else if (el.classList.contains("dock-splitter")) pending.push(el);
       });
       for (const s of pending) if (s !== sp) hide(s);
     };
-    const hide = (s) => { if (s !== sp) { s.style.visibility = "hidden"; s.style.flexBasis = "0px"; } };
+    const hide = (s) => {
+      if (s !== sp) {
+        s.style.visibility = "hidden";
+        s.style.flexBasis = "0px";
+      }
+    };
     const restore = () => {
-      cells.forEach((c, j) => { c.style.flex = saved[j]; c.classList.remove("closing"); const pane = c.firstElementChild; const k = kids[j]; if (pane?.classList?.contains("dock-pane")) { if (k.rail) pane.dataset.rail = k.rail; else delete pane.dataset.rail; } });
-      splitters.forEach((s) => { s.style.visibility = ""; s.style.flexBasis = ""; });
+      cells.forEach((c, j) => {
+        c.style.flex = saved[j];
+        c.classList.remove("closing");
+        const pane = c.firstElementChild;
+        const k = kids[j];
+        if (pane?.classList?.contains("dock-pane")) {
+          if (k.rail) pane.dataset.rail = k.rail; else delete pane.dataset.rail;
+        }
+      });
+      splitters.forEach((s) => {
+        s.style.visibility = "";
+        s.style.flexBasis = "";
+      });
     };
     const plan = () => {
-      if (!pend) return; const { raw, alt } = pend; pend = null;
+      if (!pend) return;
+      const { raw, alt } = pend;
+      pend = null;
       let at = line0 + raw;
       if (!alt) { at = snapLine(at, groupPx, opts.snapPct); at = catchLine(at, lines); }
       last = planDividerDrag(kids, i - 1, Math.round(at - line0), { row: dir === "row" });
@@ -906,12 +1147,16 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     let finished = false;
     const done = (ev, cancel) => {
       if (finished) return; finished = true;
-      sp.removeEventListener("pointerup", up); sp.removeEventListener("pointercancel", lost); sp.removeEventListener("lostpointercapture", lost);
+      sp.removeEventListener("pointerup", up);
+      sp.removeEventListener("pointercancel", lost);
+      sp.removeEventListener("lostpointercapture", lost);
       window.removeEventListener("pointermove", move, true);
       window.removeEventListener("keydown", key, true);
       window.removeEventListener("pointerup", up, true); window.removeEventListener("mouseup", up, true);
       window.removeEventListener("pointercancel", lost, true); window.removeEventListener("blur", lost, true);
-      sp.classList.remove("drag"); root.classList.remove("dock-resizing"); clearResizeCursor(document);
+      sp.classList.remove("drag");
+      root.classList.remove("dock-resizing");
+      clearResizeCursor(document);
       document.body.style.cursor = ""; document.body.style.userSelect = "";
       if (raf) cancelAnimationFrame(raf);
       raf = 0; if (!cancel) plan(); // the last pointer position always counts, even when its frame never ran
@@ -927,10 +1172,21 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       commitPlan(box, info, last, saved);
     };
     const up = (ev) => done(ev, false);
-    const lost = (ev) => { if (ev?.type === "blur" && ev.target !== window) return; done(null, true); }; // only window blur / cancel / lost capture aborts
-    const key = (ev) => { if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); done(null, true); } };
+    const lost = (ev) => {
+      if (ev?.type === "blur" && ev.target !== window) return;
+      done(null, true);
+    }; // only window blur / cancel / lost capture aborts
+    const key = (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        done(null, true);
+      }
+    };
     resizing = { cancel: () => done(null, true) };
-    sp.addEventListener("pointerup", up); sp.addEventListener("pointercancel", lost); sp.addEventListener("lostpointercapture", lost);
+    sp.addEventListener("pointerup", up);
+    sp.addEventListener("pointercancel", lost);
+    sp.addEventListener("lostpointercapture", lost);
     window.addEventListener("pointermove", move, true);
     window.addEventListener("keydown", key, true);
     // v1.2.10: the release / cancel may land outside the captured line (capture refused, focus lost): the window
@@ -941,12 +1197,15 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   /** Turn a finished drag plan into one layout write: whole-pixel sizes (as shares), docked panes, rail steps. */
   function commitPlan(box, info, plan, saved) {
     const { path, node, cells, kids } = info;
-    const close = []; const rail = {};
+    const close = [];
+    const rail = {};
     // shares of the panes that change size: docked ones keep their old share (it is their `back` size), the open
     // ones split what is left in proportion to their new whole-pixel sizes
-    let newPx = 0; let free = 0;
+    let newPx = 0;
+    let free = 0;
     cells.forEach((c, j) => {
-      const k = kids[j]; if (k.fixed || k.rigid || k.rail) return;
+      const k = kids[j];
+      if (k.fixed || k.rigid || k.rail) return;
       const share = k.idx.reduce((a, x) => a + node.sizes[x], 0);
       free += share;
       if (plan.closed[j] || plan.rail[j]) free -= share; else newPx += Math.round(plan.px[j]);
@@ -954,7 +1213,10 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     const unit = newPx > 0 && free > 0 ? free / newPx : 1;
     const grows = cells.map((c, j) => {
       const k = kids[j];
-      if (plan.closed[j]) { close.push(...k.idx); return null; }
+      if (plan.closed[j]) {
+        close.push(...k.idx);
+        return null;
+      }
       if ((plan.rail[j] || null) !== (k.rail || null)) for (const x of k.idx) rail[x] = plan.rail[j];
       if (k.fixed || k.rigid || plan.rail[j]) return null; // fixed sizes keep their stored share
       return Math.max(0.001, Math.round(plan.px[j]) * unit);
@@ -962,7 +1224,13 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     const sizes = cellSizes(box, grows);
     const structural = close.length || Object.keys(rail).length;
     const ok = apply({ kind: "resize", path, sizes, close, rail }, { render: Boolean(structural) });
-    if (!ok) { cells.forEach((c, j) => { c.style.flex = saved[j]; c.classList.remove("closing"); }); return; }
+    if (!ok) {
+      cells.forEach((c, j) => {
+        c.style.flex = saved[j];
+        c.classList.remove("closing");
+      });
+      return;
+    }
     if (!structural) { // keep the DOM: back to share-based flex so the panes follow the window again
       const n = nodeAtPath(path);
       cells.forEach((c, j) => {
@@ -976,7 +1244,8 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     }
   }
   root.addEventListener("dblclick", (e) => { // double-click a splitter: the bound action (default: step-down)
-    const sp = e.target.closest(".dock-splitter"); if (!sp || locked() || sp.dataset.fixed) return;
+    const sp = e.target.closest(".dock-splitter");
+    if (!sp || locked() || sp.dataset.fixed) return;
     if (gestures) { const name = gestures.divider?.[gestureCombo(e, "DblClick")]; if (name) runAction(name, { splitter: sp }); return; }
     runAction(binds["divider.dblclick"], { splitter: sp });
   });
@@ -991,49 +1260,67 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
         return GESTURE_CLOSABLE_PANELS.includes(id) && apply({ kind: "remove", panel: id });
       }
       case "dockClosed": {
-        const pane = ctx.pane || null; const path = pane?.dataset.path ? JSON.parse(pane.dataset.path) : null;
-        if (!path || !path.length) { notify?.("At least one pane always stays open"); return false; }
+        const pane = ctx.pane || null;
+        const path = pane?.dataset.path ? JSON.parse(pane.dataset.path) : null;
+        if (!path || !path.length) {
+          notify?.("At least one pane always stays open");
+          return false;
+        }
         return apply({ kind: "dock", path }, { chip: `Docked ${titleFor(pane.dataset.active)}` });
       }
       case "equalize": {
-        const sp = ctx.splitter; if (!sp) return false;
-        const box = sp.parentElement; const i = Number(sp.dataset.index);
+        const sp = ctx.splitter;
+        if (!sp) return false;
+        const box = sp.parentElement;
+        const i = Number(sp.dataset.index);
         const node = nodeAtPath(JSON.parse(box.dataset.path));
         const sizes = [...box.children].filter((c) => c.classList.contains("dock-cell")).map((c) => {
           const idx = JSON.parse(c.dataset.idx || "[]");
           return node && idx.length ? idx.reduce((a, j) => a + (node.sizes[j] || 0), 0) : (parseFloat(c.style.flexGrow) || 1);
         });
-        const avg = (sizes[i - 1] + sizes[i]) / 2; sizes[i - 1] = avg; sizes[i] = avg;
+        const avg = (sizes[i - 1] + sizes[i]) / 2;
+        sizes[i - 1] = avg;
+        sizes[i] = avg;
         return apply({ kind: "sizes", path: JSON.parse(box.dataset.path), sizes: cellSizes(box, sizes) });
       }
       case "stepDown": {
-        const sp = ctx.splitter; if (!sp) return false;
-        const box = sp.parentElement; const i = Number(sp.dataset.index);
-        const info = splitInfo(box); const row = info.dir === "row";
-        const br = box.getBoundingClientRect(); const sr = sp.getBoundingClientRect();
+        const sp = ctx.splitter;
+        if (!sp) return false;
+        const box = sp.parentElement;
+        const i = Number(sp.dataset.index);
+        const info = splitInfo(box);
+        const row = info.dir === "row";
+        const br = box.getBoundingClientRect();
+        const sr = sp.getBoundingClientRect();
         const outer = outerSide(row ? (sr.left + sr.right) / 2 - br.left : (sr.top + sr.bottom) / 2 - br.top, row ? br.width : br.height);
-        const a = info.kids[i - 1]; const b = info.kids[i];
+        const a = info.kids[i - 1];
+        const b = info.kids[i];
         const step = doubleClickStep({ outer, a: { ...a, closable: !a.fixed && !a.rigid }, b: { ...b, closable: !b.fixed && !b.rigid }, row });
         if (!step) return false;
         const k = step.side === "a" ? a : b;
-        if (step.action === "close") return apply({ kind: "resize", path: info.path, close: k.idx }, { chip: `Docked ${listPanels(k.node).map(titleFor).join(" + ")}` });
+        if (step.action === "close")
+          return apply({ kind: "resize", path: info.path, close: k.idx }, { chip: `Docked ${listPanels(k.node).map(titleFor).join(" + ")}` });
         return apply({ kind: "rail", panel: k.node.active, rail: step.action }, { chip: step.action === "icon64" ? "Icons only" : "Slim rail" });
       }
       // v1.2.5 divider context menu: Expand / Shrink the pane before the line by 10 %, dock either neighbour, swap them
       case "expandPrev": case "shrinkPrev": {
-        const d = dividerInfo(ctx.splitter); if (!d || d.fixed) return false;
+        const d = dividerInfo(ctx.splitter);
+        if (!d || d.fixed) return false;
         const totals = d.kids.map((k) => k.idx.reduce((a, x) => a + (d.node.sizes[x] || 0), 0));
         const next = nudgeSizes(totals, d.i - 1, d.i, name === "expandPrev" ? 10 : -10);
         return apply({ kind: "sizes", path: d.path, sizes: cellSizes(d.box, d.kids.map((k, j) => (j === d.i - 1 || j === d.i ? next[j] : null))) });
       }
       case "dockPrev": case "dockNext": {
-        const d = dividerInfo(ctx.splitter); if (!d || d.fixed) return false;
+        const d = dividerInfo(ctx.splitter);
+        if (!d || d.fixed) return false;
         const k = d.kids[name === "dockPrev" ? d.i - 1 : d.i];
         return apply({ kind: "resize", path: d.path, close: k.idx }, { chip: `Docked ${name === "dockPrev" ? d.prevTitle : d.nextTitle}` });
       }
       case "swap": {
-        const d = dividerInfo(ctx.splitter); if (!d?.canSwap) return false;
-        const a = d.kids[d.i - 1].idx; return apply({ kind: "moveChild", path: [...d.path, a[a.length - 1]], delta: 1 }, { chip: `Swapped ${d.prevTitle} and ${d.nextTitle}` });
+        const d = dividerInfo(ctx.splitter);
+        if (!d?.canSwap) return false;
+        const a = d.kids[d.i - 1].idx;
+        return apply({ kind: "moveChild", path: [...d.path, a[a.length - 1]], delta: 1 }, { chip: `Swapped ${d.prevTitle} and ${d.nextTitle}` });
       }
       default: return false;
     }
@@ -1041,12 +1328,16 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   /** v1.2.5: what a divider line separates: { box, path, node, kids, i, prevTitle, nextTitle, canSwap, fixed } or null. */
   function dividerInfo(sp) {
     if (!sp?.classList?.contains("dock-splitter") || !root.contains(sp)) return null;
-    const box = sp.parentElement; const i = Number(sp.dataset.index);
-    let info; try { info = splitInfo(box); } catch { return null; }
-    const a = info.kids[i - 1]; const b = info.kids[i];
+    const box = sp.parentElement;
+    const i = Number(sp.dataset.index);
+    let info;
+    try { info = splitInfo(box); } catch { return null; }
+    const a = info.kids[i - 1];
+    const b = info.kids[i];
     if (!a || !b || !info.node) return null;
     const label = (k) => (k.node ? listPanels(k.node).map(titleFor).join(" + ") : "pane");
-    const aLast = a.idx[a.idx.length - 1]; const bFirst = b.idx[0];
+    const aLast = a.idx[a.idx.length - 1];
+    const bFirst = b.idx[0];
     return {
       box, path: info.path, node: info.node, kids: info.kids, i, dir: info.dir,
       prev: a.node ? listPanels(a.node)[0] : null, next: b.node ? listPanels(b.node)[0] : null,
@@ -1058,15 +1349,21 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
   /** v1.3.5: re-apply each rendered cell's inline flex straight from the layout tree (used when disabling auto-hide). */
   function syncCellFlex() {
     for (const box of root.querySelectorAll(".dock-split")) {
-      let path; try { path = JSON.parse(box.dataset.path || "[]"); } catch { continue; }
-      const node = nodeAtPath(path); if (!node || node.type === "tabs") continue;
+      let path;
+      try { path = JSON.parse(box.dataset.path || "[]"); } catch { continue; }
+      const node = nodeAtPath(path);
+      if (!node || node.type === "tabs") continue;
       for (const cell of [...box.children].filter((c) => c.classList.contains("dock-cell"))) {
         if (cell.dataset.temp) continue;
-        let idx; try { idx = JSON.parse(cell.dataset.idx || "[]"); } catch { continue; }
-        const ch = node.children[idx[idx.length - 1]]; if (!ch) continue;
+        let idx;
+        try { idx = JSON.parse(cell.dataset.idx || "[]"); } catch { continue; }
+        const ch = node.children[idx[idx.length - 1]];
+        if (!ch) continue;
         if (ch.type === "tabs" && ch.collapsed && !fixedTree) cell.style.flex = `0 0 ${COLLAPSED_PX}px`;
-        else if (node.type === "row" && ch.type === "tabs" && ch.rail && canRail(ch)) cell.style.flex = `0 0 ${railPx(ch.rail)}px`;
-        else if (node.type === "col" && isRigidNode(ch) && !fixedTree && cell.dataset.fixed === "rigid") cell.style.flex = `0 0 ${ch.px || COMMANDS_BOX_PX}px`;
+        else if (node.type === "row" && ch.type === "tabs" && ch.rail && canRail(ch))
+          cell.style.flex = `0 0 ${railPx(ch.rail)}px`;
+        else if (node.type === "col" && isRigidNode(ch) && !fixedTree && cell.dataset.fixed === "rigid")
+          cell.style.flex = `0 0 ${ch.px || COMMANDS_BOX_PX}px`;
         else if (ch.px) cell.style.flex = `0 1 ${ch.px}px`;
         else cell.style.flex = `${idx.reduce((a, j) => a + (node.sizes[j] || 0), 0)} 1 0px`;
       }
@@ -1084,9 +1381,15 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     activate(id) {
       if (!isPanelId(id)) return false;
       if (fixedTree) return hasPanel(tree, id);
-      if (popped.has(id)) { onPopout?.(id); return true; }
+      if (popped.has(id)) {
+        onPopout?.(id);
+        return true;
+      }
       if (!hasPanel(tree, id)) {
-        if (locked()) { notify?.(`${titleFor(id)} is closed — unlock the layout to re-open it`); return false; }
+        if (locked()) {
+          notify?.(`${titleFor(id)} is closed — unlock the layout to re-open it`);
+          return false;
+        }
         return apply({ kind: "add", panel: id });
       }
       if (visible.has(id)) return true;
@@ -1096,9 +1399,15 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     activateStage(id) {
       if (!isPanelId(id)) return false;
       if (fixedTree) return hasPanel(tree, id);
-      if (popped.has(id)) { onPopout?.(id); return true; }
+      if (popped.has(id)) {
+        onPopout?.(id);
+        return true;
+      }
       if (!hasPanel(tree, id)) {
-        if (locked()) { notify?.(`${titleFor(id)} is closed — unlock the layout to re-open it`); return false; }
+        if (locked()) {
+          notify?.(`${titleFor(id)} is closed — unlock the layout to re-open it`);
+          return false;
+        }
         return apply({ kind: "add", panel: id });
       }
       if (visible.has(id)) return true;
@@ -1112,11 +1421,19 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     /** v1.2.3: dock a pane closed to an edge tab / bring it back / collapse to a strip / rail step. */
     dockPanel(id) { return !fixedTree && apply({ kind: "dock", panel: id }, { chip: `Docked ${titleFor(id)}` }); },
     openPanel(id) { return !fixedTree && apply({ kind: "open", panel: id }, { animate: id }); },
-    openPath(path) { return !fixedTree && apply({ kind: "open", path }, { animate: (() => { const n = nodeAtPath(path); return n ? listPanels(n)[0] : null; })() }); },
-    collapse(id, on = true) { return !fixedTree && apply({ kind: "collapse", panel: id, on }, { chip: on ? `Collapsed ${titleFor(id)}` : null, animate: on ? null : id }); },
+    openPath(path) {
+      return !fixedTree && apply({ kind: "open", path }, { animate: (() => {
+        const n = nodeAtPath(path);
+        return n ? listPanels(n)[0] : null;
+      })() });
+    },
+    collapse(id, on = true) {
+      return !fixedTree && apply({ kind: "collapse", panel: id, on }, { chip: on ? `Collapsed ${titleFor(id)}` : null, animate: on ? null : id });
+    },
     setRail(id, rail) { return !fixedTree && apply({ kind: "rail", panel: id, rail }); },
     stepRail(id) {
-      const n = paneNode(id); if (!n || !canRail(n)) return false;
+      const n = paneNode(id);
+      if (!n || !canRail(n)) return false;
       const next = !n.rail ? "icon64" : n.rail === "icon64" ? "slim40" : null;
       return apply({ kind: "rail", panel: id, rail: next }, { chip: next === "icon64" ? "Icons only" : next === "slim40" ? "Slim rail" : null });
     },
@@ -1126,31 +1443,62 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       if (fixedTree) return false;
       const stacks = [...new Set(ids.map((id) => findTabs(tree, id)).filter((f) => f && f.path.length && f.node.panels.every((p) => ids.includes(p))).map((f) => JSON.stringify(f.path)))].map((s) => JSON.parse(s));
       if (!stacks.length) return false;
-      const anyOpen = stacks.some((p) => { let n = tree; for (const i of p) { if (n.closed) return false; n = n.children[i]; } return !n.closed; });
-      let changed = false; const before = getLayout();
+      const anyOpen = stacks.some((p) => {
+        let n = tree;
+        for (const i of p) {
+          if (n.closed) return false;
+          n = n.children[i];
+        }
+        return !n.closed;
+      });
+      let changed = false;
+      const before = getLayout();
       for (const p of anyOpen ? [...stacks].reverse() : stacks) {
         const r = applyLayoutOp(getLayout(), { kind: anyOpen ? "dock" : "open", path: p });
-        if (r.reason === "locked" && anyOpen) { notify?.("Layout is locked — unlock it (padlock) to rearrange panels"); return false; }
-        if (r.changed) { commit(r.layout, { render: false }); tree = activeTree(getLayout()); changed = true; }
+        if (r.reason === "locked" && anyOpen) {
+          notify?.("Layout is locked — unlock it (padlock) to rearrange panels");
+          return false;
+        }
+        if (r.changed) {
+          commit(r.layout, { render: false });
+          tree = activeTree(getLayout());
+          changed = true;
+        }
       }
-      if (changed) { undoStack = pushUndo(undoStack, profileSnapshot(before)); render(); showUndoChip(anyOpen ? "Project panes docked" : "Project panes shown"); }
+      if (changed) {
+        undoStack = pushUndo(undoStack, profileSnapshot(before));
+        render();
+        showUndoChip(anyOpen ? "Project panes docked" : "Project panes shown");
+      }
       return changed;
     },
     /** State of a pane for menus: { closed, collapsed, rail, canRail, inTree }. */
     paneState(id) {
-      const f = findTabs(tree, id); if (!f) return { inTree: false, closed: false, collapsed: false, rail: null, canRail: false };
-      let closed = false; let n = tree; for (const i of f.path) { if (n.closed) closed = true; n = n.children[i]; }
+      const f = findTabs(tree, id);
+      if (!f) return { inTree: false, closed: false, collapsed: false, rail: null, canRail: false };
+      let closed = false;
+      let n = tree;
+      for (const i of f.path) {
+        if (n.closed) closed = true;
+        n = n.children[i];
+      }
       return { inTree: true, closed: closed || Boolean(f.node.closed), collapsed: Boolean(f.node.collapsed), rail: f.node.rail || null, canRail: canRail(f.node) && nodeAtPath(f.path.slice(0, -1))?.type === "row" };
     },
     /** Docked (closed) panes: [{ path, label }] for the "Show docked panels" menu. */
-    dockedPanels() { return fixedTree ? [] : closedNodes(tree).map((c) => ({ path: c.path, label: c.panels.map(titleFor).join(" + ") })); },
+    dockedPanels() {
+      return fixedTree ? [] : closedNodes(tree).map((c) => ({ path: c.path, label: c.panels.map(titleFor).join(" + ") }));
+    },
     undo,
     canUndo: () => undoStack.length > 0,
     /** v1.2.3: forget the layout undo history (profile switch / save / rename / delete / import, editor Cancel). */
     clearUndo() { undoStack = []; chipEl.hidden = true; },
     /** Re-mappable gestures (Wave 2 Keybinds page): bindings[gesture] = action name from DOCK_ACTIONS. */
     get bindings() { return { ...binds }; },
-    setBinding(gesture, action) { if (!(gesture in DEFAULT_BINDINGS) || !(action in DOCK_ACTIONS)) return false; binds[gesture] = action; return true; },
+    setBinding(gesture, action) {
+      if (!(gesture in DEFAULT_BINDINGS) || !(action in DOCK_ACTIONS)) return false;
+      binds[gesture] = action;
+      return true;
+    },
     /** v1.2.3 Wave 2: every divider / pane mouse gesture from Settings › Keybinds (unknown actions are dropped). */
     setGestures(map) {
       const clean = (m) => Object.fromEntries(Object.entries(m || {}).filter(([, a]) => a in DOCK_ACTIONS));
@@ -1181,7 +1529,15 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
       for (const t of root.querySelectorAll(`.dock-tab[data-panel="${CSS.escape(id)}"] .t`)) t.textContent = text;
     },
     /** v1.2.3: forget a dynamic pane's element (its thread was deleted). */
-    dropPanel(id) { if (isChatPane(id)) { const el = els.get(id); if (el && el.parentElement === store) { el.remove(); els.delete(id); } } },
+    dropPanel(id) {
+      if (isChatPane(id)) {
+        const el = els.get(id);
+        if (el && el.parentElement === store) {
+          el.remove();
+          els.delete(id);
+        }
+      }
+    },
     panelElement: (id) => elFor(id),
     setPopped(id, on) {
       if (on === popped.has(id)) return;
@@ -1191,7 +1547,9 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     isPopped: (id) => popped.has(id),
     popped: () => [...popped],
     /** v1.2.18: panels of each root-row child (null = docked closed), or null when the root is not a row. */
-    rootPanels() { return !fixedTree && tree?.type === "row" ? tree.children.map((c) => (isOpenNode(c) ? listPanels(c) : null)) : null; },
+    rootPanels() {
+      return !fixedTree && tree?.type === "row" ? tree.children.map((c) => (isOpenNode(c) ? listPanels(c) : null)) : null;
+    },
     /** v1.2.18: the root row's saved sizes (tree shares) — what restoreTemporarySizes() returns to. */
     rootSizes() { return tree?.type === "row" ? [...tree.sizes] : null; },
     /** v1.2.18: temporary live widths for the root row's columns ([px | null] per root child, null = takes the rest).
@@ -1199,7 +1557,9 @@ export function createDock(root, { store, getLayout, commit, fixedTree = null, o
     setTemporaryRootSizes(widths) {
       if (fixedTree || tree?.type !== "row" || !Array.isArray(widths)) return false;
       temp = { profile: getLayout()?.active ?? null, widths: tree.children.map((_, i) => (Number.isFinite(widths[i]) ? widths[i] : null)) };
-      const ok = applyTemp(); redrawEdges(); return ok;
+      const ok = applyTemp();
+      redrawEdges();
+      return ok;
     },
     /** v1.2.18: put the root row back to its saved sizes (false when nothing temporary was active). */
     restoreTemporarySizes() { const had = forgetTemp(); if (had) redrawEdges(); return had; },

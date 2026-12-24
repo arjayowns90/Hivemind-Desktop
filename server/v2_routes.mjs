@@ -53,7 +53,8 @@ const DIFF_FILES_MAX = 200;
  * folder path, never anything from inside `.env` or any other file. git runs through checkpoints.git() (execHiddenAsync).
  */
 export async function liveDiffSummary(projectPath, { max = DIFF_FILES_MAX } = {}) {
-  if (typeof projectPath !== "string" || !path.isAbsolute(projectPath) || isUnc(projectPath) || !fs.existsSync(projectPath)) return [];
+  if (typeof projectPath !== "string" || !path.isAbsolute(projectPath) || isUnc(projectPath) || !fs.existsSync(projectPath))
+    return [];
   const ck = await import("./checkpoints.mjs");
   const root = await ck.repoRoot(projectPath);
   if (!root) return [];
@@ -91,7 +92,8 @@ function pendingQuestionCards(store, { maxThreads = 40 } = {}) {
     try { msgs = store.getMessages?.(t.id) || []; } catch { msgs = []; }
     for (const m of msgs.slice(-40)) {
       const q = m?.meta?.questions;
-      if (q?.status === "pending" && typeof q.id === "string" && REMOTE_ID_RE.test(q.id) && Array.isArray(q.items) && q.items.length) out.push({ threadId: t.id, messageId: m.id, card: q });
+      if (q?.status === "pending" && typeof q.id === "string" && REMOTE_ID_RE.test(q.id) && Array.isArray(q.items) && q.items.length)
+        out.push({ threadId: t.id, messageId: m.id, card: q });
     }
   }
   return out;
@@ -183,7 +185,8 @@ export function cleanPushSubscription(sub) {
   let u;
   try { u = new URL(endpoint); } catch { return null; }
   if (u.protocol !== "https:" || u.username || u.password || endpoint.length > 2048) return null;
-  const p256dh = sub.keys?.p256dh; const auth = sub.keys?.auth;
+  const p256dh = sub.keys?.p256dh;
+  const auth = sub.keys?.auth;
   if (typeof p256dh !== "string" || !B64URL_RE.test(p256dh) || p256dh.length > 200) return null;
   if (typeof auth !== "string" || !B64URL_RE.test(auth) || auth.length > 100) return null;
   return { endpoint: u.href, keys: { p256dh, auth } };
@@ -197,7 +200,8 @@ function createWebPushConfig(dataDir) {
     if (raw && typeof raw === "object") {
       cfg.enabled = raw.enabled === true;
       if (typeof raw.vapidPublicKey === "string" && B64URL_RE.test(raw.vapidPublicKey) && typeof raw.vapidPrivateKeyPem === "string") {
-        cfg.vapidPublicKey = raw.vapidPublicKey; cfg.vapidPrivateKeyPem = raw.vapidPrivateKeyPem;
+        cfg.vapidPublicKey = raw.vapidPublicKey;
+        cfg.vapidPrivateKeyPem = raw.vapidPrivateKeyPem;
       }
       cfg.subscriptions = (Array.isArray(raw.subscriptions) ? raw.subscriptions : []).map(cleanPushSubscription).filter(Boolean).slice(0, WEB_PUSH_MAX_SUBSCRIPTIONS);
       cfg.updatedAt = Number.isFinite(raw.updatedAt) ? raw.updatedAt : null;
@@ -228,7 +232,8 @@ function createWebPushConfig(dataDir) {
       if (typeof b.enabled === "boolean") cfg.enabled = b.enabled;
       if ((cfg.enabled && !cfg.vapidPublicKey) || b.regenerateKeys === true) {
         const k = generateVapidKeys();
-        cfg.vapidPublicKey = k.publicKey; cfg.vapidPrivateKeyPem = k.privateKeyPem;
+        cfg.vapidPublicKey = k.publicKey;
+        cfg.vapidPrivateKeyPem = k.privateKeyPem;
         cfg.subscriptions = []; // subscriptions are bound to the old public key
       }
       if (b.subscription !== undefined) {
@@ -276,22 +281,34 @@ export const WORKFLOW_RUN_MAX_MS = 6 * 3600_000;
  */
 export function createV2Router({ hive = null, wizard = null, dataDir, store = null, send, readBody, claimRegistry = null, noteBoard = null, orchestrator = null, scheduler = null, activeWorkerClis = null, accountStore = null, localQuotaSnapshot = null, readPlanned = null, pluginFrameToken = null, fetchImpl = null, getDiscovery = null, cliLock = null, modelUpdates = null, cliPlugins = null } = {}) {
   if (typeof dataDir !== "string" || !dataDir) throw new Error("createV2Router needs a dataDir");
-  if (typeof send !== "function" || typeof readBody !== "function") throw new Error("createV2Router needs send + readBody");
+  if (typeof send !== "function" || typeof readBody !== "function")
+    throw new Error("createV2Router needs send + readBody");
 
   let closed = false;
   let previewsLoaded = null; // set once the preview manager exists, so close() never imports anything
 
-  const workflows = lazy(async () => { const m = await import("./workflows.mjs"); return { m, store: new m.WorkflowStore({ dataDir }) }; });
+  const workflows = lazy(async () => {
+    const m = await import("./workflows.mjs");
+    return { m, store: new m.WorkflowStore({ dataDir }) };
+  });
   const bootAt = Date.now();
-  const previews = lazy(async () => { const m = await import("./worktree_preview.mjs"); previewsLoaded = m.createPreviewManager(); return previewsLoaded; });
+  const previews = lazy(async () => {
+    const m = await import("./worktree_preview.mjs");
+    previewsLoaded = m.createPreviewManager();
+    return previewsLoaded;
+  });
   const live = (x) => { try { return (typeof x === "function" ? x() : x) || null; } catch { return null; } };
   const handoff = async () => { // v2.3: the orchestrator's live registry / board first; empty fallbacks only when none was passed in
-    const claims = live(claimRegistry); const notes = live(noteBoard);
+    const claims = live(claimRegistry);
+    const notes = live(noteBoard);
     if (claims && notes) return { claims, notes };
     const fb = await handoffFallback();
     return { claims: claims || fb.claims, notes: notes || fb.notes };
   };
-  const handoffFallback = lazy(async () => { const m = await import("./handoff_notes.mjs"); return { claims: m.createClaimRegistry(), notes: m.createHandoffNoteBoard() }; });
+  const handoffFallback = lazy(async () => {
+    const m = await import("./handoff_notes.mjs");
+    return { claims: m.createClaimRegistry(), notes: m.createHandoffNoteBoard() };
+  });
   const batch = lazy(() => import("./batch_planner.mjs"));
   let cliLoaded = null; // the watcher once created (close() stops its timer without importing anything)
   // v2.5.0 (V2M-04): ONE shared per-CLI lock (server/index.mjs passes the instance its runners use; isolated tests get one
@@ -304,13 +321,17 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
       dataDir, cliLock: lock, resolveExePath: cliPath,
       onUpdated: (id, info) => {
         try { modelUpdates?.onCliUpdated?.(id, info); } catch { /* cache invalidation is best effort */ }
-        try { cliPlugins?.markStale?.(id); } catch { /* v2.5.0: that CLI's plugin snapshot is stale (re-probed on demand) */ }
+        try {
+          cliPlugins?.markStale?.(id);
+        } catch { /* v2.5.0: that CLI's plugin snapshot is stale (re-probed on demand) */ }
       },
     });
     return cliLoaded;
   });
   const activeClis = () => {
-    try { if (typeof activeWorkerClis === "function") return activeWorkerClis() || new Set(); } catch { /* fall through */ }
+    try {
+      if (typeof activeWorkerClis === "function") return activeWorkerClis() || new Set();
+    } catch { /* fall through */ }
     return lock.busy();
   };
   const settingsToggle = (k) => store?.state?.settings?.[k] !== false;
@@ -318,7 +339,8 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
   const accounts = lazy(async () => accountStore || (await import("./account_pool.mjs")).createAccountStore({ dataDir }));
   const accountMod = lazy(() => import("./account_pool.mjs"));
   // Multi-machine quota snapshots: loaded synchronously on first use (GET /api/state reads them too).
-  let machinesStore = null; let machinesMod = null;
+  let machinesStore = null;
+  let machinesMod = null;
   const machines = () => {
     if (!machinesStore && machinesMod) machinesStore = machinesMod.createMachineQuotaStore({ dataDir });
     return machinesStore;
@@ -377,7 +399,8 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     if (o && typeof o.onPermissionChange === "function" && !unsubPermissions) {
       unsubPermissions = o.onPermissionChange((evt) => {
         try {
-          if (evt?.type === "offered" && evt.permission?.status === "pending") issueTicket(r, evt.threadId, evt.messageId, evt.permission);
+          if (evt?.type === "offered" && evt.permission?.status === "pending")
+            issueTicket(r, evt.threadId, evt.messageId, evt.permission);
           else if (evt?.type === "resolved") retireCard(r, evt.messageId, evt.status);
         } catch { /* a ticket problem never breaks the desktop card */ }
       });
@@ -412,7 +435,11 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     };
   }
   function cardPending(threadId, messageId) {
-    try { return (store?.getMessages?.(threadId) || []).some((m) => m?.id === messageId && m?.meta?.permission?.status === "pending"); } catch { return false; }
+    try {
+      return (store?.getMessages?.(threadId) || []).some((m) => m?.id === messageId && m?.meta?.permission?.status === "pending");
+    } catch {
+      return false;
+    }
   }
   function issueTicket(r, threadId, messageId, perm) {
     if (typeof threadId !== "string" || typeof messageId !== "string" || ticketByCard.has(messageId)) return null;
@@ -428,16 +455,21 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     ticketByCard.delete(messageId);
     permTickets.delete(id);
     const t = r.approvals.get(id);
-    if (t?.status === "pending") r.approvals.decide(id, { decision: status === "allowed" ? "approve" : "deny", deviceId: "desktop", binding: t.binding });
+    if (t?.status === "pending")
+      r.approvals.decide(id, { decision: status === "allowed" ? "approve" : "deny", deviceId: "desktop", binding: t.binding });
   }
   /** Retire tickets whose card was resolved / deleted; re-issue a fresh ticket when a still-pending card's ticket expired. */
   function refreshTickets(r) {
     const pendingIds = new Set(r.approvals.listPending().map((t) => t.id));
     for (const [messageId, id] of [...ticketByCard]) {
       const link = permTickets.get(id);
-      if (!link || !cardPending(link.threadId, messageId)) { retireCard(r, messageId, "denied"); continue; }
+      if (!link || !cardPending(link.threadId, messageId)) {
+        retireCard(r, messageId, "denied");
+        continue;
+      }
       if (!pendingIds.has(id)) {
-        ticketByCard.delete(messageId); permTickets.delete(id);
+        ticketByCard.delete(messageId);
+        permTickets.delete(id);
         const perm = (store?.getMessages?.(link.threadId) || []).find((m) => m?.id === messageId)?.meta?.permission;
         if (perm) issueTicket(r, link.threadId, messageId, perm);
       }
@@ -450,7 +482,9 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     for (const t of threads) {
       let msgs = [];
       try { msgs = store.getMessages?.(t.id) || []; } catch { msgs = []; }
-      for (const m of msgs.slice(-40)) if (m?.meta?.permission?.status === "pending" && !ticketByCard.has(m.id)) issueTicket(r, t.id, m.id, m.meta.permission);
+      for (const m of msgs.slice(-40))
+        if (m?.meta?.permission?.status === "pending" && !ticketByCard.has(m.id))
+          issueTicket(r, t.id, m.id, m.meta.permission);
     }
     refreshTickets(r);
   }
@@ -483,7 +517,12 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
       if (i !== 0) return {};
       return Array.isArray(q.options) && q.options.includes(text) ? { selected: [text] } : { other: text };
     });
-    try { await o.respondQuestions(hit.threadId, hit.messageId, { answers }); return { ok: true }; } catch (e) { return { ok: false, reason: shortText(String(e?.message || e), 80) || "failed" }; }
+    try {
+      await o.respondQuestions(hit.threadId, hit.messageId, { answers });
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, reason: shortText(String(e?.message || e), 80) || "failed" };
+    }
   }
   async function stopBee({ id }) {
     const o = orch();
@@ -507,19 +546,36 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
   async function settleRuns(now = Date.now()) {
     const wf = await workflows();
     const running = wf.store.runningRuns();
-    if (!running.length) { if (runTracker) { clearInterval(runTracker); runTracker = null; } return 0; }
+    if (!running.length) {
+      if (runTracker) {
+        clearInterval(runTracker);
+        runTracker = null;
+      }
+      return 0;
+    }
     const o = orch();
     let settled = 0;
     for (const r of running) {
-      let status = null; let summary = "";
+      let status = null;
+      let summary = "";
       if (r.startedAt < bootAt) { status = "failed"; summary = "interrupted: Hivemind restarted before this run finished"; }
-      else if (now - r.startedAt > WORKFLOW_RUN_MAX_MS) { status = "failed"; summary = "timed out"; }
-      else if (r.threadId && o && now - r.startedAt >= 1500) {
+      else if (now - r.startedAt > WORKFLOW_RUN_MAX_MS) {
+        status = "failed";
+        summary = "timed out";
+      } else if (r.threadId && o && now - r.startedAt >= 1500) {
         const busy = Boolean(o.isThreadBusy?.(r.threadId)) || Number(o.activeWorkerCount?.(r.threadId) || 0) > 0;
         const queued = (o.listQueue?.(r.threadId) || []).length;
-        if (!busy && !queued) { status = "done"; summary = `${r.stepCount} step${r.stepCount === 1 ? "" : "s"} finished in the run's chat`; }
+        if (!busy && !queued) {
+          status = "done";
+          summary = `${r.stepCount} step${r.stepCount === 1 ? "" : "s"} finished in the run's chat`;
+        }
       }
-      if (status) { try { wf.store.finishRun(r.id, { status, summary }); settled++; } catch { /* already finished */ } }
+      if (status) {
+        try {
+          wf.store.finishRun(r.id, { status, summary });
+          settled++;
+        } catch { /* already finished */ }
+      }
     }
     return settled;
   }
@@ -527,8 +583,10 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     const wf = await workflows();
     if (!wf.store.get(workflowId)) return { ok: false, status: 404, error: "workflow not found" };
     const o = orch();
-    if (!o?.submitMessage || !store?.addThread) return { ok: false, status: 409, error: "workflow runs need the desktop orchestrator" };
-    if (threadId !== null && threadId !== undefined && threadId !== "" && !store.getThread?.(threadId)) return { ok: false, status: 404, error: "thread not found" };
+    if (!o?.submitMessage || !store?.addThread)
+      return { ok: false, status: 409, error: "workflow runs need the desktop orchestrator" };
+    if (threadId !== null && threadId !== undefined && threadId !== "" && !store.getThread?.(threadId))
+      return { ok: false, status: 404, error: "thread not found" };
     // v2.9.0 (MTH-04): a saved workflow is automated work, also when its chat is pinned to one model and never reaches runWorkers()
     const gateFor = productionGateOf(store).admit({ projectId: (threadId && store.getThread?.(threadId)?.projectId) || wf.store.get(workflowId).projectId || store.state?.activeProjectId || null, kind: "workflow" });
     if (!gateFor.ok) return { ok: false, status: 409, error: gateFor.reason, code: gateFor.code };
@@ -544,7 +602,10 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     if (r.ok) ensureRunTracker();
     return r;
   }
-  const linkedTask = (workflowId) => { const s = sched(); return s ? s.list().find((t) => t.workflowId === workflowId) || null : null; };
+  const linkedTask = (workflowId) => {
+    const s = sched();
+    return s ? s.list().find((t) => t.workflowId === workflowId) || null : null;
+  };
   function decorateWorkflow(wf, w) {
     const t = linkedTask(w.id);
     const last = wf.store.listRuns({ workflowId: w.id, limit: 1 })[0] || null;
@@ -560,7 +621,10 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     if (!s) throw httpError(409, "the scheduler is not available");
     const existing = linkedTask(w.id);
     const remove = raw === null || raw?.remove === true || raw?.kind === "manual" || raw?.kind === "off";
-    if (remove) { if (existing) s.remove(existing.id); return null; }
+    if (remove) {
+      if (existing) s.remove(existing.id);
+      return null;
+    }
     const schedule = raw === undefined ? null : wf.m.toSchedulerSchedule(raw);
     const on = typeof enabled === "boolean" ? enabled : typeof raw?.enabled === "boolean" ? raw.enabled : (existing ? existing.enabled !== false : true);
     const projectId = w.projectId && store?.getProject?.(w.projectId) ? w.projectId : null;
@@ -569,7 +633,10 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     if (!schedule) throw httpError(400, "choose a schedule (cron, interval, daily or weekly)");
     return s.create({ ...base, schedule, enabled: on });
   }
-  const peers = lazy(async () => { const m = await import("./peer_collab.mjs"); return { m, registry: m.createPeerProjectRegistry({ dataDir }), sync: m.createPeerSyncState({ dataDir }) }; });
+  const peers = lazy(async () => {
+    const m = await import("./peer_collab.mjs");
+    return { m, registry: m.createPeerProjectRegistry({ dataDir }), sync: m.createPeerSyncState({ dataDir }) };
+  });
   // v2.4 Wave C2 (RMT-03): the opt-in peer listener exists ONLY after the user starts it (POST /api/v2/peers/sync/start).
   let peerServer = null;
   const peerLabel = () => shortText(String(store?.state?.settings?.machineLabel || ""), 40) || "Hivemind peer";
@@ -587,11 +654,17 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     if (!wizard) throw httpError(404, "The Guided Project Creator is not available");
     if (req.method === "GET" && action === "meta") return ok(res, await wizard.meta());
     if (req.method !== "POST") return false;
-    const input = async (limit) => { const v = await body(req, limit); if (!v || typeof v !== "object" || Array.isArray(v)) throw httpError(400, "a JSON object is required"); return v; };
+    const input = async (limit) => {
+      const v = await body(req, limit);
+      if (!v || typeof v !== "object" || Array.isArray(v)) throw httpError(400, "a JSON object is required");
+      return v;
+    };
     if (action === "check-target") return ok(res, wizard.checkTarget(await input()));
-    if (action === "upload") return ok(res, wizard.uploadConcept(await input(36 * 1024 * 1024))); // one 25 MB picture as base64
+    if (action === "upload")
+      return ok(res, wizard.uploadConcept(await input(36 * 1024 * 1024))); // one 25 MB picture as base64
     if (action === "scaffold") return ok(res, await wizard.scaffold(await input(256 * 1024)), 201);
-    if (action === "method-approve") return ok(res, wizard.approveMethod(await input(256 * 1024))); // v2.9.0: the user's click on Approve & Lock Method
+    if (action === "method-approve")
+      return ok(res, wizard.approveMethod(await input(256 * 1024))); // v2.9.0: the user's click on Approve & Lock Method
     if (action !== "questions" && action !== "concept" && action !== "method") return false;
     const { typeId, slotId, name, answers, followUps, approvedConcepts, customPrompt, backend } = await input(256 * 1024);
     const gone = new AbortController();
@@ -600,7 +673,12 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     try {
       const r = action === "method" ? await wizard.investigateMethod({ typeId, name, answers, followUps, approvedConcepts, signal: gone.signal }) : action === "questions" ? await wizard.generateFollowUps({ typeId, answers, signal: gone.signal }) : await wizard.generateConcept({ typeId, slotId, answers, customPrompt, backend, signal: gone.signal });
       return res.destroyed ? true : ok(res, r);
-    } catch (e) { if (res.destroyed) return true; throw e; } finally { res.off("close", onClose); }
+    } catch (e) {
+      if (res.destroyed) return true;
+      throw e;
+    } finally {
+      res.off("close", onClose);
+    }
   }
 
   const WIZARD_PATH = /^\/api\/v2\/wizard\/([a-z-]{1,24})$/;
@@ -613,17 +691,33 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
   async function hiveRoute(req, res, url, area, rest) {
     if (!hive) throw httpError(404, "Hive Studio is not available");
     const { studio, honeyClimb, everBuzz, council } = hive;
-    const m = req.method; const q = url.searchParams; const seg = rest.split("/");
+    const m = req.method;
+    const q = url.searchParams;
+    const seg = rest.split("/");
     if (seg.length > 3 || !seg.every((s) => HIVE_ID.test(s))) return false;
-    const [a, b, c] = seg; const key = `${m} ${area}`; const n = seg.length;
-    const input = async (limit = 64 * 1024) => { const v = await body(req, limit); if (!v || typeof v !== "object" || Array.isArray(v)) throw httpError(400, "a JSON object is required"); return v; };
-    const project = () => { const id = q.get("projectId"); if (!id) throw httpError(400, "projectId is required"); return id; };
+    const [a, b, c] = seg;
+    const key = `${m} ${area}`;
+    const n = seg.length;
+    const input = async (limit = 64 * 1024) => {
+      const v = await body(req, limit);
+      if (!v || typeof v !== "object" || Array.isArray(v)) throw httpError(400, "a JSON object is required");
+      return v;
+    };
+    const project = () => {
+      const id = q.get("projectId");
+      if (!id) throw httpError(400, "projectId is required");
+      return id;
+    };
     const done = (obj, status = 200) => ok(res, { ok: true, ...obj }, status);
 
     if (key === "GET studio") {
       if (rest === "presets") return ok(res, studio.presets());
-      if (rest === "summary") { const id = project(); return done({ studio: studio.settings(id), summary: studio.summary(id) }); }
-      if (rest === "departments") return done({ departments: studio.departments(project(), { includeArchived: q.get("includeArchived") === "1" }) });
+      if (rest === "summary") {
+        const id = project();
+        return done({ studio: studio.settings(id), summary: studio.summary(id) });
+      }
+      if (rest === "departments")
+        return done({ departments: studio.departments(project(), { includeArchived: q.get("includeArchived") === "1" }) });
       if (rest === "jobs") return done({ jobs: studio.jobs(project()) });
       if (n === 3 && a === "departments" && c === "detail") return done(studio.detail(b));
       if (n === 3 && a === "snapshots" && c === "diff") return done(await studio.snapshotDiff(b));
@@ -633,21 +727,32 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
       if (rest === "suggest-from-repo") return done(studio.suggestFromRepo((await input()).projectId));
       if (rest === "apply-preset") return done(studio.applyPreset(await input(512 * 1024)));
       if (rest === "departments") return done({ department: studio.createDept(await input()) }, 201);
-      if (rest === "departments/reorder") { const i = await input(); studio.reorder(i.projectId, i.orderedIds); return done({}); }
+      if (rest === "departments/reorder") {
+        const i = await input();
+        studio.reorder(i.projectId, i.orderedIds);
+        return done({});
+      }
       if (n === 3 && a === "departments") {
         if (c === "split") return done(studio.split(b, await input()));
-        if (c === "merge") { const i = await input(); if (typeof i.targetDeptId !== "string") throw httpError(400, "targetDeptId is required"); return done(studio.merge(b, i.targetDeptId)); }
+        if (c === "merge") {
+          const i = await input();
+          if (typeof i.targetDeptId !== "string") throw httpError(400, "targetDeptId is required");
+          return done(studio.merge(b, i.targetDeptId));
+        }
         if (c === "memory") return done({ memory: studio.memoryAction(b, await input()) });
       }
-      if (n === 3 && a === "snapshots" && c === "restore") return done(await studio.snapshotRestore(b, await input(1024 * 1024)));
+      if (n === 3 && a === "snapshots" && c === "restore")
+        return done(await studio.snapshotRestore(b, await input(1024 * 1024)));
       if (n === 3 && a === "jobs") {
         const i = await input();
         if (c === "stop") return done({ job: await studio.stopJob(b, i.mode ?? "now") });
         if (c === "resume") return done({ job: studio.resumeJob(b, { userInitiated: true }) });
         if (c === "accept") return done(await studio.acceptJob(b, i.action, { confirmUnverified: i.confirmUnverified === true, confirmQualityUnproven: i.confirmQualityUnproven === true }));
         if (c === "wax-seal") { // the project's tests can take minutes: answer at once, the result arrives as studio_update
-          const run = studio.sealJob(b); run.catch(() => {});
-          let timer; const first = await Promise.race([run, new Promise((r) => { timer = setTimeout(r, 1000, null); })]);
+          const run = studio.sealJob(b);
+          run.catch(() => {});
+          let timer;
+          const first = await Promise.race([run, new Promise((r) => { timer = setTimeout(r, 1000, null); })]);
           clearTimeout(timer);
           return done({ job: studio.job(b), waxSeal: first || studio.job(b).waxSeal });
         }
@@ -655,11 +760,17 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     }
     if (area === "studio" && n === 2 && a === "departments") {
       if (m === "PATCH") return done({ department: studio.updateDept(b, await input()) });
-      if (m === "DELETE") { const i = await input(); return done(studio.remove(b, { mergeIntoDeptId: i.mergeIntoDeptId ?? q.get("mergeIntoDeptId"), discardMemory: i.discardMemory === true || q.get("discardMemory") === "1" })); }
+      if (m === "DELETE") {
+        const i = await input();
+        return done(studio.remove(b, { mergeIntoDeptId: i.mergeIntoDeptId ?? q.get("mergeIntoDeptId"), discardMemory: i.discardMemory === true || q.get("discardMemory") === "1" }));
+      }
     }
     if (key === "POST honey-climb") {
       if (rest === "arm") return done({ run: await honeyClimb.arm(await input(256 * 1024)) });
-      if (n === 2 && b === "decision") { const i = await input(); return done({ run: await honeyClimb.decide(a, i.action, { mode: i.mode ?? "now" }) }); }
+      if (n === 2 && b === "decision") {
+        const i = await input();
+        return done({ run: await honeyClimb.decide(a, i.action, { mode: i.mode ?? "now" }) });
+      }
     }
     if (key === "GET honey-climb" && n === 2 && b === "capture") { // the client only names the run: the file name is the server's own
       const png = honeyClimb.capture(a);
@@ -675,7 +786,10 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     }
     if (key === "POST council") {
       if (rest === "estimate") return done(await council.estimate(await input()));
-      if (rest === "run") { const run = await council.run(await input(1024 * 1024)); return done({ runId: run.id, run }, 201); }
+      if (rest === "run") {
+        const run = await council.run(await input(1024 * 1024));
+        return done({ runId: run.id, run }, 201);
+      }
     }
     if (key === "GET council") {
       if (rest === "runs") return done({ runs: council.runs(project()) });
@@ -686,7 +800,8 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
 
   /** What the pivot card shows: contract, gate, both seals, the newest pictures and the exceptions in force. A legacy project has contract: null. */
   function gateView(projectId) {
-    const g = productionGateOf(store); const st = g.status(projectId);
+    const g = productionGateOf(store);
+    const st = g.status(projectId);
     if (!st) return { contract: null, gate: null };
     const job = hive?.studio?.summary?.(projectId)?.activeJob || null; const base = `/api/projects/${encodeURIComponent(projectId)}/production-gate/evidence`;
     return {
@@ -698,7 +813,8 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
       job: job?.id ? { id: job.id, status: job.status, threadId: job.threadId, isolated: job.workspace !== "in_place_checkpointed" } : null,
       waxSeal: job?.id ? job.waxSeal : null, proofSeal: job?.proofSeal || null,
       pillars: st.pillars.map((p) => {
-        const e = hive?.proofs?.evidenceView(projectId, p.id) || null; const next = g.otherMethods(projectId, st.contract.pillars.find((x) => x.id === p.id))[0] || null;
+        const e = hive?.proofs?.evidenceView(projectId, p.id) || null;
+        const next = g.otherMethods(projectId, st.contract.pillars.find((x) => x.id === p.id))[0] || null;
         return {
           id: p.id, title: p.title, state: p.state, open: p.open, verdict: p.verdict, basis: p.basis, message: p.message, awaitingApproval: p.awaitingApproval, captureHash: p.captureHash, checkedAt: p.checkedAt, methodId: p.methodId, rejectedMethods: p.rejectedMethods,
           nextMethod: next ? { id: next.id, title: next.title || next.id } : null, pivots: p.pivots, reviewRequired: p.reviewRequired, needs: p.needs, awaits: p.awaits, reviewer: p.reviewer, debt: p.debt.length, budget: p.proof,
@@ -712,24 +828,39 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
 
   /** Every POST here is one click of the user (this API needs the user's access token; bees never get it). */
   async function gateRoute(req, res, projectId, action, arg, n) {
-    const m = req.method; if (!store?.getProject?.(projectId)) throw httpError(404, "unknown project");
+    const m = req.method;
+    if (!store?.getProject?.(projectId)) throw httpError(404, "unknown project");
     const g = productionGateOf(store);
     if (m === "GET" && !action) return ok(res, { ok: true, ...gateView(projectId) });
     if (m === "GET" && action === "evidence" && arg) { // the client names a picture by its id: the file name and its hash are the server's own
-      const f = hive?.proofs?.readFrame(projectId, arg, Number(n)); if (!f) throw httpError(404, "this picture is gone or was changed");
+      const f = hive?.proofs?.readFrame(projectId, arg, Number(n));
+      if (!f) throw httpError(404, "this picture is gone or was changed");
       res.writeHead(200, { "Content-Type": f.type, "Content-Length": f.buffer.length, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline" });
-      res.end(f.buffer); return true;
+      res.end(f.buffer);
+      return true;
     }
-    if (m !== "POST" || arg || !["approve-proof", "pivot", "grant-exception", "revoke-exception", "user-capture"].includes(action)) return false;
+    if (m !== "POST" || arg || !["approve-proof", "pivot", "grant-exception", "revoke-exception", "user-capture"].includes(action))
+      return false;
     const i = await body(req, action === "user-capture" ? USER_CAPTURE_MAX_BODY : 64 * 1024);
     if (!i || typeof i !== "object" || Array.isArray(i)) throw httpError(400, "a JSON object is required");
-    if (!g.hasContract(projectId)) throw httpError(409, "This project has no production contract.", { code: "no_contract" });
-    const only = (...keys) => { const x = Object.keys(i).find((k) => !keys.includes(k)); if (x) throw httpError(400, `unknown field "${x.slice(0, 40)}"`); };
-    const pillarId = () => { if (typeof i.pillarId !== "string" || !i.pillarId) throw httpError(400, "pillarId is required"); return i.pillarId; };
+    if (!g.hasContract(projectId))
+      throw httpError(409, "This project has no production contract.", { code: "no_contract" });
+    const only = (...keys) => {
+      const x = Object.keys(i).find((k) => !keys.includes(k));
+      if (x) throw httpError(400, `unknown field "${x.slice(0, 40)}"`);
+    };
+    const pillarId = () => {
+      if (typeof i.pillarId !== "string" || !i.pillarId) throw httpError(400, "pillarId is required");
+      return i.pillarId;
+    };
     let result;
-    if (action === "approve-proof") { only("pillarId", "captureHash"); result = g.approveProof({ projectId, pillarId: pillarId(), captureHash: i.captureHash ?? null, userInitiated: true }); }
-    else if (action === "pivot") {
-      only("pillarId", "methodId"); const id = pillarId(); if (!g.status(projectId).pillars.some((p) => p.id === id)) throw httpError(404, "unknown pillar");
+    if (action === "approve-proof") {
+      only("pillarId", "captureHash");
+      result = g.approveProof({ projectId, pillarId: pillarId(), captureHash: i.captureHash ?? null, userInitiated: true });
+    } else if (action === "pivot") {
+      only("pillarId", "methodId");
+      const id = pillarId();
+      if (!g.status(projectId).pillars.some((p) => p.id === id)) throw httpError(404, "unknown pillar");
       const saved = (await hive?.studio?.checkpointWork(projectId)) || null;
       result = g.switchMethod({ projectId, pillarId: id, methodId: i.methodId ?? null, userInitiated: true });
       if (!result.ok) throw httpError(409, result.reason, { code: result.code });
@@ -737,7 +868,8 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     } else if (action === "grant-exception") {
       only("predicateId", "pillarId", "paths", "reason");
       const x = Object.hasOwn(USER_EXCEPTIONS, String(i.predicateId)) ? USER_EXCEPTIONS[i.predicateId] : null; if (!x) throw httpError(400, "this exception cannot be granted here");
-      if (x.scope === "paths" && !(Array.isArray(i.paths) && i.paths.length && i.paths.length <= 40)) throw httpError(400, "name the folders this exception is for");
+      if (x.scope === "paths" && !(Array.isArray(i.paths) && i.paths.length && i.paths.length <= 40))
+        throw httpError(400, "name the folders this exception is for");
       const reason = typeof i.reason === "string" ? i.reason : null;
       const grant = i.predicateId === "user_continue_unproven" ? g.acceptUnproven({ projectId, pillarId: pillarId(), reason, userInitiated: true })
         : g.issueGrant({ projectId, ruleId: x.ruleId, predicateId: i.predicateId, scope: x.scope === "paths" ? { paths: i.paths } : { pillarId: pillarId() }, reason, userInitiated: true });
@@ -746,7 +878,9 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
       only("grantId"); if (!g.status(projectId).grants.some((x) => x.id === i.grantId)) throw httpError(404, "unknown exception"); // never another project's
       result = { revoked: g.revokeGrant(i.grantId, { userInitiated: true }) };
     } else {
-      only("pillarId", "dataUrl"); const png = /^data:image\/png;base64,([A-Za-z0-9+/]+={0,2})$/.exec(typeof i.dataUrl === "string" ? i.dataUrl : ""); if (!png) throw httpError(415, "Only a PNG screenshot can be added.");
+      only("pillarId", "dataUrl");
+      const png = /^data:image\/png;base64,([A-Za-z0-9+/]+={0,2})$/.exec(typeof i.dataUrl === "string" ? i.dataUrl : "");
+      if (!png) throw httpError(415, "Only a PNG screenshot can be added.");
       if (!hive?.proofs) throw httpError(404, "Hive Studio is not available");
       result = hive.proofs.addUserCapture({ projectId, pillarId: pillarId(), buffer: Buffer.from(png[1], "base64") });
     }
@@ -761,13 +895,17 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
       const mu = registerMethodsUpgradeRoutes(null, { store, readBody: body, send, onUpgraded: (id) => hive?.studio?.changed?.(id) });
       if (await mu.handle(req, res, url)) return true;
     }
-    let mt; const pg = PRODUCTION_GATE_PATH.exec(p);
+    let mt;
+    const pg = PRODUCTION_GATE_PATH.exec(p);
 
     const wiz = WIZARD_PATH.exec(p);
     if (pg || wiz || (mt = HIVE_PATH.exec(p))) {
-      try { return await (pg ? gateRoute(req, res, ...pg.slice(1)) : wiz ? wizardRoute(req, res, wiz[1]) : hiveRoute(req, res, url, mt[1], mt[2])); } catch (e) {
+      try {
+        return await (pg ? gateRoute(req, res, ...pg.slice(1)) : wiz ? wizardRoute(req, res, wiz[1]) : hiveRoute(req, res, url, mt[1], mt[2]));
+      } catch (e) {
         const status = [400, 403, 404, 409, 413, 415].includes(e?.status) ? e.status : e?.status ? 500 : 400;
-        if (!res.headersSent) send(res, status, { error: String(e?.message || e).split("\n")[0].slice(0, 500), ...(e?.status && typeof e.code === "string" ? { code: e.code } : {}), ...(e?.jobId ? { jobId: e.jobId } : {}), ...(e?.details ? { details: e.details } : {}), ...(e?.conflicts ? { conflicts: e.conflicts } : {}) });
+        if (!res.headersSent)
+          send(res, status, { error: String(e?.message || e).split("\n")[0].slice(0, 500), ...(e?.status && typeof e.code === "string" ? { code: e.code } : {}), ...(e?.jobId ? { jobId: e.jobId } : {}), ...(e?.details ? { details: e.details } : {}), ...(e?.conflicts ? { conflicts: e.conflicts } : {}) });
         return true;
       }
     }
@@ -784,7 +922,8 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     // ---- workflows
     if (p === "/api/v2/workflows") {
       const wf = await workflows();
-      if (m === "GET") return ok(res, { workflows: wf.store.list({ projectId: url.searchParams.get("projectId") || null }).map((w) => decorateWorkflow(wf, w)) });
+      if (m === "GET")
+        return ok(res, { workflows: wf.store.list({ projectId: url.searchParams.get("projectId") || null }).map((w) => decorateWorkflow(wf, w)) });
       if (m === "POST") {
         const b = await body(req);
         const { schedule, ...def } = b && typeof b === "object" ? b : {};
@@ -792,7 +931,12 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
         if (wants) wf.m.toSchedulerSchedule(schedule); // validate before anything is saved
         const created = wf.store.create(def);
         if (wants) {
-          try { linkSchedule(wf, created, schedule); } catch (e) { wf.store.delete(created.id); throw e; }
+          try {
+            linkSchedule(wf, created, schedule);
+          } catch (e) {
+            wf.store.delete(created.id);
+            throw e;
+          }
         }
         return ok(res, { workflow: decorateWorkflow(wf, created) }, 201);
       }
@@ -813,8 +957,10 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
       const removing = schedule === null || schedule?.kind === "manual" || schedule?.kind === "off" || schedule?.remove === true;
       if (schedule !== undefined && !removing) wf.m.toSchedulerSchedule(schedule);
       const updated = Object.keys(patch).length ? wf.store.update(mt[1], patch) : wf.store.get(mt[1]);
-      if (schedule !== undefined) { if (removing || linkedTask(updated.id) || schedule?.enabled !== false) linkSchedule(wf, updated, schedule); }
-      else if (linkedTask(updated.id) && (patch.name !== undefined || patch.steps !== undefined)) linkSchedule(wf, updated, undefined); // refresh its title
+      if (schedule !== undefined) {
+        if (removing || linkedTask(updated.id) || schedule?.enabled !== false) linkSchedule(wf, updated, schedule);
+      } else if (linkedTask(updated.id) && (patch.name !== undefined || patch.steps !== undefined))
+        linkSchedule(wf, updated, undefined); // refresh its title
       return ok(res, { workflow: decorateWorkflow(wf, updated) });
     }
     if ((mt = new RegExp(`^/api/v2/workflows/${ID_SEG}/run$`).exec(p)) && m === "POST") {
@@ -834,7 +980,8 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
       if (!w) throw httpError(404, "workflow not found");
       const b = await body(req);
       const raw = b?.remove === true ? null : b?.schedule;
-      if (raw === undefined && !linkedTask(w.id)) throw httpError(400, "choose a schedule (cron, interval, daily or weekly)");
+      if (raw === undefined && !linkedTask(w.id))
+        throw httpError(400, "choose a schedule (cron, interval, daily or weekly)");
       const task = linkSchedule(wf, w, raw, { enabled: typeof b?.enabled === "boolean" ? b.enabled : undefined });
       return ok(res, { ok: true, task, workflow: decorateWorkflow(wf, w) });
     }
@@ -854,7 +1001,10 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
       if (isUnc(wt)) throw httpError(400, "UNC worktree paths are not allowed");
       const wp = await import("./worktree_preview.mjs");
       const noCmd = b?.cmd === undefined || b?.cmd === null || b?.cmd === "";
-      if (!noCmd) { const cmdError = wp.validatePreviewCommand(b?.cmd, b?.args ?? []); if (cmdError) throw httpError(400, cmdError); }
+      if (!noCmd) {
+        const cmdError = wp.validatePreviewCommand(b?.cmd, b?.args ?? []);
+        if (cmdError) throw httpError(400, cmdError);
+      }
       if (typeof wt !== "string" || !path.isAbsolute(wt) || !fs.existsSync(wt) || !fs.statSync(wt).isDirectory()) {
         throw httpError(400, "worktreePath must be an existing absolute local folder");
       }
@@ -870,7 +1020,8 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     }
     if (m === "POST" && p === "/api/v2/previews/stop") { // v2.4: body form of /api/v2/previews/:id/stop
       const b = await body(req, 1024);
-      if (typeof b?.id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(b.id)) throw httpError(400, "id is required");
+      if (typeof b?.id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(b.id))
+        throw httpError(400, "id is required");
       return ok(res, await (await previews()).stop(b.id));
     }
     if ((mt = new RegExp(`^/api/v2/previews/${ID_SEG}/stop$`).exec(p)) && m === "POST") {
@@ -884,7 +1035,8 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     }
     if (p === "/api/v2/notes") {
       const h = await handoff();
-      if (m === "GET") return ok(res, { notes: h.notes.list({ projectId: url.searchParams.get("projectId") || null }) });
+      if (m === "GET")
+        return ok(res, { notes: h.notes.list({ projectId: url.searchParams.get("projectId") || null }) });
       if (m === "POST") {
         const b = await body(req, 16 * 1024);
         const r = h.notes.post({
@@ -913,7 +1065,10 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
           const { pickForTask } = await import("./router.mjs");
           const st = await o.routerState();
           const label = (pid) => shortText(String(st?.providers?.[pid]?.label || st?.providers?.[pid]?.name || pid || ""), 60);
-          const pickOf = (type) => { const r = pickForTask(type, st, {}); return r?.ok ? { providerId: r.providerId, label: label(r.providerId) } : { providerId: null, label: "", blocked: shortText(String(r?.reason || "no eligible model"), 120) }; };
+          const pickOf = (type) => {
+            const r = pickForTask(type, st, {});
+            return r?.ok ? { providerId: r.providerId, label: label(r.providerId) } : { providerId: null, label: "", blocked: shortText(String(r?.reason || "no eligible model"), 120) };
+          };
           providers = { items: wave.items.map((it) => pickOf(it.type)), integration: pickOf(wave.integrationStep.type) };
         } catch { providers = null; }
       }
@@ -957,11 +1112,18 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     // ---- v2.5.0 CLI & Model Updates (consolidated for Settings › CLI & Model Updates)
     if (m === "GET" && p === "/api/v2/cli-updates/status") {
       const w = await cliWatcher();
-      for (const id of Object.keys(w.status())) { try { await w.detectChannel(id); } catch { /* unknown stays unknown */ } }
+      for (const id of Object.keys(w.status())) {
+        try { await w.detectChannel(id); } catch { /* unknown stays unknown */ }
+      }
       const clis = w.status();
-      for (const id of Object.keys(clis)) clis[id] = { ...clis[id], installed: Boolean(clis[id].version) || Boolean(await cliPath(id)), busy: lock.busy().has(id) };
+      for (const id of Object.keys(clis))
+        clis[id] = { ...clis[id], installed: Boolean(clis[id].version) || Boolean(await cliPath(id)), busy: lock.busy().has(id) };
       let models = null;
-      try { models = modelUpdates?.status ? await modelUpdates.status() : null; } catch (e) { models = { error: String(e?.message || e).slice(0, 160) }; }
+      try {
+        models = modelUpdates?.status ? await modelUpdates.status() : null;
+      } catch (e) {
+        models = { error: String(e?.message || e).slice(0, 160) };
+      }
       return ok(res, {
         clis, locks: lock.holders(), models,
         autoUpdateClis: w.autoUpdateEnabled, autoReconcileLocal: settingsToggle("autoReconcileLocal"), autoRefreshModels: settingsToggle("autoRefreshModels"),
@@ -975,17 +1137,31 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
       for (const id of Object.keys(w.status())) {
         const exe = await cliPath(id);
         if (!exe) continue; // not installed: never spawn a missing CLI
-        if (lock.holder(id)) { probed.push({ cliId: id, skipped: true, reason: "update in progress" }); continue; }
-        try { const r = await w.probeCli(id, exe); const latest = r.version ? await w.checkLatest(id) : null; probed.push({ cliId: id, version: r.version, latestVersion: latest }); } catch (e) { probed.push({ cliId: id, error: String(e?.message || e).slice(0, 160) }); }
+        if (lock.holder(id)) {
+          probed.push({ cliId: id, skipped: true, reason: "update in progress" });
+          continue;
+        }
+        try {
+          const r = await w.probeCli(id, exe);
+          const latest = r.version ? await w.checkLatest(id) : null;
+          probed.push({ cliId: id, version: r.version, latestVersion: latest });
+        } catch (e) {
+          probed.push({ cliId: id, error: String(e?.message || e).slice(0, 160) });
+        }
       }
       let models = null;
-      try { models = modelUpdates?.refresh ? await modelUpdates.refresh({ manual: true, network: true, local: true }) : null; } catch (e) { models = { ok: false, error: String(e?.message || e).slice(0, 160) }; }
+      try {
+        models = modelUpdates?.refresh ? await modelUpdates.refresh({ manual: true, network: true, local: true }) : null;
+      } catch (e) {
+        models = { ok: false, error: String(e?.message || e).slice(0, 160) };
+      }
       return ok(res, { ok: true, probed, models, clis: w.status() });
     }
     if (m === "POST" && p === "/api/v2/cli-updates/update-cli") {
       const b = await body(req, 1024);
       const w = await cliWatcher();
-      if (typeof b?.cliId !== "string" || !Object.hasOwn(w.status(), b.cliId)) throw httpError(400, "cliId must name a watched CLI");
+      if (typeof b?.cliId !== "string" || !Object.hasOwn(w.status(), b.cliId))
+        throw httpError(400, "cliId must name a watched CLI");
       const r = await w.updateCli(b.cliId, { forceManual: true, activeWorkerClis: activeClis() });
       if (r.code === "CLI_BUSY") return ok(res, { ...r, error: r.reason, cli: w.status()[b.cliId] }, 409);
       if (!r.ok && r.status !== "unchanged") throw httpError(409, r.reason || "update refused");
@@ -1008,7 +1184,8 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     }
     if (m === "POST" && p === "/api/v2/cli-updates/upgrade-pin") { // the user clicked "Opus 5.6 available" on a pinned seat
       const b = await body(req, 2048);
-      if (typeof b?.seat !== "string" || typeof b?.modelId !== "string") throw httpError(400, "seat and modelId are required");
+      if (typeof b?.seat !== "string" || typeof b?.modelId !== "string")
+        throw httpError(400, "seat and modelId are required");
       if (!modelUpdates?.upgradePin) throw httpError(409, "model updates are unavailable");
       const r = await modelUpdates.upgradePin(b.seat, b.modelId);
       if (!r?.ok) throw httpError(409, r?.error || "upgrade refused");
@@ -1019,7 +1196,8 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     if (p === "/api/v2/accounts") {
       const a = await accounts();
       if (m === "GET") {
-        const am = await accountMod(); await machinesReady;
+        const am = await accountMod();
+        await machinesReady;
         const usage = typeof a.usage === "function" ? a.usage() : {};
         const list = a.list({ provider: url.searchParams.get("provider") || undefined }).map((x) => {
           const u = usage[x.id];
@@ -1035,11 +1213,14 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
         let configDir = typeof rawDir === "string" && rawDir.trim() ? rawDir.trim() : null;
         if (!configDir) { // v2.4 Wave C2: no custom folder -> a fresh isolated one under <dataDir>/accounts (sign in there once)
           const am = await accountMod();
-          if (!am.isValidProvider(b?.provider)) throw httpError(400, `unknown provider: ${shortText(String(b?.provider ?? ""), 40)}`);
+          if (!am.isValidProvider(b?.provider))
+            throw httpError(400, `unknown provider: ${shortText(String(b?.provider ?? ""), 40)}`);
           configDir = path.join(dataDir, "accounts", `${b.provider}-${crypto.randomBytes(5).toString("hex")}`);
         }
         const account = a.add({ provider: b?.provider, label: b?.label, configDir });
-        try { fs.mkdirSync(account.configDir, { recursive: true }); } catch { /* the CLI creates it on first sign-in */ }
+        try {
+          fs.mkdirSync(account.configDir, { recursive: true });
+        } catch { /* the CLI creates it on first sign-in */ }
         return ok(res, { account }, 201);
       }
     }
@@ -1052,24 +1233,37 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     if (m === "GET" && p === "/api/v2/extra-clis") {
       const disc = await import("./discovery.mjs");
       let d = null;
-      try { d = typeof getDiscovery === "function" ? await getDiscovery({ force: url.searchParams.get("refresh") === "1" }) : null; } catch { d = null; }
+      try {
+        d = typeof getDiscovery === "function" ? await getDiscovery({ force: url.searchParams.get("refresh") === "1" }) : null;
+      } catch {
+        d = null;
+      }
       const extra = d?.extraClis || await disc.discoverExtraClis({});
       return ok(res, { clis: disc.extraCliStatus(extra) });
     }
     // ---- v2.4 Wave C2 multi-machine quota pooling (non-secret snapshots only)
-    if (m === "GET" && p === "/api/v2/accounts/machines/export") { await machinesReady; return ok(res, { snapshot: localSnapshot() }); }
+    if (m === "GET" && p === "/api/v2/accounts/machines/export") {
+      await machinesReady;
+      return ok(res, { snapshot: localSnapshot() });
+    }
     if (m === "POST" && p === "/api/v2/accounts/machines/sync") {
       const b = await body(req, 32 * 1024);
       await machinesReady;
       const ms = machines();
-      if (b?.snapshot !== undefined) return ok(res, { ok: true, machine: ms.upsert(b.snapshot, { source: "import" }), machineQuotas: machineQuotas() });
+      if (b?.snapshot !== undefined)
+        return ok(res, { ok: true, machine: ms.upsert(b.snapshot, { source: "import" }), machineQuotas: machineQuotas() });
       // Pull: a paired machine's read-only GET /remote/status (Remote Companion listener) with a device token it issued.
       const pm = await import("./peer_collab.mjs");
       const origin = pm.cleanPeerUrl(b?.peerUrl);
       if (!origin) throw httpError(400, "send { snapshot } or { peerUrl: http(s)://host:port, deviceToken }");
-      if (typeof b?.deviceToken !== "string" || !/^[A-Za-z0-9._~+/=-]{16,300}$/.test(b.deviceToken)) throw httpError(400, "deviceToken is required to read a paired machine's status");
+      if (typeof b?.deviceToken !== "string" || !/^[A-Za-z0-9._~+/=-]{16,300}$/.test(b.deviceToken))
+        throw httpError(400, "deviceToken is required to read a paired machine's status");
       let r;
-      try { r = await fetchFn()(`${origin}/remote/status`, { headers: { authorization: `Bearer ${b.deviceToken}`, accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(6000) }); } catch { throw httpError(409, "could not reach that machine"); }
+      try {
+        r = await fetchFn()(`${origin}/remote/status`, { headers: { authorization: `Bearer ${b.deviceToken}`, accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(6000) });
+      } catch {
+        throw httpError(409, "could not reach that machine");
+      }
       const text = (await r.text()).slice(0, 64 * 1024);
       if (!r.ok) throw httpError(409, `that machine answered HTTP ${r.status}`);
       let j = null;
@@ -1099,9 +1293,11 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     if (m === "POST" && p === "/api/v2/plugins/install") {
       // v2.4 Wave C2: { manifest, files } (Install Plugin in Options) or { srcDir } (a local folder) -> <dataDir>/plugins-v2
       const b = await body(req, PLUGIN_INSTALL_MAX_BODY);
-      if (b?.manifest !== undefined) return ok(res, { plugin: (await plugins()).installFromManifest(b.manifest, b?.files ?? {}, { source: "json" }) }, 201);
+      if (b?.manifest !== undefined)
+        return ok(res, { plugin: (await plugins()).installFromManifest(b.manifest, b?.files ?? {}, { source: "json" }) }, 201);
       if (isUnc(b?.srcDir)) throw httpError(400, "network/UNC plugin sources are not allowed");
-      if (typeof b?.srcDir !== "string" || !path.isAbsolute(b.srcDir)) throw httpError(400, "send { manifest, files } or an absolute local { srcDir }");
+      if (typeof b?.srcDir !== "string" || !path.isAbsolute(b.srcDir))
+        throw httpError(400, "send { manifest, files } or an absolute local { srcDir }");
       return ok(res, { plugin: (await plugins()).installFromDir(b.srcDir, { source: "local" }) }, 201);
     }
     if ((mt = new RegExp(`^/api/v2/plugins/${ID_SEG}/reload$`).exec(p)) && m === "POST") {
@@ -1132,7 +1328,8 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     // ---- ad blocker
     if (m === "GET" && p === "/api/v2/adblock/status") return ok(res, (await adblock()).details());
     // v2.3 (GPU-12): what the host pushes into the native Browser (Rust re-validates every field)
-    if (m === "GET" && p === "/api/v2/adblock/config") return ok(res, (await adblock()).nativeConfig({ webkit: process.platform !== "win32" }));
+    if (m === "GET" && p === "/api/v2/adblock/config")
+      return ok(res, (await adblock()).nativeConfig({ webkit: process.platform !== "win32" }));
     if (m === "GET" && p === "/api/v2/adblock/rules") return ok(res, { text: (await adblock()).customRules });
     if (m === "POST" && p === "/api/v2/adblock/toggle") {
       const b = await body(req, 1024);
@@ -1176,7 +1373,11 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     if (m === "GET" && Object.hasOwn(COMPANION_FILES, p)) {
       const f = COMPANION_FILES[p];
       let buf;
-      try { buf = fs.readFileSync(path.join(WEB_DIR, f.file)); } catch { throw httpError(404, "not found"); } // never echo a local path
+      try {
+        buf = fs.readFileSync(path.join(WEB_DIR, f.file));
+      } catch {
+        throw httpError(404, "not found");
+      } // never echo a local path
       const headers = {
         "content-type": f.type, "content-length": buf.length, "cache-control": "no-store",
         "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
@@ -1197,7 +1398,10 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
       remoteGateway ||= r.m.createRemoteGatewayServer({
         pinManager: r.pairing, deviceStore: r.devices, auditLog: r.audit,
         // the phone's approval list refreshes ticket <-> card links first (resolved cards retired, expired tickets re-issued)
-        approvalStore: { ...r.approvals, listPending: () => { refreshTickets(r); return r.approvals.listPending(); } },
+        approvalStore: { ...r.approvals, listPending: () => {
+          refreshTickets(r);
+          return r.approvals.listPending();
+        } },
         stateProvider: remoteStateProvider(store, { webPush: () => r.webPush.view(), quotaSnapshot: () => (machinesMod ? localSnapshot() : null) }),
         onApprove: (ticket, { deviceId }) => applyTicketDecision(r, ticket, "approve", deviceId),
         onDeny: (ticket, { deviceId }) => applyTicketDecision(r, ticket, "deny", deviceId),
@@ -1228,7 +1432,8 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
       const { pin, expiresAt } = r.pairing.issuePin(); // returned once, here only — never persisted or echoed by /status
       return ok(res, { ok: true, pin, expiresAt });
     }
-    if (m === "GET" && p === "/api/v2/remote/devices") return ok(res, { devices: (await remote()).devices.list().map(publicDevice) });
+    if (m === "GET" && p === "/api/v2/remote/devices")
+      return ok(res, { devices: (await remote()).devices.list().map(publicDevice) });
     if (m === "POST" && p === "/api/v2/remote/revoke") {
       const b = await body(req, 1024);
       const id = typeof b?.deviceId === "string" ? b.deviceId : "";
@@ -1282,7 +1487,8 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
       const act = p.slice("/api/v2/peers/sync/".length);
       if (act === "start") {
         const port = b?.port === undefined || b?.port === null || b?.port === "" ? 0 : Number(b.port);
-        if (!Number.isInteger(port) || port < 0 || port > 65535) throw httpError(400, "port must be an integer 0-65535");
+        if (!Number.isInteger(port) || port < 0 || port > 65535)
+          throw httpError(400, "port must be an integer 0-65535");
         peerServer ||= pc.m.createPeerSyncServer({ state: pc.sync, label: peerLabel() });
         const srv = peerServer;
         try { await srv.start({ lan: b?.lan === true, port }); } catch (e) {
@@ -1306,15 +1512,20 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
         if (b?.kind === "plan") {
           const pid = typeof b?.projectId === "string" && b.projectId ? b.projectId : store?.state?.activeProjectId;
           const plan = typeof readPlanned === "function" && pid ? readPlanned(pid) : null;
-          if (!plan || !String(plan.text || "").trim()) throw httpError(404, "the active project has no plan (planned.md) to share");
+          if (!plan || !String(plan.text || "").trim())
+            throw httpError(404, "the active project has no plan (planned.md) to share");
           item = pc.sync.share({ id: `plan_${String(plan.projectId).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40) || "active"}`, kind: "plan", title: `Plan: ${shortText(plan.projectName, 100)}`, body: plan.text });
         } else item = pc.sync.share({ kind: b?.kind, title: b?.title, body: b?.body });
         return ok(res, { ok: true, item, ...peerSyncView(pc) });
       }
-      if (act === "unshare") { if (!pc.sync.unshare(String(b?.id ?? ""))) throw httpError(404, "shared item not found"); return ok(res, { ok: true, ...peerSyncView(pc) }); }
+      if (act === "unshare") {
+        if (!pc.sync.unshare(String(b?.id ?? ""))) throw httpError(404, "shared item not found");
+        return ok(res, { ok: true, ...peerSyncView(pc) });
+      }
       if (act === "now") {
         const r = await pc.m.syncWithPeer(pc.sync, String(b?.remoteId ?? ""), { fetchImpl: fetchFn(), label: peerLabel() });
-        if (!r.ok) throw httpError(r.status === 401 ? 401 : r.status === 413 ? 413 : 409, r.error || "peer sync failed"); // R2-H1: honest failure, last good snapshot kept
+        if (!r.ok)
+          throw httpError(r.status === 401 ? 401 : r.status === 413 ? 413 : 409, r.error || "peer sync failed"); // R2-H1: honest failure, last good snapshot kept
         return ok(res, { ok: true, receivedCount: r.received, pushedCount: r.pushed, ...peerSyncView(pc) });
       }
       if (act === "revoke") {
@@ -1343,7 +1554,8 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
   }
 
   async function handle(req, res, url) {
-    if (closed || !(url.pathname.startsWith("/api/v2/") || PRODUCTION_GATE_PATH.test(url.pathname) || METHODS_UPGRADE_PATH.test(url.pathname))) return false;
+    if (closed || !(url.pathname.startsWith("/api/v2/") || PRODUCTION_GATE_PATH.test(url.pathname) || METHODS_UPGRADE_PATH.test(url.pathname)))
+      return false;
     try {
       return await route(req, res, url);
     } catch (e) {
@@ -1358,7 +1570,10 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
   function startBackground({ cliCheckDelayMs = 60_000, cliIntervalMs } = {}) {
     if (closed || cliBoot) return;
     cliBoot = setTimeout(() => {
-      cliWatcher().then((w) => { if (!closed) w.startAutoUpdateTimer({ ...(cliIntervalMs ? { intervalMs: cliIntervalMs } : {}), activeWorkerClis: activeClis }); }).catch(() => {});
+      cliWatcher().then((w) => {
+        if (!closed)
+          w.startAutoUpdateTimer({ ...(cliIntervalMs ? { intervalMs: cliIntervalMs } : {}), activeWorkerClis: activeClis });
+      }).catch(() => {});
     }, Math.max(0, Number(cliCheckDelayMs) || 0));
     cliBoot.unref?.();
     workflows().then((wf) => { if (!closed && wf.store.runningRuns().length) ensureRunTracker(); }).catch(() => {});
@@ -1366,10 +1581,19 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
 
   async function close() {
     closed = true;
-    if (cliBoot) { clearTimeout(cliBoot); cliBoot = null; }
+    if (cliBoot) {
+      clearTimeout(cliBoot);
+      cliBoot = null;
+    }
     if (cliLoaded) { try { cliLoaded.stopAutoUpdateTimer(); } catch { /* best effort */ } }
-    if (runTracker) { clearInterval(runTracker); runTracker = null; }
-    if (unsubPermissions) { try { unsubPermissions(); } catch { /* best effort */ } unsubPermissions = null; }
+    if (runTracker) {
+      clearInterval(runTracker);
+      runTracker = null;
+    }
+    if (unsubPermissions) {
+      try { unsubPermissions(); } catch { /* best effort */ }
+      unsubPermissions = null;
+    }
     const gw = remoteGateway;
     remoteGateway = null;
     if (gw) { try { await gw.stop(); } catch { /* best effort: never hang shutdown */ } }

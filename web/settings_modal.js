@@ -205,7 +205,9 @@ export function settingsSearchIndex() {
  */
 export function applySavedSafety(draft, sent, saved, inputs = []) {
   for (const k of Object.keys(sent)) if (saved && k in saved && draft[k] === sent[k]) draft[k] = saved[k];
-  for (const i of inputs) if (i.dataset.safety in sent && Number(i.value) !== draft[i.dataset.safety]) i.value = String(draft[i.dataset.safety]);
+  for (const i of inputs)
+    if (i.dataset.safety in sent && Number(i.value) !== draft[i.dataset.safety])
+      i.value = String(draft[i.dataset.safety]);
 }
 
 export function findOptionsLeaf(leafId) {
@@ -339,7 +341,8 @@ export function fmtUptime(sec) {
 /** v1.2.34 Settings › About: everything comes from GET /api/about (package.json read by the server, never hardcoded). */
 export function aboutHtml(info) {
   if (!info) return `<div class="set-sec" data-about><h3>About</h3><p class="desc muted" data-about-msg>Loading app info…</p>${aboutUpdateHtml()}</div>`;
-  if (info.error) return `<div class="set-sec" data-about><h3>About</h3><p class="desc" data-about-msg>App info is unavailable right now (${esc(info.error)}).</p></div>`;
+  if (info.error)
+    return `<div class="set-sec" data-about><h3>About</h3><p class="desc" data-about-msg>App info is unavailable right now (${esc(info.error)}).</p></div>`;
   const r = info.runtime || {};
   const row = (k, v) => (v ? `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>` : "");
   const shell = r.shell === "desktop" ? "Desktop app (Tauri shell)" : "Browser (local server)";
@@ -383,7 +386,12 @@ export function createSettings({ dismissHosted = () => {}, backgrounds = null, g
     const prevDefer = deferApi;
     section = id;
     deferApi = API_SECTIONS.has(id);
-    try { render(); } finally { deferApi = prevDefer; section = prev; }
+    try {
+      render();
+    } finally {
+      deferApi = prevDefer;
+      section = prev;
+    }
     if (!API_SECTIONS.has(id)) loadedSections.add(id);
   }
 
@@ -395,7 +403,12 @@ export function createSettings({ dismissHosted = () => {}, backgrounds = null, g
     const prevDefer = deferApi;
     section = id;
     deferApi = false;
-    try { render(); } finally { deferApi = prevDefer; section = prev; }
+    try {
+      render();
+    } finally {
+      deferApi = prevDefer;
+      section = prev;
+    }
   }
 
   /** v2.4.4 (BRW-04): Agent Browser Permissions edits apply immediately (revocable remembered approvals). */
@@ -403,15 +416,25 @@ export function createSettings({ dismissHosted = () => {}, backgrounds = null, g
     if (!slot) return;
     let abpSeq = 0;
     const paint = (policy) => {
-      const st = getState(); if (st?.settings && policy) st.settings.browserApprovals = policy;
+      const st = getState();
+      if (st?.settings && policy) st.settings.browserApprovals = policy;
       slot.innerHTML = browserPermissionsHtml(policy || st?.settings?.browserApprovals, esc);
       wire();
     };
     const post = (patch, done) => {
       const seq = ++abpSeq;
       return api("/api/agent-browser/permissions", patch)
-        .then((p) => { if (seq !== abpSeq) return; if (p) delete p.forgotten; paint(p); if (done) toast(done, { ms: 1800 }); })
-        .catch((err) => { if (seq !== abpSeq) return; toast(err.message, { error: true }); paint(null); });
+        .then((p) => {
+          if (seq !== abpSeq) return;
+          if (p) delete p.forgotten;
+          paint(p);
+          if (done) toast(done, { ms: 1800 });
+        })
+        .catch((err) => {
+          if (seq !== abpSeq) return;
+          toast(err.message, { error: true });
+          paint(null);
+        });
     };
     function wire() {
       slot.querySelectorAll("[data-abp-toggle]").forEach((i) => (i.onchange = () => post({ [i.dataset.abpToggle]: i.checked })));
@@ -429,11 +452,13 @@ export function createSettings({ dismissHosted = () => {}, backgrounds = null, g
   let openOpts = {};
   function open(sec = "appearance", opts = {}) {
     dismissHosted(); // v2.6.1: a dialog living in the shared #modalBack ends properly before Settings takes its place
-    section = sec; openOpts = opts || {};
+    section = sec;
+    openOpts = opts || {};
     const ae = document.activeElement;
     openerEl = ae && ae !== document.body && !back.contains(ae) ? ae : null;
     if (onVoiceModels) { window.removeEventListener("hmd:voiceModels", onVoiceModels); onVoiceModels = null; }
-    micTestStop?.(); micTestStop = null;
+    micTestStop?.();
+    micTestStop = null;
     loadedSections = new Set();
     const st = getState();
     const s = st.settings || {};
@@ -546,7 +571,10 @@ export function createSettings({ dismissHosted = () => {}, backgrounds = null, g
         const zoneTarget = leafId === "appearance::bg_left" ? "left_sidebar" : leafId === "appearance::bg_right" ? "right_sidebar" : leafId === "appearance::bg_chat" ? "main_chat" : null;
         for (const blk of wrap.querySelectorAll(":scope > .set-sec")) {
           const kind = classifyBlock(secId, blk);
-          if (kind === "appearance::hidden_shell") { blk.hidden = true; continue; }
+          if (kind === "appearance::hidden_shell") {
+            blk.hidden = true;
+            continue;
+          }
           if (blk.dataset.dynHide === "1") { blk.hidden = true; continue; } // v2.4 Wave C3: not needed for the current choices
           if (leafId === null || !leafId.startsWith(`${secId}::`)) {
             if (blk.hasAttribute("data-aspect-profiles-sec")) blk.hidden = blk.dataset.autoOn === "0";
@@ -629,7 +657,8 @@ export function createSettings({ dismissHosted = () => {}, backgrounds = null, g
         }
       }
       if (crumbEl) crumbEl.textContent = "Search Results";
-      if (titleEl) titleEl.textContent = matchedSecs.size ? `Matches for “${rawQuery.trim()}”` : `No settings matching “${rawQuery.trim()}”`;
+      if (titleEl)
+        titleEl.textContent = matchedSecs.size ? `Matches for “${rawQuery.trim()}”` : `No settings matching “${rawQuery.trim()}”`;
       filterLeafContent(null);
       for (const [id] of SECTIONS) {
         const el = back.querySelector(`[data-content="${id}"]`);
@@ -667,7 +696,10 @@ export function createSettings({ dismissHosted = () => {}, backgrounds = null, g
     });
     back.querySelectorAll(".opt-leaf").forEach((b) => {
       b.onclick = () => {
-        if (searchEl && searchEl.value) { searchEl.value = ""; back.querySelectorAll(".opt-cat, .opt-leaf").forEach((el) => { el.hidden = false; }); }
+        if (searchEl && searchEl.value) {
+          searchEl.value = "";
+          back.querySelectorAll(".opt-cat, .opt-leaf").forEach((el) => { el.hidden = false; });
+        }
         showLeaf(b.dataset.leaf);
       };
     });
@@ -682,15 +714,25 @@ export function createSettings({ dismissHosted = () => {}, backgrounds = null, g
   function closeNow() {
     dismissHosted();
     if (onVoiceModels) { window.removeEventListener("hmd:voiceModels", onVoiceModels); onVoiceModels = null; }
-    micTestStop?.(); micTestStop = null;
-    navResizeObs?.disconnect(); navResizeObs = null;
-    clearTimeout(navPinTimer); navPinTimer = 0;
+    micTestStop?.();
+    micTestStop = null;
+    navResizeObs?.disconnect();
+    navResizeObs = null;
+    clearTimeout(navPinTimer);
+    navPinTimer = 0;
     reapplyLeafFilter = null;
-    kbEditor?.destroy(); kbEditor = null; liveSyncPanel?.destroy(); liveSyncPanel = null;
+    kbEditor?.destroy();
+    kbEditor = null;
+    liveSyncPanel?.destroy();
+    liveSyncPanel = null;
     loadedSections = new Set();
-    draft = null; initialDraftJson = "";
-    back.hidden = true; back.innerHTML = ""; back.onmousedown = null;
-    const st = getState().settings || {}; applyStyle(st.style || "minimal", st.palette || "obsidian");
+    draft = null;
+    initialDraftJson = "";
+    back.hidden = true;
+    back.innerHTML = "";
+    back.onmousedown = null;
+    const st = getState().settings || {};
+    applyStyle(st.style || "minimal", st.palette || "obsidian");
     if (openerEl && openerEl.isConnected && typeof openerEl.focus === "function") {
       try { openerEl.focus({ preventScroll: true }); } catch { /* opener gone */ }
     }
@@ -715,16 +757,27 @@ export function createSettings({ dismissHosted = () => {}, backgrounds = null, g
     return true;
   }
   function close({ force = false } = {}) {
-    if (force) { closeNow(); return true; }
+    if (force) {
+      closeNow();
+      return true;
+    }
     return requestClose();
   }
 
   const num = (k, label, min, max, hint) => `<label class="field">${label}<input type="number" data-safety="${k}" min="${min}" max="${max}" step="1" value="${esc(draft.safety[k])}"><small>${hint}</small></label>`;
   const rerender = (id) => {
     if (!back.querySelector(`[data-content="${id}"]`)) return;
-    const prev = section; const prevDefer = deferApi;
-    section = id; deferApi = API_SECTIONS.has(id) && !loadedSections.has(id);
-    try { render(); } finally { deferApi = prevDefer; section = prev; reapplyLeafFilter?.(); }
+    const prev = section;
+    const prevDefer = deferApi;
+    section = id;
+    deferApi = API_SECTIONS.has(id) && !loadedSections.has(id);
+    try {
+      render();
+    } finally {
+      deferApi = prevDefer;
+      section = prev;
+      reapplyLeafFilter?.();
+    }
   };
   const tog = (attr, checked, label, hint) => `<label class="toggle"><span>${label}<small>${hint}</small></span><input type="checkbox" class="sw" ${attr} ${checked ? "checked" : ""}></label>`;
 
@@ -743,7 +796,8 @@ export function createSettings({ dismissHosted = () => {}, backgrounds = null, g
         <div class="opt-card opt-card-pad"><div class="swatches">${PALETTES.map(([id, n, col]) => `<button class="swatch" data-pal="${id}"><i style="background:${col}"></i>${n}</button>`).join("")}</div></div></div>
 ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() : ""}`;
       if (L && customizer) { // v1.2.3 Wave 2: pane gap / padding / radius / title + top bar height, per layout profile
-        const o = L.opts; const lim = PROFILE_OPT_LIMITS;
+        const o = L.opts;
+        const lim = PROFILE_OPT_LIMITS;
         const typo = [...c.querySelectorAll(".set-sec")].find((x) => x.querySelector("h3")?.textContent.startsWith("Typography"));
         const orng = (k, label, lo, hi, hint, auto = false) => `<label class="field">${label} <b class="rv" data-lov="${k}">${auto && !o[k] ? "auto" : `${o[k]}px`}</b><input type="range" class="rng" data-lopt="${k}" data-auto="${auto ? 1 : ""}" min="${auto ? lo - 1 : lo}" max="${hi}" step="1" value="${auto && !o[k] ? lo - 1 : o[k]}"><small>${hint}</small></label>`;
         typo?.insertAdjacentHTML("beforebegin", `<div class="set-sec"><h3>Panes &amp; Window Chrome</h3><p class="desc">Spacing and shape of the docked panes (saved with the active layout profile <b>${esc(L.layout.active)}</b>).</p><div class="grid3">
@@ -756,7 +810,12 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
           <label class="field" data-edge-color-row${customizer.appearance.edgeBorders ? "" : " hidden"}>Border color<span class="key-row"><input type="color" class="clr" data-apc="edgeBorderColor" value="${esc(customizer.appearance.edgeBorderColor || "#3c4043")}"><code data-apv="edgeBorderColor">${esc(customizer.appearance.edgeBorderColor || "theme")}</code><button type="button" class="btn sm" data-apclr="edgeBorderColor">Theme</button></span><small>Empty = follows the color theme</small></label>
           <label class="field" data-win-effect-row>Window effect<select data-apsel="windowEffect">${Object.entries(WINDOW_EFFECT_LABELS).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select><small>Mica / Acrylic backdrop (Windows 11 desktop app; only active when using the default theme background)</small></label></div></div>`);
         c.querySelectorAll("[data-lopt]").forEach((r) => {
-          const show = () => { const v = Number(r.value); const auto = r.dataset.auto && v < Number(r.min) + 1; c.querySelector(`[data-lov="${r.dataset.lopt}"]`).textContent = auto ? "auto" : `${v}px`; return auto ? 0 : v; };
+          const show = () => {
+            const v = Number(r.value);
+            const auto = r.dataset.auto && v < Number(r.min) + 1;
+            c.querySelector(`[data-lov="${r.dataset.lopt}"]`).textContent = auto ? "auto" : `${v}px`;
+            return auto ? 0 : v;
+          };
           r.oninput = show;
           r.onchange = () => { L.setOpts({ [r.dataset.lopt]: show() }); };
         });
@@ -765,20 +824,40 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
           const row = c.querySelector("[data-edge-color-row]");
           if (row && i.dataset.apb === "edgeBorders") row.hidden = !i.checked;
         }));
-        c.querySelectorAll("[data-apclr]").forEach((b) => (b.onclick = () => { customizer.set({ [b.dataset.apclr]: "" }); const v = c.querySelector(`[data-apv="${b.dataset.apclr}"]`); if (v) v.textContent = "theme"; }));
+        c.querySelectorAll("[data-apclr]").forEach((b) => (b.onclick = () => {
+          customizer.set({ [b.dataset.apclr]: "" });
+          const v = c.querySelector(`[data-apv="${b.dataset.apclr}"]`);
+          if (v) v.textContent = "theme";
+        }));
       }
       const sync = () => {
         c.querySelectorAll("[data-style]").forEach((b) => b.classList.toggle("on", b.dataset.style === draft.style));
         c.querySelectorAll("[data-pal]").forEach((b) => b.classList.toggle("on", b.dataset.pal === draft.palette));
       };
       c.querySelectorAll("[data-style]").forEach((b) => (b.onclick = async () => { draft.style = b.dataset.style; sync(); applyStyle(draft.style, draft.palette); onStylePicked?.(draft.style); await persist({ style: draft.style }); if (draft) { const snap = JSON.parse(initialDraftJson || "{}"); snap.style = draft.style; initialDraftJson = JSON.stringify(snap); } }));
-      c.querySelectorAll("[data-pal]").forEach((b) => (b.onclick = async () => { draft.palette = b.dataset.pal; sync(); applyStyle(draft.style, draft.palette); await persist({ palette: draft.palette }); if (draft) { const snap = JSON.parse(initialDraftJson || "{}"); snap.palette = draft.palette; initialDraftJson = JSON.stringify(snap); } }));
+      c.querySelectorAll("[data-pal]").forEach((b) => (b.onclick = async () => {
+        draft.palette = b.dataset.pal;
+        sync();
+        applyStyle(draft.style, draft.palette);
+        await persist({ palette: draft.palette });
+        if (draft) {
+          const snap = JSON.parse(initialDraftJson || "{}");
+          snap.palette = draft.palette;
+          initialDraftJson = JSON.stringify(snap);
+        }
+      }));
       sync();
       if (customizer) wireCustomizer(c);
       if (backgrounds) backgrounds.wireSettings(c, { focus: openOpts.bgFocus || null }); // v1.2.30
     } else if (section === "layout") {
-      if (!L) { c.innerHTML = ""; return; }
-      const lay = L.layout; const names = profileNames(lay); const o = L.opts; const bucket = L.bucket();
+      if (!L) {
+        c.innerHTML = "";
+        return;
+      }
+      const lay = L.layout;
+      const names = profileNames(lay);
+      const o = L.opts;
+      const bucket = L.bucket();
       const closed = PANEL_IDS.filter((p) => !listPanels(activeTree(lay)).includes(p));
       const opts = (sel) => names.map((n) => `<option value="${esc(n)}" ${n === sel ? "selected" : ""}>${esc(n)}</option>`).join("");
       c.innerHTML = `<div class="set-sec"><h3>Docking &amp; Auto-Hide</h3><p class="desc">Drag splitters to resize. Every change is saved into the active profile. <b>Alt+L</b> opens the Visual Layout Editor.</p>
@@ -803,28 +882,58 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         <div class="set-sec"><h3>Arrangement</h3><p class="desc">The split tree of <b>${esc(lay.active)}</b>: rows split left → right, columns top → bottom.</p>
           <div class="opt-card opt-card-pad"><div class="atree">${treeHtml(L.tree || activeTree(lay), [])}</div>
           <div class="key-row" style="margin-top:10px"><button class="btn sm" data-amirror>⇋ Mirror left / right</button><button class="btn sm" data-areset>↺ Reset this profile</button><button class="btn sm primary" data-aeditor>✎ Visual Layout Editor</button><label class="field inline">Snap<select data-asnap>${SNAP_STEPS.map((v) => `<option value="${v}" ${v === o.snapPct ? "selected" : ""}>${v ? `${v}%` : "Off"}</option>`).join("")}</select></label></div></div></div>`;
-      const again = () => { rerender("layout"); rerender("appearance"); };
-      c.querySelectorAll("[data-abucket]").forEach((sel) => (sel.onchange = () => { L.setBucket(sel.dataset.abucket, sel.value); rerender("layout"); }));
-      c.querySelector("[data-llock]").onchange = (e) => { L.setLocked(e.target.checked); again(); };
-      c.querySelector("[data-lauto]").onchange = (e) => { L.setAuto(e.target.checked); again(); };
+      const again = () => {
+        rerender("layout");
+        rerender("appearance");
+      };
+      c.querySelectorAll("[data-abucket]").forEach((sel) => (sel.onchange = () => {
+        L.setBucket(sel.dataset.abucket, sel.value);
+        rerender("layout");
+      }));
+      c.querySelector("[data-llock]").onchange = (e) => {
+        L.setLocked(e.target.checked);
+        again();
+      };
+      c.querySelector("[data-lauto]").onchange = (e) => {
+        L.setAuto(e.target.checked);
+        again();
+      };
       const ahTop = c.querySelector("[data-ah-topbar]");
       if (ahTop) ahTop.onchange = (e) => { L.setTopBarAutoHide?.(e.target.checked); };
       const ahBr = c.querySelector("[data-ah-browserbar]");
       if (ahBr) ahBr.onchange = (e) => { L.setBrowserBarAutoHide?.(e.target.checked); };
       const mg = c.querySelector("[data-lmargin]"); mg.oninput = () => { c.querySelector("[data-lmv]").textContent = `${mg.value}%`; }; mg.onchange = () => { L.setMargin(Number(mg.value)); };
-      const safe = (fn) => () => { try { fn(); again(); } catch (err) { toast(err.message, { error: true }); } };
+      const safe = (fn) => () => {
+        try {
+          fn();
+          again();
+        } catch (err) {
+          toast(err.message, { error: true });
+        }
+      };
       c.querySelectorAll("[data-puse]").forEach((b) => (b.onclick = safe(() => L.switchProfile(b.dataset.puse))));
       c.querySelectorAll("[data-pdel]").forEach((b) => (b.onclick = safe(() => L.remove(b.dataset.pdel))));
       c.querySelectorAll("[data-pdup]").forEach((b) => (b.onclick = safe(() => L.duplicate(b.dataset.pdup))));
       c.querySelectorAll("[data-pexp1]").forEach((b) => (b.onclick = () => L.exportOne(b.dataset.pexp1)));
       c.querySelectorAll("[data-pren]").forEach((b) => (b.onclick = () => {
-        const row = b.closest(".prof-row"); const from = b.dataset.pren; const builtin = isBuiltinProfile(from);
+        const row = b.closest(".prof-row");
+        const from = b.dataset.pren;
+        const builtin = isBuiltinProfile(from);
         row.innerHTML = `<input type="text" class="pren-in" maxlength="48" value="${esc(builtin ? `${from} (mine)` : from)}"><button class="btn sm primary">${builtin ? "Save as copy" : "Rename"}</button><button class="btn sm">Cancel</button>`;
-        const [inp, ok, cancel] = row.children; inp.focus(); inp.select();
+        const [inp, ok, cancel] = row.children;
+        inp.focus();
+        inp.select();
         const go = () => { try { if (builtin) L.renameBuiltin(from, inp.value); else L.rename(from, inp.value); again(); } catch (err) { toast(err.message, { error: true }); } };
         ok.onclick = go; cancel.onclick = again; inp.onkeydown = (ev) => { if (ev.key === "Enter") go(); if (ev.key === "Escape") { ev.stopPropagation(); again(); } };
       }));
-      c.querySelector("[data-psave]").onclick = () => { try { L.saveAs(c.querySelector("[data-pnew]").value); again(); } catch (err) { toast(err.message, { error: true }); } };
+      c.querySelector("[data-psave]").onclick = () => {
+        try {
+          L.saveAs(c.querySelector("[data-pnew]").value);
+          again();
+        } catch (err) {
+          toast(err.message, { error: true });
+        }
+      };
       c.querySelector("[data-pexport]").onclick = () => L.exportJson();
       c.querySelector("[data-pimport]").onclick = () => L.importJson();
       c.querySelector("[data-prestore]").onclick = () => {
@@ -838,8 +947,13 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       c.querySelectorAll("[data-pcol]").forEach((i) => (i.onchange = safe(() => L.setCollapsed(i.dataset.pcol, i.checked))));
       c.querySelectorAll("[data-prail]").forEach((sel) => (sel.onchange = safe(() => L.setRail(sel.dataset.prail, sel.value))));
       c.querySelectorAll("[data-pmin]").forEach((i) => (i.onchange = () => {
-        const [id, ax] = i.dataset.pmin.split(":"); const v = i.value === "" ? 0 : Number(i.value); const lim = PROFILE_OPT_LIMITS[ax === "w" ? "minW" : "minH"];
-        if (v && (!Number.isInteger(v) || v < lim[0] || v > lim[1])) { toast(`Min ${ax === "w" ? "width" : "height"} must be ${lim[0]}–${lim[1]} px`, { error: true }); return; }
+        const [id, ax] = i.dataset.pmin.split(":");
+        const v = i.value === "" ? 0 : Number(i.value);
+        const lim = PROFILE_OPT_LIMITS[ax === "w" ? "minW" : "minH"];
+        if (v && (!Number.isInteger(v) || v < lim[0] || v > lim[1])) {
+          toast(`Min ${ax === "w" ? "width" : "height"} must be ${lim[0]}–${lim[1]} px`, { error: true });
+          return;
+        }
         L.setMin(id, ax, v);
       }));
       c.querySelector("[data-zoomreset]").onclick = () => L.resetZoom();
@@ -847,14 +961,21 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       c.querySelectorAll("[data-amove]").forEach((b) => (b.onclick = safe(() => { const [path, d] = JSON.parse(b.dataset.amove); L.moveChild(path, d); })));
       c.querySelector("[data-amirror]").onclick = safe(() => L.mirror());
       c.querySelector("[data-areset]").onclick = () => L.resetActive();
-      c.querySelector("[data-aeditor]").onclick = () => { closeNow(); L.openEditor(); };
+      c.querySelector("[data-aeditor]").onclick = () => {
+        closeNow();
+        L.openEditor();
+      };
       c.querySelector("[data-asnap]").onchange = (e) => { L.setOpts({ snapPct: Number(e.target.value) }); };
     } else if (section === "keybinds") {
-      if (!keybinds) { c.innerHTML = ""; return; }
+      if (!keybinds) {
+        c.innerHTML = "";
+        return;
+      }
       kbEditor?.destroy();
       kbEditor = createKeybindsEditor(c, { getRows: keybinds.getRows, setRows: keybinds.setRows, toast });
     } else if (section === "window") {
-      const st = getState().settings || {}; const shell = Boolean(windowCtl?.inShell?.());
+      const st = getState().settings || {};
+      const shell = Boolean(windowCtl?.inShell?.());
       const chatDirs = st.chatImportDirs && typeof st.chatImportDirs === "object" ? st.chatImportDirs : {};
       c.innerHTML = `<div class="set-sec"><h3>Window, Tray &amp; Startup</h3><p class="desc">${shell ? "Applies immediately." : "These switches take effect in the Hivemind Desktop app (this is a browser tab)."}</p>
         <div class="opt-card">
@@ -890,48 +1011,76 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
           const s2 = await api("/api/settings", { chatImportDirs: dirs });
           const saved = s2?.chatImportDirs || dirs;
           c.querySelectorAll("[data-chatdir]").forEach((i) => { i.value = saved[i.dataset.chatdir] || ""; });
-          m.textContent = "Saved — used by the next Import Chats scan"; m.className = "muted ok";
+          m.textContent = "Saved — used by the next Import Chats scan";
+          m.className = "muted ok";
           onSaved?.();
-        } catch (e) { m.textContent = e.message; m.className = "muted err"; }
+        } catch (e) {
+          m.textContent = e.message;
+          m.className = "muted err";
+        }
       };
-      c.querySelectorAll("[data-wflag]").forEach((i) => (i.onchange = async () => { const ok = await windowCtl?.setFlag(i.dataset.wflag, i.checked); if (ok === false) i.checked = !i.checked; }));
+      c.querySelectorAll("[data-wflag]").forEach((i) => (i.onchange = async () => {
+        const ok = await windowCtl?.setFlag(i.dataset.wflag, i.checked);
+        if (ok === false) i.checked = !i.checked;
+      }));
       c.querySelectorAll("[data-link-click]").forEach((sel) => (sel.onchange = async () => { // v2.3 Chat Links (validated server-side)
         const prev = linkClickAction(getState().settings || {}, sel.dataset.linkClick);
         try {
           const saved = await api("/api/settings", { linkClick: { [sel.dataset.linkClick]: sel.value } });
-          const cur = getState(); if (cur && saved && typeof saved === "object") cur.settings = saved;
+          const cur = getState();
+          if (cur && saved && typeof saved === "object") cur.settings = saved;
           onSaved?.();
-        } catch (err) { sel.value = prev; toast(err.message, { error: true }); }
+        } catch (err) {
+          sel.value = prev;
+          toast(err.message, { error: true });
+        }
       }));
       c.querySelector("[data-spell-check]").onchange = async (e) => {
         try {
           const saved = await api("/api/settings", { spellCheck: e.target.checked });
-          const cur = getState(); if (cur && saved && typeof saved === "object") cur.settings = saved;
+          const cur = getState();
+          if (cur && saved && typeof saved === "object") cur.settings = saved;
           onSaved?.();
-        } catch (err) { e.target.checked = !e.target.checked; toast(err.message, { error: true }); }
+        } catch (err) {
+          e.target.checked = !e.target.checked;
+          toast(err.message, { error: true });
+        }
       };
       c.querySelector("[data-spell-autocorrect]").onchange = async (e) => {
         try {
           const saved = await api("/api/settings", { spellAutoCorrect: e.target.checked });
-          const cur = getState(); if (cur && saved && typeof saved === "object") cur.settings = saved;
+          const cur = getState();
+          if (cur && saved && typeof saved === "object") cur.settings = saved;
           onSaved?.();
-        } catch (err) { e.target.checked = !e.target.checked; toast(err.message, { error: true }); }
+        } catch (err) {
+          e.target.checked = !e.target.checked;
+          toast(err.message, { error: true });
+        }
       };
       c.querySelector("[data-spell-dict-clear]").onclick = async () => {
         try {
           const saved = await api("/api/settings", { spellDictionary: [] });
-          const cur = getState(); if (cur && saved && typeof saved === "object") cur.settings = saved;
+          const cur = getState();
+          if (cur && saved && typeof saved === "object") cur.settings = saved;
           rerender("window");
           onSaved?.();
         } catch (err) { toast(err.message, { error: true }); }
       };
       wireLearnedCorrections(c, {
         save: (patch) => api("/api/settings", patch),
-        onSaved: (saved) => { const cur = getState(); if (cur && saved && typeof saved === "object") cur.settings = saved; rerender("window"); onSaved?.(); },
+        onSaved: (saved) => {
+          const cur = getState();
+          if (cur && saved && typeof saved === "object") cur.settings = saved;
+          rerender("window");
+          onSaved?.();
+        },
         onError: (err) => toast(err.message, { error: true }),
       });
       c.querySelector("[data-wquit]").onclick = () => windowCtl?.quit();
-      if (!deferApi && shell) windowCtl.getStartWithWindows().then((on) => { const i = c.querySelector('[data-wflag="startWithWindows"]'); if (i && typeof on === "boolean") i.checked = on; }).catch(() => {});
+      if (!deferApi && shell) windowCtl.getStartWithWindows().then((on) => {
+        const i = c.querySelector('[data-wflag="startWithWindows"]');
+        if (i && typeof on === "boolean") i.checked = on;
+      }).catch(() => {});
     } else if (section === "safety") {
       const localOpts = localModelOptions(provs);
       c.innerHTML = `<div class="set-sec" data-subpage="workers"><h3>Account Safety Guards</h3><p class="desc">Enforced in code before every dispatch. Changes apply immediately after saving.</p>
@@ -961,10 +1110,19 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         </div></div>
         <div data-abp-slot>${browserPermissionsHtml(getState()?.settings?.browserApprovals, esc)}</div>`;
       wireBrowserPermissions(c.querySelector("[data-abp-slot]"));
-      c.querySelector("[data-permission-default]").onchange = e => { draft.safety.defaultPermissionMode = e.target.value; };
-      c.querySelectorAll("[data-safety]").forEach((i) => (i.oninput = () => { draft.safety[i.dataset.safety] = Number(i.value); }));
-      c.querySelectorAll("[data-safety-b]").forEach((i) => (i.onchange = () => { draft.safety[i.dataset.safetyB] = i.checked; if (i.dataset.safetyB === "claudeApiKeyMode") rerender("voice"); }));
-      const sel = c.querySelector("[data-localmodel]"); sel.value = draft.localModel; sel.onchange = () => { draft.localModel = sel.value; };
+      c.querySelector("[data-permission-default]").onchange = e => {
+        draft.safety.defaultPermissionMode = e.target.value;
+      };
+      c.querySelectorAll("[data-safety]").forEach((i) => (i.oninput = () => {
+        draft.safety[i.dataset.safety] = Number(i.value);
+      }));
+      c.querySelectorAll("[data-safety-b]").forEach((i) => (i.onchange = () => {
+        draft.safety[i.dataset.safetyB] = i.checked;
+        if (i.dataset.safetyB === "claudeApiKeyMode") rerender("voice");
+      }));
+      const sel = c.querySelector("[data-localmodel]");
+      sel.value = draft.localModel;
+      sel.onchange = () => { draft.localModel = sel.value; };
     } else if (section === "hardware") {
       c.innerHTML = `<div class="set-sec"><h3>Hardware &amp; Anti-Lockup Guards</h3><p class="desc">Detected once at startup (generic specs only). Checked in code before every worker start; live CPU / RAM / GPU / VRAM is also given to Queen Bee before each dispatch.</p>
         <div class="hw-specs" data-hw><div class="hw-spec">Detecting…</div></div>
@@ -978,18 +1136,28 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         <div class="opt-card" style="margin-top:12px">
           ${tog('data-safety-b="singleHeavyTask"', draft.safety.singleHeavyTask !== false, "Single heavy task", "Only one heavy build / engine / GPU task at a time, so overlapping heavy jobs cannot lock up the machine.")}
         </div></div>`;
-      c.querySelectorAll("[data-safety]").forEach((i) => (i.oninput = () => { draft.safety[i.dataset.safety] = Number(i.value); }));
-      c.querySelectorAll("[data-safety-b]").forEach((i) => (i.onchange = () => { draft.safety[i.dataset.safetyB] = i.checked; }));
+      c.querySelectorAll("[data-safety]").forEach((i) => (i.oninput = () => {
+        draft.safety[i.dataset.safety] = Number(i.value);
+      }));
+      c.querySelectorAll("[data-safety-b]").forEach((i) => (i.onchange = () => {
+        draft.safety[i.dataset.safetyB] = i.checked;
+      }));
       if (!deferApi) api("/api/hardware").then((hw) => {
-        const box = c.querySelector("[data-hw]"); if (!box) return;
-        const sp = hw.specs || {}; const l = hw.live || {}; const f = (v, u = "%") => (v == null ? "n/a" : `${Math.round(v * 10) / 10}${u}`);
+        const box = c.querySelector("[data-hw]");
+        if (!box) return;
+        const sp = hw.specs || {};
+        const l = hw.live || {};
+        const f = (v, u = "%") => (v == null ? "n/a" : `${Math.round(v * 10) / 10}${u}`);
         box.innerHTML = [
           ["CPU", sp.cpuModel || "Unknown", `${sp.cpuCores ?? "?"} threads · ${f(l.cpuPct)} now`],
           ["RAM", f(sp.totalRamGb ?? l.ramTotalGb, " GB"), `${f(l.freeRamGb, " GB")} free · ${f(l.ramPct)} used`],
           ["GPU", sp.gpuModel || "Not detected", `${f(l.gpuPct)} load${l.gpuSource ? "" : " (live when metrics are on)"}`],
           ["VRAM", f(sp.vramTotalGb, " GB"), `${f(l.vramPct)} used`],
         ].map(([k, v, sub]) => `<div class="hw-spec">${esc(k)}<b title="${esc(v)}">${esc(v)}</b><span>${esc(sub)}</span></div>`).join("");
-      }).catch(() => { const box = c.querySelector("[data-hw]"); if (box) box.innerHTML = `<div class="hw-spec">Hardware info unavailable</div>`; });
+      }).catch(() => {
+        const box = c.querySelector("[data-hw]");
+        if (box) box.innerHTML = `<div class="hw-spec">Hardware info unavailable</div>`;
+      });
     } else if (section === "clis") {
       const clis = provs?.clis || {};
       c.innerHTML = `<div class="set-sec"><h3>CLI Path Overrides</h3><p class="desc">Leave empty to auto-discover. Only official, unmodified CLI binaries are launched. <button type="button" class="btn sm ghost" data-goto-cli-updates>CLI &amp; Model Updates →</button></p>
@@ -1010,14 +1178,18 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       else renderCliUpdates(c, { api, toast, onPinUpgraded: syncUpgradedPin });
     } else if (section === "local_image") { // v2.8.4 (WRK-25): saves at once; opening it never starts the generator
       if (deferApi) c.innerHTML = "";
-      else mountLocalImagePanel(c, { api, toast, esc, pickFolder, settings: getState().settings || {}, onSettings: (saved) => { const cur = getState(); if (cur && saved && typeof saved === "object") cur.settings = saved; } });
+      else mountLocalImagePanel(c, { api, toast, esc, pickFolder, settings: getState().settings || {}, onSettings: (saved) => {
+        const cur = getState();
+        if (cur && saved && typeof saved === "object") cur.settings = saved;
+      } });
     } else if (section === "rules") {
       // v1.2.15 Global User Rules: <dataDir>/rules.md (Queen Bee + every bee follow it). Saves immediately.
       c.innerHTML = `<div class="set-sec rules-sec"><h3>User Rules</h3><p class="desc">Your global rules for Queen Bee and every bee: writing style, honesty, question gates, safety. Stored only on this PC in <code data-rules-path>rules.md</code> and sent with every fresh Queen session (and again only when they change).</p>
         <textarea class="rules-ta" data-rules-ta rows="12" spellcheck="false" aria-label="Hivemind Desktop global rules" placeholder="# My rules&#10;- Prefer short bullet points.&#10;- Explain risks before refactoring."></textarea>
         <div class="rules-row"><button type="button" class="btn sm primary" data-rules-save>Save rules</button><button type="button" class="btn sm" data-rules-import>Import from Antigravity / Claude / Codex</button><span class="rules-msg" data-rules-msg>Loading…</span></div>
         <p class="desc rules-src" data-rules-src></p></div>`;
-      const ta = c.querySelector("[data-rules-ta]"); const msg = c.querySelector("[data-rules-msg]");
+      const ta = c.querySelector("[data-rules-ta]");
+      const msg = c.querySelector("[data-rules-msg]");
       const show = (r) => {
         if (typeof r.text === "string") ta.value = r.text;
         if (r.path) c.querySelector("[data-rules-path]").textContent = r.path;
@@ -1025,7 +1197,10 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         const act = r.active ? ` · Active now: ${r.active.files.length} rule file(s), ${r.active.chars} chars${r.active.truncated ? " (capped)" : ""}` : "";
         c.querySelector("[data-rules-src]").innerHTML = (src ? `Import sources (read-only): ${src}${esc(act)}` : esc(act)) + rulesTruncatedBadgeHtml(r.active, esc);
       };
-      if (!deferApi) api("/api/rules/global").then((r) => { show(r); msg.textContent = ""; }).catch((e) => { msg.textContent = e.message; });
+      if (!deferApi) api("/api/rules/global").then((r) => {
+        show(r);
+        msg.textContent = "";
+      }).catch((e) => { msg.textContent = e.message; });
       else msg.textContent = "";
       c.querySelector("[data-rules-save]").onclick = async () => {
         msg.textContent = "Saving…";
@@ -1034,11 +1209,16 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       c.querySelector("[data-rules-import]").onclick = async () => {
         msg.textContent = "Importing…";
         try {
-          if (ta.value.trim()) await apiPut("/api/rules/global", { text: ta.value }); // keep unsaved edits before merging
+          if (ta.value.trim())
+            await apiPut("/api/rules/global", { text: ta.value }); // keep unsaved edits before merging
           const r = await api("/api/rules/import", { sources: ["antigravity", "claude-code", "codex"] });
-          show(r); msg.textContent = r.added ? `Imported ${r.added} new section(s)` : "Nothing new to import";
+          show(r);
+          msg.textContent = r.added ? `Imported ${r.added} new section(s)` : "Nothing new to import";
           api("/api/rules/global").then(show).catch(() => {});
-        } catch (e) { msg.textContent = e.message; toast(e.message, { error: true }); }
+        } catch (e) {
+          msg.textContent = e.message;
+          toast(e.message, { error: true });
+        }
       };
     } else if (section === "extensions") {
       // v1.2 Plugins, Skills, MCP & Cross-CLI Bridges + Local Plugins card (proper home under AI Models & Routing)
@@ -1053,11 +1233,13 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
     } else if (section === "workflows") {
       // v2.1.0: Saved Workflows lives cleanly under AI Models & Routing › Saved Workflows
       c.innerHTML = `<div data-v2o-host="workflows"></div>`;
-      if (!deferApi) mountV2OptionsPanel(c.querySelector('[data-v2o-host="workflows"]'), { api, toast, esc, cards: ["workflows"] });
+      if (!deferApi)
+        mountV2OptionsPanel(c.querySelector('[data-v2o-host="workflows"]'), { api, toast, esc, cards: ["workflows"] });
     } else if (section === "remote_companion") {
       // v2.1.0: Remote Companion lives cleanly under General › Remote Companion
       c.innerHTML = `<div data-v2o-host="remote"></div>`;
-      if (!deferApi) mountV2OptionsPanel(c.querySelector('[data-v2o-host="remote"]'), { api, toast, esc, cards: ["remote"] });
+      if (!deferApi)
+        mountV2OptionsPanel(c.querySelector('[data-v2o-host="remote"]'), { api, toast, esc, cards: ["remote"] });
     } else if (section === "council") {
       const ids = (provs?.providers || []).map((p) => p.id);
       const seatToggle = (list, id) => `<label class="toggle"><span><span style="color:${esc(providerColor(id))}">●</span> ${esc(longName(id))}<small>${esc((provs?.providers || []).find((p) => p.id === id)?.available ? "available" : "not installed")}</small></span><input type="checkbox" class="sw" data-${list}="${esc(id)}" ${draft.council[list].includes(id) ? "checked" : ""}></label>`;
@@ -1087,17 +1269,22 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       const persist = async (patch) => {
         try {
           const saved = await api("/api/settings", patch);
-          const st = getState(); if (st && saved && typeof saved === "object") st.settings = saved;
+          const st = getState();
+          if (st && saved && typeof saved === "object") st.settings = saved;
           rerender("routing");
           onSaved?.();
-        } catch (e) { toast(e.message, { error: true }); rerender("routing"); }
+        } catch (e) {
+          toast(e.message, { error: true });
+          rerender("routing");
+        }
       };
       c.querySelector("[data-smartrouting]").onchange = (e) => persist({ smartRouting: e.target.checked });
       c.querySelector("[data-promptsuggestions]").onchange = (e) => persist({ promptSuggestions: e.target.checked }); // v1.2.19
       c.querySelector("[data-specialtyrouting]").onchange = (e) => persist({ specialtyRouting: e.target.checked }); // v2.8.0
       c.querySelector("[data-modeltiering]").onchange = (e) => persist({ smartModelTiering: e.target.checked });
       c.querySelectorAll("[data-cap-reset]").forEach((b) => (b.onclick = () => persist({ capabilityDefaultsPatch: { [b.dataset.capReset]: null } })));
-      const clear = c.querySelector("[data-cap-clear]"); if (clear) clear.onclick = () => persist({ capabilityDefaults: {} });
+      const clear = c.querySelector("[data-cap-clear]");
+      if (clear) clear.onclick = () => persist({ capabilityDefaults: {} });
       // v1.2.30 Queen Bee quota protection: auto-delegate toggle + Scout / Big Reads model slot (each change saves at once)
       c.querySelector("[data-autodelegate]").onchange = (e) => persist({ autoDelegateReads: e.target.checked });
       const scoutPick = () => {
@@ -1159,26 +1346,42 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       // v1.2.34 engine switchers + one-click offline models + v1.3.13 dynamic visibility
       const OFFLINE_DL_TTS = new Set(["kokoro", "piper"]);
       const OFFLINE_DL_STT = new Set(["parakeet", "whisper", "zipformer", "moonshine"]);
-      let vmodels = []; let vready = {}; let vHasKey = null; // null = key status not loaded yet
+      let vmodels = [];
+      let vready = {};
+      let vHasKey = null; // null = key status not loaded yet
       const fmtSize = (m) => fmtBytes(m.state === "installed" && m.diskBytes ? m.diskBytes : m.bytes);
       const engineHint = (sel, info, kind) => {
-        const id = sel.value; const el = c.querySelector(`[data-v${kind}-hint]`); if (!el) return;
+        const id = sel.value;
+        const el = c.querySelector(`[data-v${kind}-hint]`);
+        if (!el) return;
         const mm = vmodels.find((x) => x.id === id);
         if (kind === "tts" && id === "gpt" && vHasKey === false) { // say which voice REALLY speaks without a key
           const av = activeVoice("gpt", { hasOpenAiKey: false, ready: vready });
-          el.innerHTML = `${esc(info.gpt.detail)} · <span class="vm-badge warn" data-vactive="${esc(av.engine || "")}">Active: ${esc(av.label)}</span> ${esc(av.reason)} - save one below to use GPT Voice.`; return;
+          el.innerHTML = `${esc(info.gpt.detail)} · <span class="vm-badge warn" data-vactive="${esc(av.engine || "")}">Active: ${esc(av.label)}</span> ${esc(av.reason)} - save one below to use GPT Voice.`;
+          return;
         }
-        if (kind === "tts" && id === "gpt" && vHasKey) { el.innerHTML = `${esc(info.gpt.detail)} · <span class="vm-badge ok" data-vactive="gpt">Active: GPT Voice</span>`; return; }
-        if (!mm) { el.innerHTML = esc(info[id]?.detail || ""); return; }
-        if (vready[id]) { el.innerHTML = `${esc(info[id].detail)} · <span class="vm-badge ok">Ready</span>`; return; }
+        if (kind === "tts" && id === "gpt" && vHasKey) {
+          el.innerHTML = `${esc(info.gpt.detail)} · <span class="vm-badge ok" data-vactive="gpt">Active: GPT Voice</span>`;
+          return;
+        }
+        if (!mm) {
+          el.innerHTML = esc(info[id]?.detail || "");
+          return;
+        }
+        if (vready[id]) {
+          el.innerHTML = `${esc(info[id].detail)} · <span class="vm-badge ok">Ready</span>`;
+          return;
+        }
         const busy = mm.state === "downloading" || mm.state === "extracting" || mm.state === "queued";
         el.innerHTML = busy ? `<span class="vm-badge busy">${mm.state === "extracting" ? "Unpacking…" : `Downloading ${Math.round(mm.progress * 100)}%`}</span>`
           : `<span class="vm-badge warn">Not downloaded</span> Falls back to Windows Built-in until you <button type="button" class="linklike" data-vmdl="${esc(id)}">download it (${fmtSize(mm)})</button>.`;
         el.querySelector("[data-vmdl]")?.addEventListener("click", () => modelAction("download", id));
       };
-      const tts = c.querySelector("[data-vtts]"); tts.value = TTS_ENGINE_IDS.includes(draft.voice.ttsEngine) ? draft.voice.ttsEngine : (draft.voice.mode === "local" ? "windows" : "gpt");
+      const tts = c.querySelector("[data-vtts]");
+      tts.value = TTS_ENGINE_IDS.includes(draft.voice.ttsEngine) ? draft.voice.ttsEngine : (draft.voice.mode === "local" ? "windows" : "gpt");
       const ra = c.querySelector("[data-vreadaloud]"); if (ra) { ra.value = draft.voice.readAloudEngine || "match"; ra.onchange = () => { draft.voice.readAloudEngine = ra.value; syncVoiceVisibility(); }; }
-      const stt = c.querySelector("[data-vstt]"); stt.value = STT_ENGINE_IDS.includes(draft.voice.sttEngine) ? draft.voice.sttEngine : "windows";
+      const stt = c.querySelector("[data-vstt]");
+      stt.value = STT_ENGINE_IDS.includes(draft.voice.sttEngine) ? draft.voice.sttEngine : "windows";
       const syncVoiceVisibility = () => {
         const isGpt = tts.value === "gpt";
         const raVal = ra?.value || "match";
@@ -1186,11 +1389,20 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         const needsOffline = OFFLINE_DL_TTS.has(tts.value) || OFFLINE_DL_TTS.has(raVal) || OFFLINE_DL_STT.has(stt.value);
         const isPtt = Boolean(draft.voice.pushToTalk);
         const needsAnthropicKey = Boolean(draft.safety?.claudeApiKeyMode);
-        const setH = (sel, hide) => { const el = c.querySelector(sel); if (el) el.hidden = Boolean(hide); };
+        const setH = (sel, hide) => {
+          const el = c.querySelector(sel);
+          if (el) el.hidden = Boolean(hide);
+        };
         setH("[data-vmodel-row]", !isGpt);
         setH("[data-vedge-row]", !needsEdge);
         // v2.4 Wave C3: whole blocks are flagged (data-dyn-hide) so the sub-page filter stays in charge of .hidden
-        const setSecH = (sel, hide) => { const el = c.querySelector(sel); if (!el) return; el.dataset.dynHide = hide ? "1" : "0"; el.hidden = Boolean(hide); if (!hide) reapplyLeafFilter?.(); };
+        const setSecH = (sel, hide) => {
+          const el = c.querySelector(sel);
+          if (!el) return;
+          el.dataset.dynHide = hide ? "1" : "0";
+          el.hidden = Boolean(hide);
+          if (!hide) reapplyLeafFilter?.();
+        };
         setSecH("[data-vmodels-sec]", !needsOffline);
         setH("[data-vkey-row]", !isPtt);
         setH("[data-vmute-row]", isPtt);
@@ -1198,15 +1410,31 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         setH('[data-keyrow="anthropic"]', !needsAnthropicKey);
         setSecH("[data-vkeys-sec]", !isGpt && raVal !== "openai" && !needsAnthropicKey);
       };
-      const hints = () => { engineHint(tts, TTS_ENGINE_INFO, "tts"); engineHint(stt, STT_ENGINE_INFO, "stt"); syncVoiceVisibility(); };
-      tts.onchange = () => { draft.voice.ttsEngine = tts.value; draft.voice.mode = tts.value === "gpt" ? "realtime" : "local"; hints(); };
-      stt.onchange = () => { draft.voice.sttEngine = stt.value; hints(); };
+      const hints = () => {
+        engineHint(tts, TTS_ENGINE_INFO, "tts");
+        engineHint(stt, STT_ENGINE_INFO, "stt");
+        syncVoiceVisibility();
+      };
+      tts.onchange = () => {
+        draft.voice.ttsEngine = tts.value;
+        draft.voice.mode = tts.value === "gpt" ? "realtime" : "local";
+        hints();
+      };
+      stt.onchange = () => {
+        draft.voice.sttEngine = stt.value;
+        hints();
+      };
       const edge = c.querySelector("[data-vedge]");
       const fillEdge = (list) => { const cur = draft.voice.edgeVoice || "en-US-EmmaMultilingualNeural"; const all = [...new Set([cur, ...(list || [])])]; edge.innerHTML = all.map((v) => `<option value="${esc(v)}">${esc(v.replace(/Neural$/, "").replace(/^(\w+-\w+)-/, "$1 · "))}</option>`).join(""); edge.value = cur; };
-      fillEdge([]); edge.onchange = () => { draft.voice.edgeVoice = edge.value; };
+      fillEdge([]);
+      edge.onchange = () => { draft.voice.edgeVoice = edge.value; };
       const renderModels = () => {
-        const box = c.querySelector("[data-vmodels]"); if (!box) return;
-        if (!vmodels.length) { box.innerHTML = `<div class="vm-empty">Offline models are unavailable.</div>`; return; }
+        const box = c.querySelector("[data-vmodels]");
+        if (!box) return;
+        if (!vmodels.length) {
+          box.innerHTML = `<div class="vm-empty">Offline models are unavailable.</div>`;
+          return;
+        }
         box.innerHTML = vmodels.map((mm) => {
           const busy = mm.state === "downloading" || mm.state === "extracting" || mm.state === "queued";
           const badge = mm.state === "installed" ? `<span class="vm-badge ok">Installed</span>` : busy ? `<span class="vm-badge busy">${mm.state === "queued" ? "Queued" : mm.state === "extracting" ? "Unpacking…" : `Downloading ${Math.round(mm.progress * 100)}%`}</span>` : mm.state === "error" ? `<span class="vm-badge err" data-tip="${esc(mm.error || "")}">Failed</span>` : `<span class="vm-badge">Not downloaded</span>`;
@@ -1220,9 +1448,14 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       };
       const applyModels = (r) => {
         if (Array.isArray(r?.models)) vmodels = r.models;
-        if (r?.modelsDir) { const d = c.querySelector("[data-vmodels-dir]"); if (d) d.innerHTML = `${modelsDirBadgeHtml(r.modelsDir, esc)} <code>${esc(r.modelsDir.dir || "")}</code>${r.modelsDir.state === "missing" || r.modelsDir.state === "unwritable" ? " Downloads are blocked - reconnect the drive or reset to default." : ""}`; }
+        if (r?.modelsDir) {
+          const d = c.querySelector("[data-vmodels-dir]");
+          if (d)
+            d.innerHTML = `${modelsDirBadgeHtml(r.modelsDir, esc)} <code>${esc(r.modelsDir.dir || "")}</code>${r.modelsDir.state === "missing" || r.modelsDir.state === "unwritable" ? " Downloads are blocked - reconnect the drive or reset to default." : ""}`;
+        }
         vready = r?.ready || Object.fromEntries(vmodels.filter((x) => x.kind !== "runtime").map((x) => [x.id, x.state === "installed" && vmodels.find((y) => y.id === "runtime")?.state === "installed"]));
-        renderModels(); hints();
+        renderModels();
+        hints();
       };
       async function modelAction(kind, id) {
         try { applyModels(await api(`/api/voice/models/${kind}`, { id })); if (kind === "remove") onSaved?.(); } catch (e) { toast(e.message, { error: true }); }
@@ -1231,13 +1464,27 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       const dirLink = c.querySelector("[data-vmodels-dir-link]"); // v2.4.3: Settings › Voice links to the models-folder picker
       if (dirLink) dirLink.onclick = () => back.querySelector('.opt-leaf[data-leaf="storage"]')?.click();
       if (onVoiceModels) { window.removeEventListener("hmd:voiceModels", onVoiceModels); onVoiceModels = null; }
-      const onModels = (ev) => { if (!c.isConnected || !c.querySelector("[data-vmodels]")) { window.removeEventListener("hmd:voiceModels", onModels); if (onVoiceModels === onModels) onVoiceModels = null; return; } applyModels({ models: ev.detail?.models }); };
+      const onModels = (ev) => {
+        if (!c.isConnected || !c.querySelector("[data-vmodels]")) {
+          window.removeEventListener("hmd:voiceModels", onModels);
+          if (onVoiceModels === onModels) onVoiceModels = null;
+          return;
+        }
+        applyModels({ models: ev.detail?.models });
+      };
       onVoiceModels = onModels;
       window.addEventListener("hmd:voiceModels", onModels);
-      const md = c.querySelector("[data-vmodel]"); md.value = draft.voice.realtimeModel || "gpt-realtime-mini"; md.onchange = () => { draft.voice.realtimeModel = md.value; };
-      const k = c.querySelector("[data-vkey]"); k.value = draft.voice.pushToTalkKey || "Space"; k.onchange = () => { draft.voice.pushToTalkKey = k.value; };
+      const md = c.querySelector("[data-vmodel]");
+      md.value = draft.voice.realtimeModel || "gpt-realtime-mini";
+      md.onchange = () => { draft.voice.realtimeModel = md.value; };
+      const k = c.querySelector("[data-vkey]");
+      k.value = draft.voice.pushToTalkKey || "Space";
+      k.onchange = () => { draft.voice.pushToTalkKey = k.value; };
       c.querySelector("[data-vmute]").oninput = (e) => { draft.voice.autoMuteSec = Number(e.target.value); };
-      c.querySelector("[data-vptt]").onchange = (e) => { draft.voice.pushToTalk = e.target.checked; syncVoiceVisibility(); };
+      c.querySelector("[data-vptt]").onchange = (e) => {
+        draft.voice.pushToTalk = e.target.checked;
+        syncVoiceVisibility();
+      };
       c.querySelector("[data-vautoread]").onchange = (e) => { draft.voice.autoReadAloud = e.target.checked; };
       c.querySelector("[data-vsingleaudio]").onchange = (e) => { draft.voice.singleAudioAutoPause = e.target.checked; };
       syncVoiceVisibility();
@@ -1265,17 +1512,28 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       };
       if (!deferApi) populateMics();
       if (micSel) micSel.onchange = () => { if (draft?.voice) draft.voice.inputDeviceId = micSel.value; };
-      let testStream = null; let testCtx = null; let testRaf = 0;
+      let testStream = null;
+      let testCtx = null;
+      let testRaf = 0;
       const stopMicTest = () => {
         cancelAnimationFrame(testRaf); testRaf = 0;
-        if (testStream) { try { testStream.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ } testStream = null; }
-        if (testCtx) { try { testCtx.close(); } catch { /* ignore */ } testCtx = null; }
+        if (testStream) {
+          try { testStream.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
+          testStream = null;
+        }
+        if (testCtx) {
+          try { testCtx.close(); } catch { /* ignore */ }
+          testCtx = null;
+        }
         if (micBar) micBar.style.width = "0%";
         if (micTestBtn) micTestBtn.textContent = "Test Mic";
         if (micTestStop === stopMicTest) micTestStop = null;
       };
       if (micTestBtn) micTestBtn.onclick = async () => {
-        if (testStream) { stopMicTest(); return; }
+        if (testStream) {
+          stopMicTest();
+          return;
+        }
         if (!navigator.mediaDevices?.getUserMedia) { toast("Microphone test is not available here", { error: true }); return; }
         const devId = draft?.voice?.inputDeviceId || "";
         try {
@@ -1290,38 +1548,71 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
           const Ctx = window.AudioContext || window.webkitAudioContext;
           testCtx = new Ctx();
           const src = testCtx.createMediaStreamSource(testStream);
-          const an = testCtx.createAnalyser(); an.fftSize = 256;
+          const an = testCtx.createAnalyser();
+          an.fftSize = 256;
           src.connect(an);
           const buf = new Uint8Array(an.fftSize);
           micTestBtn.textContent = "Stop Test";
           micTestStop = stopMicTest;
           const tick = () => {
-            if (!testStream || !c.isConnected) { stopMicTest(); return; }
+            if (!testStream || !c.isConnected) {
+              stopMicTest();
+              return;
+            }
             an.getByteTimeDomainData(buf);
-            let sum = 0; for (const v of buf) { const x = (v - 128) / 128; sum += x * x; }
+            let sum = 0;
+            for (const v of buf) {
+              const x = (v - 128) / 128;
+              sum += x * x;
+            }
             const pct = Math.min(100, Math.round(Math.sqrt(sum / buf.length) * 320));
             if (micBar) micBar.style.width = `${pct}%`;
             testRaf = requestAnimationFrame(tick);
           };
           testRaf = requestAnimationFrame(tick);
-        } catch (e) { stopMicTest(); toast(`Mic test failed: ${e.message}`, { error: true }); }
+        } catch (e) {
+          stopMicTest();
+          toast(`Mic test failed: ${e.message}`, { error: true });
+        }
       };
       const badges = (st) => {
         for (const [prov, has] of [["openai", st.hasOpenAiKey], ["anthropic", st.hasAnthropicKey]]) {
-          const b = c.querySelector(`[data-keybadge="${prov}"]`); if (!b) continue;
-          b.textContent = has ? "Key saved (encrypted)" : "No key"; b.classList.toggle("ok", Boolean(has));
+          const b = c.querySelector(`[data-keybadge="${prov}"]`);
+          if (!b) continue;
+          b.textContent = has ? "Key saved (encrypted)" : "No key";
+          b.classList.toggle("ok", Boolean(has));
         }
         vHasKey = Boolean(st.hasOpenAiKey); hints();
       };
-      if (!deferApi) api("/api/voice/status").then((st) => { badges(st); fillEdge(st.edgeVoices); }).catch(() => {});
+      if (!deferApi) api("/api/voice/status").then((st) => {
+        badges(st);
+        fillEdge(st.edgeVoices);
+      }).catch(() => {});
       c.querySelectorAll("[data-keysave]").forEach((b) => (b.onclick = async () => {
-        const prov = b.dataset.keysave; const inp = c.querySelector(`[data-key="${prov}"]`);
-        const v = inp.value.trim(); inp.value = "";
-        if (!v) { toast("Paste a key first", { error: true }); return; }
-        try { badges(await api("/api/voice/key", { provider: prov, apiKey: v })); toast(`${prov === "openai" ? "OpenAI" : "Anthropic"} key saved (encrypted)`); onSaved?.(); } catch (e) { toast(e.message, { error: true }); }
+        const prov = b.dataset.keysave;
+        const inp = c.querySelector(`[data-key="${prov}"]`);
+        const v = inp.value.trim();
+        inp.value = "";
+        if (!v) {
+          toast("Paste a key first", { error: true });
+          return;
+        }
+        try {
+          badges(await api("/api/voice/key", { provider: prov, apiKey: v }));
+          toast(`${prov === "openai" ? "OpenAI" : "Anthropic"} key saved (encrypted)`);
+          onSaved?.();
+        } catch (e) {
+          toast(e.message, { error: true });
+        }
       }));
       c.querySelectorAll("[data-keyclear]").forEach((b) => (b.onclick = async () => {
-        try { badges(await api("/api/voice/key", { provider: b.dataset.keyclear, clear: true })); toast("Key removed"); onSaved?.(); } catch (e) { toast(e.message, { error: true }); }
+        try {
+          badges(await api("/api/voice/key", { provider: b.dataset.keyclear, clear: true }));
+          toast("Key removed");
+          onSaved?.();
+        } catch (e) {
+          toast(e.message, { error: true });
+        }
       }));
     } else if (section === "browser_import") { // v1.3.16 Browser Import, Passwords & Ad Blocker
       c.innerHTML = `<div data-bi-main></div><div data-v2o-host="adblock"></div>`;
@@ -1340,7 +1631,12 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       if (!deferApi) mountStoragePanel(c.querySelector("[data-st-main]"), { api, toast, esc, pickFolder });
     } else if (section === "appinfo") { // v1.2.34 About (last section)
       c.innerHTML = aboutHtml(null);
-      api("/api/about").then((info) => { if (c.isConnected) { c.innerHTML = aboutHtml(info); wireAboutUpdate(c, { api, onStatus: onUpdateStatus, onInstall: onInstallUpdate }); } }, (e) => { if (c.isConnected) c.innerHTML = aboutHtml({ error: e?.message || "request failed" }); });
+      api("/api/about").then((info) => {
+        if (c.isConnected) {
+          c.innerHTML = aboutHtml(info);
+          wireAboutUpdate(c, { api, onStatus: onUpdateStatus, onInstall: onInstallUpdate });
+        }
+      }, (e) => { if (c.isConnected) c.innerHTML = aboutHtml({ error: e?.message || "request failed" }); });
     } else {
       const st = getState();
       c.innerHTML = `<div class="set-sec" data-subpage="updates"><h3>Display name</h3><div class="opt-card"><label class="field">Name<input type="text" data-name maxlength="40" placeholder="You" value="${esc(draft.displayName)}"><small>Shown on your chat messages (stays on this computer).</small></label></div></div>
@@ -1363,7 +1659,8 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       <div class="opt-row"><div class="opt-row-info"><span class="opt-row-title">Manual check</span><span class="opt-row-hint set-msg" data-upd-msg></span></div><div class="opt-row-ctl"><button type="button" class="btn sm" data-upd-now>Check now</button><button type="button" class="btn sm primary" data-upd-go hidden></button></div></div></div></div>`;
   }
   function wireUpdates(c) {
-    const box = c.querySelector("[data-updates]"); if (!box) return;
+    const box = c.querySelector("[data-updates]");
+    if (!box) return;
     const msg = box.querySelector("[data-upd-msg]");
     const go = box.querySelector("[data-upd-go]");
     const autoRow = box.querySelector("[data-upd-autoinstall-row]");
@@ -1378,8 +1675,17 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       msg.textContent = !s ? "" : s.error ? `Check failed: ${s.error}` : !s.enabled ? (s.reason || "Automatic updates are disabled") : s.updateAvailable ? `Update available: v${s.latest}` : s.latest ? `Up to date (v${s.current})` : "";
     };
     const save = async (patch) => {
-      try { const r = await api("/api/updates/settings", patch); const st = getState(); if (st?.settings) st.settings.updates = r.settings; if (autoRow) autoRow.hidden = r.settings?.check === false; show(r.status); }
-      catch (e) { msg.classList.add("err"); msg.textContent = e.message; }
+      try {
+        const r = await api("/api/updates/settings", patch);
+        const st = getState();
+        if (st?.settings) st.settings.updates = r.settings;
+        if (autoRow) autoRow.hidden = r.settings?.check === false;
+        show(r.status);
+      }
+      catch (e) {
+        msg.classList.add("err");
+        msg.textContent = e.message;
+      }
     };
     if (go) go.onclick = () => onInstallUpdate();
     box.querySelector("[data-upd-disable]").onchange = (e) => save({ check: !e.target.checked });
@@ -1391,7 +1697,10 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
   function panelRows() {
     const mins = L.opts.minSizes || {};
     return PANEL_IDS.filter((p) => p !== "commands").map((p) => {
-      const st = L.paneState(p); const shown = st.inTree && !st.closed; const m = mins[p] || {}; const d = DEFAULT_MIN_SIZES[p] || {};
+      const st = L.paneState(p);
+      const shown = st.inTree && !st.closed;
+      const m = mins[p] || {};
+      const d = DEFAULT_MIN_SIZES[p] || {};
       return `<div class="ptr" role="row"><span class="ptn">${esc(PANEL_TITLES[p])}</span>
         <span><input type="checkbox" class="sw sm" data-pvis="${p}" ${shown ? "checked" : ""} aria-label="${esc(PANEL_TITLES[p])} visible"></span>
         <span><input type="checkbox" class="sw sm" data-pcol="${p}" ${st.collapsed ? "checked" : ""} ${shown ? "" : "disabled"} aria-label="${esc(PANEL_TITLES[p])} collapsed"></span>
@@ -1404,7 +1713,8 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
     if (!node) return "";
     const moves = (n) => path.length ? `<span class="at-moves"><button type="button" class="at-btn" data-amove="${esc(JSON.stringify([path, -1]))}" ${path[path.length - 1] === 0 ? "disabled" : ""} aria-label="Move up">↑</button><button type="button" class="at-btn" data-amove="${esc(JSON.stringify([path, 1]))}" ${path[path.length - 1] >= n - 1 ? "disabled" : ""} aria-label="Move down">↓</button></span>` : "";
     const flags = [node.closed && "docked", node.collapsed && "collapsed", node.rail && (node.rail === "icon64" ? "icons" : "slim"), node.px && `${node.px}px`].filter(Boolean).map((f) => `<span class="at-flag">${esc(f)}</span>`).join("");
-    if (node.type === "tabs") return `<div class="at-node at-tabs"><span class="at-kind">▤</span><span class="at-label">${node.panels.map((p) => `<span class="${p === node.active ? "at-on" : ""}">${esc(panelTitle(p))}</span>`).join(" · ")}</span>${flags}${moves(sib)}</div>`;
+    if (node.type === "tabs")
+      return `<div class="at-node at-tabs"><span class="at-kind">▤</span><span class="at-label">${node.panels.map((p) => `<span class="${p === node.active ? "at-on" : ""}">${esc(panelTitle(p))}</span>`).join(" · ")}</span>${flags}${moves(sib)}</div>`;
     const kids = node.children.map((ch, i) => `<li>${treeHtml(ch, [...path, i], node.children.length)}</li>`).join("");
     return `<div class="at-node at-split"><span class="at-kind">${node.type === "row" ? "⇹ Row" : "⇵ Column"}</span><span class="at-label muted">${node.children.length} parts</span>${flags}${moves(sib)}</div><ul class="at-kids">${kids}</ul>`;
   }
@@ -1468,7 +1778,8 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
     const mime = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", svg: "image/svg+xml" }[ext];
     if (file.type && file.type !== mime) throw new Error("File type does not match its extension");
     const bytes = new Uint8Array(await file.arrayBuffer());
-    let bin = ""; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
     const dataUrl = `data:${mime};base64,${btoa(bin)}`;
     const err = validateCliIconDataUrl(dataUrl);
     if (err) throw new Error(`Icon rejected: ${err}`);
@@ -1495,42 +1806,84 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       c.querySelectorAll("[data-pattern]").forEach((b) => b.classList.toggle("on", b.dataset.pattern === a.pattern));
       c.querySelectorAll("[data-bgsolid]").forEach((b) => b.classList.toggle("on", (a.bgColor || "").toLowerCase() === (b.dataset.bgsolid || "").toLowerCase()));
       c.querySelectorAll("[data-apsel]").forEach((s) => { s.value = a[s.dataset.apsel]; });
-      const st = c.querySelector("[data-bgstat]"); if (st) st.textContent = a.bgImage ? `Custom image set (${a.bgImage.ext.toUpperCase()})` : "No custom image · PNG / JPEG / WebP / GIF up to 8 MB";
-      const clr = c.querySelector("[data-bgclear]"); if (clr) clr.hidden = !a.bgImage;
+      const st = c.querySelector("[data-bgstat]");
+      if (st)
+        st.textContent = a.bgImage ? `Custom image set (${a.bgImage.ext.toUpperCase()})` : "No custom image · PNG / JPEG / WebP / GIF up to 8 MB";
+      const clr = c.querySelector("[data-bgclear]");
+      if (clr) clr.hidden = !a.bgImage;
       const ban = c.querySelector("[data-bg-banner]");
-      if (ban) ban.style.backgroundImage = a.bgImage ? `url("${withToken(`/api/appearance/background?v=${encodeURIComponent(a.bgImage.version)}`)}")` : "";
-      const dv = c.querySelector('[data-apv="dividerColor"]'); if (dv) dv.textContent = a.dividerColor;
-      const bgc = c.querySelector('[data-apv="bgColor"]'); if (bgc) bgc.textContent = a.bgColor || "theme";
-      const bgcIn = c.querySelector('[data-apc="bgColor"]'); if (bgcIn && a.bgColor) bgcIn.value = a.bgColor;
+      if (ban)
+        ban.style.backgroundImage = a.bgImage ? `url("${withToken(`/api/appearance/background?v=${encodeURIComponent(a.bgImage.version)}`)}")` : "";
+      const dv = c.querySelector('[data-apv="dividerColor"]');
+      if (dv) dv.textContent = a.dividerColor;
+      const bgc = c.querySelector('[data-apv="bgColor"]');
+      if (bgc) bgc.textContent = a.bgColor || "theme";
+      const bgcIn = c.querySelector('[data-apc="bgColor"]');
+      if (bgcIn && a.bgColor) bgcIn.value = a.bgColor;
       c.querySelectorAll("[data-bgscope]").forEach((b) => b.classList.toggle("on", b.dataset.bgscope === (a.bgScope || "app")));
-      const scopeRow = c.querySelector("[data-bgscope-row]"); if (scopeRow) scopeRow.hidden = activeBgMode === "slideshow";
+      const scopeRow = c.querySelector("[data-bgscope-row]");
+      if (scopeRow) scopeRow.hidden = activeBgMode === "slideshow";
       const winRow = c.querySelector("[data-win-effect-row]");
       if (winRow) {
         const validWinEffect = activeBgMode === "none" && a.surface === "solid" && !a.bgColor;
         winRow.hidden = !validWinEffect;
       }
-      const eb = c.querySelector('[data-apv="edgeBorderColor"]'); if (eb) eb.textContent = a.edgeBorderColor || "theme";
-      const edgeRow = c.querySelector("[data-edge-color-row]"); if (edgeRow) edgeRow.hidden = !a.edgeBorders;
+      const eb = c.querySelector('[data-apv="edgeBorderColor"]');
+      if (eb) eb.textContent = a.edgeBorderColor || "theme";
+      const edgeRow = c.querySelector("[data-edge-color-row]");
+      if (edgeRow) edgeRow.hidden = !a.edgeBorders;
       c.querySelectorAll('[data-ap="bgDim"]').forEach((r) => { r.value = a.bgDim; });
       c.querySelectorAll("[data-apbackdrop]").forEach((i) => { i.checked = a.chatBackdrop !== false; });
-      const bdSliders = c.querySelector("[data-backdrop-sliders]"); if (bdSliders) bdSliders.hidden = a.chatBackdrop === false;
+      const bdSliders = c.querySelector("[data-backdrop-sliders]");
+      if (bdSliders) bdSliders.hidden = a.chatBackdrop === false;
       c.querySelectorAll('[data-ap^="chatBackdrop"]').forEach((r) => { r.disabled = a.chatBackdrop === false; });
       c.querySelectorAll('[data-apv="bgDim"], [data-apv2="bgDim"]').forEach((v) => { v.textContent = `${a.bgDim}%`; });
     };
-    c.addEventListener("hmd:bgmode", (ev) => { activeBgMode = ev.detail?.mode || "none"; sync(); });
+    c.addEventListener("hmd:bgmode", (ev) => {
+      activeBgMode = ev.detail?.mode || "none";
+      sync();
+    });
     c.querySelectorAll("[data-bgsolid]").forEach((b) => (b.onclick = () => {
       const hex = b.dataset.bgsolid || "";
       customizer.set({ surface: "solid", bgColor: hex });
       api("/api/settings", { bgMode: "none" }).catch(() => {});
       sync();
     }));
-    c.querySelectorAll("[data-bgscope]").forEach((b) => (b.onclick = () => { customizer.set({ bgScope: b.dataset.bgscope }); sync(); }));
-    c.querySelectorAll("[data-apbackdrop]").forEach((i) => (i.onchange = () => { customizer.set({ chatBackdrop: i.checked }); sync(); })); // v1.2.34
-    c.querySelectorAll("[data-seasonpick]").forEach((b) => (b.onclick = () => { customizer.setSeason(b.dataset.seasonpick); sync(); }));
-    c.querySelectorAll("[data-ap]").forEach((r) => (r.oninput = () => { const k = r.dataset.ap; c.querySelectorAll(`[data-apv="${k}"], [data-apv2="${k}"]`).forEach((v) => { v.textContent = `${r.value}${r.dataset.unit}`; }); customizer.set({ [k]: Number(r.value) }); c.querySelectorAll(`[data-ap="${k}"]`).forEach((o) => { if (o !== r) o.value = r.value; }); }));
-    c.querySelectorAll("[data-apc]").forEach((i) => (i.oninput = () => { customizer.set({ [i.dataset.apc]: i.value }); sync(); }));
-    c.querySelectorAll("[data-apclr]").forEach((b) => (b.onclick = () => { customizer.set({ [b.dataset.apclr]: "" }); sync(); }));
-    c.querySelectorAll("[data-apreset]").forEach((b) => (b.onclick = () => { const k = b.dataset.apreset; customizer.set({ [k]: DEFAULT_APPEARANCE[k] }); const i = c.querySelector(`[data-apc="${k}"]`); if (i) i.value = DEFAULT_APPEARANCE[k]; sync(); }));
+    c.querySelectorAll("[data-bgscope]").forEach((b) => (b.onclick = () => {
+      customizer.set({ bgScope: b.dataset.bgscope });
+      sync();
+    }));
+    c.querySelectorAll("[data-apbackdrop]").forEach((i) => (i.onchange = () => {
+      customizer.set({ chatBackdrop: i.checked });
+      sync();
+    })); // v1.2.34
+    c.querySelectorAll("[data-seasonpick]").forEach((b) => (b.onclick = () => {
+      customizer.setSeason(b.dataset.seasonpick);
+      sync();
+    }));
+    c.querySelectorAll("[data-ap]").forEach((r) => (r.oninput = () => {
+      const k = r.dataset.ap;
+      c.querySelectorAll(`[data-apv="${k}"], [data-apv2="${k}"]`).forEach((v) => {
+        v.textContent = `${r.value}${r.dataset.unit}`;
+      });
+      customizer.set({ [k]: Number(r.value) });
+      c.querySelectorAll(`[data-ap="${k}"]`).forEach((o) => { if (o !== r) o.value = r.value; });
+    }));
+    c.querySelectorAll("[data-apc]").forEach((i) => (i.oninput = () => {
+      customizer.set({ [i.dataset.apc]: i.value });
+      sync();
+    }));
+    c.querySelectorAll("[data-apclr]").forEach((b) => (b.onclick = () => {
+      customizer.set({ [b.dataset.apclr]: "" });
+      sync();
+    }));
+    c.querySelectorAll("[data-apreset]").forEach((b) => (b.onclick = () => {
+      const k = b.dataset.apreset;
+      customizer.set({ [k]: DEFAULT_APPEARANCE[k] });
+      const i = c.querySelector(`[data-apc="${k}"]`);
+      if (i) i.value = DEFAULT_APPEARANCE[k];
+      sync();
+    }));
     c.querySelectorAll("[data-apsel]").forEach((s) => (s.onchange = () => customizer.set({ [s.dataset.apsel]: s.value })));
     const ensureVisibleSurface = (nextSurface) => {
       if (nextSurface === "pattern" || nextSurface === "image") {
@@ -1545,8 +1898,12 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
     };
     c.querySelectorAll("[data-surface]").forEach((b) => (b.onclick = () => {
       const k = b.dataset.surface;
-      if (k === "image" && !ap().bgImage) { c.querySelector("[data-bgfile]").click(); return; }
-      customizer.set({ surface: k, ...(k === "pattern" && ap().pattern === "none" ? { pattern: "hex" } : {}), ...ensureVisibleSurface(k) }); sync();
+      if (k === "image" && !ap().bgImage) {
+        c.querySelector("[data-bgfile]").click();
+        return;
+      }
+      customizer.set({ surface: k, ...(k === "pattern" && ap().pattern === "none" ? { pattern: "hex" } : {}), ...ensureVisibleSurface(k) });
+      sync();
     }));
     c.querySelectorAll("[data-pattern]").forEach((b) => (b.onclick = () => {
       customizer.set({ pattern: b.dataset.pattern, surface: "pattern", ...ensureVisibleSurface("pattern") });
@@ -1555,7 +1912,9 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
     }));
     c.querySelector("[data-bgpick]").onclick = () => c.querySelector("[data-bgfile]").click();
     c.querySelector("[data-bgfile]").onchange = async (e) => {
-      const f = e.target.files?.[0]; e.target.value = ""; if (!f) return;
+      const f = e.target.files?.[0];
+      e.target.value = "";
+      if (!f) return;
       try {
         await customizer.uploadBackground(f);
         const vis = ensureVisibleSurface("image");
@@ -1574,19 +1933,43 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       } catch (err) { toast(err.message, { error: true }); }
       sync();
     };
-    c.querySelectorAll("[data-pcolor]").forEach((i) => (i.oninput = () => { customizer.set({ providerColors: { ...ap().providerColors, [i.dataset.pcolor]: i.value } }); }));
-    const cliBox = c.querySelector("[data-cliicons]"); const cliFile = c.querySelector("[data-clifile]"); let cliKey = "";
+    c.querySelectorAll("[data-pcolor]").forEach((i) => (i.oninput = () => {
+      customizer.set({ providerColors: { ...ap().providerColors, [i.dataset.pcolor]: i.value } });
+    }));
+    const cliBox = c.querySelector("[data-cliicons]");
+    const cliFile = c.querySelector("[data-clifile]");
+    let cliKey = "";
     const cliRedraw = () => { if (cliBox) cliBox.innerHTML = cliIconRowsHtml(ap()); };
     cliBox?.addEventListener("click", (e) => {
-      const pick = e.target.closest("[data-clipick]"); const reset = e.target.closest("[data-clireset]");
-      if (pick) { cliKey = pick.dataset.clipick; cliFile.click(); }
-      else if (reset) { const next = { ...(ap().cliIcons || {}) }; delete next[reset.dataset.clireset]; customizer.set({ cliIcons: next }); cliRedraw(); }
+      const pick = e.target.closest("[data-clipick]");
+      const reset = e.target.closest("[data-clireset]");
+      if (pick) {
+        cliKey = pick.dataset.clipick;
+        cliFile.click();
+      } else if (reset) {
+        const next = { ...(ap().cliIcons || {}) };
+        delete next[reset.dataset.clireset];
+        customizer.set({ cliIcons: next });
+        cliRedraw();
+      }
     });
     if (cliFile) cliFile.onchange = async (e) => {
-      const f = e.target.files?.[0]; e.target.value = ""; if (!f || !CLI_ICON_KEYS.includes(cliKey)) return;
-      try { const url = await readCliIcon(f); customizer.set({ cliIcons: { ...(ap().cliIcons || {}), [cliKey]: url } }); cliRedraw(); toast(`${CLI_ICON_LABELS[cliKey]} icon set`); } catch (err) { toast(err.message, { error: true }); }
+      const f = e.target.files?.[0];
+      e.target.value = "";
+      if (!f || !CLI_ICON_KEYS.includes(cliKey)) return;
+      try {
+        const url = await readCliIcon(f);
+        customizer.set({ cliIcons: { ...(ap().cliIcons || {}), [cliKey]: url } });
+        cliRedraw();
+        toast(`${CLI_ICON_LABELS[cliKey]} icon set`);
+      } catch (err) {
+        toast(err.message, { error: true });
+      }
     };
-    c.querySelector("[data-pcreset]").onclick = () => { customizer.set({ providerColors: {} }); c.querySelectorAll("[data-pcolor]").forEach((i) => { i.value = DEFAULT_PROVIDER_COLORS[i.dataset.pcolor]; }); };
+    c.querySelector("[data-pcreset]").onclick = () => {
+      customizer.set({ providerColors: {} });
+      c.querySelectorAll("[data-pcolor]").forEach((i) => { i.value = DEFAULT_PROVIDER_COLORS[i.dataset.pcolor]; });
+    };
     sync();
   }
 
@@ -1622,7 +2005,9 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
 
   function localModelOptions(provs) {
     const out = [];
-    for (const l of provs?.localModels || []) for (const m of l.models || []) out.push(`<option value="${esc(m)}">${esc(m)} · ${esc(longName(l.providerId))}</option>`);
+    for (const l of provs?.localModels || [])
+      for (const m of l.models || [])
+        out.push(`<option value="${esc(m)}">${esc(m)} · ${esc(longName(l.providerId))}</option>`);
     return out.join("");
   }
 
@@ -1641,7 +2026,12 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
   }
 
   async function persist(patch) {
-    try { await api("/api/settings", patch); onSaved?.(); } catch (e) { toast(e.message, { error: true }); }
+    try {
+      await api("/api/settings", patch);
+      onSaved?.();
+    } catch (e) {
+      toast(e.message, { error: true });
+    }
   }
 
   async function save() {
@@ -1650,13 +2040,22 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       const cliOverrides = Object.fromEntries(Object.entries(draft.cliOverrides).filter(([, v]) => v));
       const safety = { ...draft.safety };
       const saved = await api("/api/settings", { style: draft.style, palette: draft.palette, displayName: draft.displayName, safety, localModel: draft.localModel, cliOverrides, council: draft.council, voice: { mode: draft.voice.mode, realtimeModel: draft.voice.realtimeModel, pushToTalk: draft.voice.pushToTalk, pushToTalkKey: draft.voice.pushToTalkKey, autoMuteSec: draft.voice.autoMuteSec, ttsEngine: draft.voice.ttsEngine, sttEngine: draft.voice.sttEngine, edgeVoice: draft.voice.edgeVoice, inputDeviceId: draft.voice.inputDeviceId || "", readAloudEngine: draft.voice.readAloudEngine || "match", autoReadAloud: Boolean(draft.voice.autoReadAloud), singleAudioAutoPause: draft.voice.singleAudioAutoPause !== false }, modelPins: draft.modelPins, planLabels: draft.planLabels });
-      if (!draft) { onSaved?.(); return; } // closed while saving
+      if (!draft) {
+        onSaved?.();
+        return;
+      } // closed while saving
       applySavedSafety(draft.safety, safety, saved?.safety, back.querySelectorAll("[data-safety]"));
       initialDraftJson = JSON.stringify(draft);
-      msg.textContent = "Saved"; msg.className = "set-msg ok";
+      msg.textContent = "Saved";
+      msg.className = "set-msg ok";
       onSaved?.();
-    } catch (e) { msg.textContent = e.message; msg.className = "set-msg err"; }
+    } catch (e) {
+      msg.textContent = e.message;
+      msg.className = "set-msg err";
+    }
   }
 
-  return { open, close, isDirty, get isOpen() { return !back.hidden && Boolean(back.querySelector(".modal:not(.small)")); } };
+  return { open, close, isDirty, get isOpen() {
+    return !back.hidden && Boolean(back.querySelector(".modal:not(.small)"));
+  } };
 }

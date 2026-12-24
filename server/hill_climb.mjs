@@ -43,7 +43,10 @@ export const specShaOf = (spec) => sha256(stableStringify(spec));
 export const revisionHashOf = (specSha, workspaceRevision) => sha256(`${specSha}\n${workspaceRevision}`);
 
 function deepFreeze(v) {
-  if (v && typeof v === "object" && !Object.isFrozen(v)) { Object.freeze(v); Object.values(v).forEach(deepFreeze); }
+  if (v && typeof v === "object" && !Object.isFrozen(v)) {
+    Object.freeze(v);
+    Object.values(v).forEach(deepFreeze);
+  }
   return v;
 }
 
@@ -89,7 +92,8 @@ function limitProblems(limits, allowed) {
   for (const [k, max] of Object.entries(allowed)) {
     const v = limits[k];
     const whole = k !== "maxMinutes" && k !== "hours" && k !== "cycleMinutes";
-    if (!Number.isFinite(v) || v <= 0 || (whole && !Number.isInteger(v)) || v > max) out.push(`limits.${k} must be between 1 and ${max}`);
+    if (!Number.isFinite(v) || v <= 0 || (whole && !Number.isInteger(v)) || v > max)
+      out.push(`limits.${k} must be between 1 and ${max}`);
   }
   return out;
 }
@@ -118,9 +122,15 @@ export function validateClimbSpec(input, { cwd = null, resolveExe } = {}) {
   if (!CLIMB_KINDS.includes(kind)) return { ok: false, errors: [...errors, goalProblem(src.goal), `kind must be one of: ${CLIMB_KINDS.join(", ")}`].filter(Boolean) };
   add(goalProblem(src.goal));
 
-  const command = (c, name) => { const v = validateVerifierCommand(c, { ...(cwd ? { cwd } : { resolve: false }), ...(resolveExe ? { resolveExe } : {}) }); if (!v.ok) add(`${name}: ${v.reason}`); };
+  const command = (c, name) => {
+    const v = validateVerifierCommand(c, { ...(cwd ? { cwd } : { resolve: false }), ...(resolveExe ? { resolveExe } : {}) });
+    if (!v.ok) add(`${name}: ${v.reason}`);
+  };
   const paths = (list, name, required) => {
-    if (list != null && !Array.isArray(list)) { add(`${name} must be a list of project paths`); return []; }
+    if (list != null && !Array.isArray(list)) {
+      add(`${name} must be a list of project paths`);
+      return [];
+    }
     const out = [...new Set((list || []).map((p) => (typeof p === "string" ? cleanPath(p) : "")))];
     if (required && !out.length) add(`${name} must name at least one file or folder`);
     for (const p of out) if (!p || !safeRelPath(p)) add(`${name} holds an invalid project path`);
@@ -150,12 +160,14 @@ export function validateClimbSpec(input, { cwd = null, resolveExe } = {}) {
     }
   } else if (src.mode != null) add("mode is only used by a constrained_perf_visual climb");
   if (src.perfFloor != null && spec.perfFloor == null) add("perfFloor is only used by visual_under_perf_floor");
-  if (NUMERIC_KINDS.includes(kind) && src.mode !== "visual_under_perf_floor" && !Number.isFinite(src.verifier?.target)) add("verifier.target must be a finite number");
+  if (NUMERIC_KINDS.includes(kind) && src.mode !== "visual_under_perf_floor" && !Number.isFinite(src.verifier?.target))
+    add("verifier.target must be a finite number");
 
   if (kind !== "numeric") {
     const ref = isObj(src.reference) && typeof src.reference.path === "string" ? cleanPath(src.reference.path) : "";
     if (!ref || !safeRelPath(ref)) add("reference.path must be a file inside the project");
-    else if ((kind === "picture" || kind === "constrained_perf_visual") && !/\.png$/i.test(ref)) add("reference.path must be a PNG");
+    else if ((kind === "picture" || kind === "constrained_perf_visual") && !/\.png$/i.test(ref))
+      add("reference.path must be a PNG");
     else if (cwd && !fs.existsSync(projectFile(cwd, ref) || "")) add("the reference file does not exist");
     spec.reference = { path: ref };
     const { output, width, height, ...cmd } = isObj(src.capture) ? src.capture : {};
@@ -164,8 +176,12 @@ export function validateClimbSpec(input, { cwd = null, resolveExe } = {}) {
     else {
       command(cmd, "capture");
       if (!out || !safeRelPath(out)) add("capture.output must be a file inside the project");
-      else if (normalizeRulePath(out) === normalizeRulePath(ref)) add("capture.output must not overwrite the reference");
-      if (kind === "picture" || kind === "constrained_perf_visual") for (const [k, v] of [["width", width], ["height", height]]) if (!Number.isInteger(v) || v < 1 || v > 16_384) add(`capture.${k} must be the exact expected size in pixels`);
+      else if (normalizeRulePath(out) === normalizeRulePath(ref))
+        add("capture.output must not overwrite the reference");
+      if (kind === "picture" || kind === "constrained_perf_visual")
+        for (const [k, v] of [["width", width], ["height", height]])
+          if (!Number.isInteger(v) || v < 1 || v > 16_384)
+            add(`capture.${k} must be the exact expected size in pixels`);
     }
     spec.capture = { ...cmd, output: out, ...(width != null ? { width } : {}), ...(height != null ? { height } : {}) };
   } else for (const k of ["reference", "capture"]) if (src[k] != null) add(`${k} is not used by a numeric climb`);
@@ -212,7 +228,8 @@ export function createClimbArmory({ now = Date.now, ttlMs = ARM_TTL_MS } = {}) {
   const tokens = new Map();
 
   function propose(input, { workspaceRevision, proposedBy = "lead", cwd = null, resolveExe } = {}) {
-    if (typeof workspaceRevision !== "string" || !workspaceRevision) throw new TypeError("workspaceRevision is required");
+    if (typeof workspaceRevision !== "string" || !workspaceRevision)
+      throw new TypeError("workspaceRevision is required");
     const v = validateClimbSpec(input, { cwd, resolveExe });
     if (!v.ok) return { ok: false, errors: v.errors };
     const proposalId = `climb_${crypto.randomBytes(8).toString("hex")}`;
@@ -232,7 +249,8 @@ export function createClimbArmory({ now = Date.now, ttlMs = ARM_TTL_MS } = {}) {
     if (!p) fail("ERR_PROPOSAL_NOT_FOUND", "this climb proposal no longer exists");
     if (revisionHash !== p.revisionHash) fail("ERR_REVISION_MISMATCH", "HIL-01: the spec or the workspace changed, so the climb must be confirmed again");
     const named = Array.isArray(namedFiles) ? [...new Set(namedFiles.map(cleanPath))].sort() : [];
-    if (stableStringify(named) !== stableStringify([...p.spec.owns].sort())) fail("ERR_NAMED_FILES_MISMATCH", "HIL-01: the confirmed files are not the ones this climb would edit");
+    if (stableStringify(named) !== stableStringify([...p.spec.owns].sort()))
+      fail("ERR_NAMED_FILES_MISMATCH", "HIL-01: the confirmed files are not the ones this climb would edit");
     for (const [t, a] of tokens) if (a.proposalId === proposalId) tokens.delete(t); // one live token per proposal
     const armToken = crypto.randomBytes(32).toString("hex");
     tokens.set(armToken, { proposalId, expiresAt: now() + ttlMs });
@@ -249,7 +267,8 @@ export function createClimbArmory({ now = Date.now, ttlMs = ARM_TTL_MS } = {}) {
     p.armed = false;
     if (now() >= a.expiresAt) fail("ERR_ARM_EXPIRED", "HIL-01: the confirmation expired, arm the climb again");
     const v = validateClimbSpec(spec ?? p.spec);
-    if (!v.ok || revisionHashOf(v.specSha, workspaceRevision) !== p.revisionHash) fail("ERR_REVISION_MISMATCH", "HIL-01: the spec or the workspace changed after arming, arm the climb again");
+    if (!v.ok || revisionHashOf(v.specSha, workspaceRevision) !== p.revisionHash)
+      fail("ERR_REVISION_MISMATCH", "HIL-01: the spec or the workspace changed after arming, arm the climb again");
     proposals.delete(a.proposalId);
     return { spec: p.spec, specSha: p.specSha };
   }
@@ -274,14 +293,24 @@ export function createGitWorkspace({ root, isolated = false }) {
   return {
     isolated,
     checkpoint: async () => (await snap()).tree,
-    changedFiles: async (since) => { const s = await snap(); return changedFiles(s.root, since, s.tree); },
-    diffText: async (since) => { const s = await snap(); return (await diffTrees(s.root, since, s.tree)).diff; },
+    changedFiles: async (since) => {
+      const s = await snap();
+      return changedFiles(s.root, since, s.tree);
+    },
+    diffText: async (since) => {
+      const s = await snap();
+      return (await diffTrees(s.root, since, s.tree)).diff;
+    },
     restore: async (to) => {
       const s = await snap();
       const r = await restoreFiles(s.root, to, s.tree);
-      if (r.partial || r.skipped.length || (await snap()).tree !== to) fail("ERR_WORKSPACE", "the workspace could not be restored completely");
+      if (r.partial || r.skipped.length || (await snap()).tree !== to)
+        fail("ERR_WORKSPACE", "the workspace could not be restored completely");
     },
-    readFile: async (rel) => { const f = projectFile(root, rel); try { return f ? fs.readFileSync(f) : null; } catch { return null; } },
+    readFile: async (rel) => {
+      const f = projectFile(root, rel);
+      try { return f ? fs.readFileSync(f) : null; } catch { return null; }
+    },
   };
 }
 
@@ -306,9 +335,14 @@ export function checkVisualHonestyDiff(changed = [], diffText = "") {
   }
   let file = null;
   for (const line of String(diffText).split(/\r?\n/)) {
-    if (line.startsWith("+++ ")) { file = line.slice(4).replace(/^b\//, "").trim(); continue; }
+    if (line.startsWith("+++ ")) {
+      file = line.slice(4).replace(/^b\//, "").trim();
+      continue;
+    }
     if (!line.startsWith("+")) continue;
-    for (const [re, kind] of MESH_SCRIPT_RES) if (re.test(line.slice(1)) && !tripwires.some((t) => t.kind === kind && t.file === file)) tripwires.push({ kind, file });
+    for (const [re, kind] of MESH_SCRIPT_RES)
+      if (re.test(line.slice(1)) && !tripwires.some((t) => t.kind === kind && t.file === file))
+        tripwires.push({ kind, file });
   }
   return { ok: !tripwires.length, tripwires };
 }
@@ -317,7 +351,10 @@ export function checkVisualHonestyDiff(changed = [], diffText = "") {
 
 const PROVIDER_FAMILY = Object.freeze({ claude: "anthropic", fable: "anthropic", gclaude: "anthropic", codex: "openai", gemini: "google" });
 /** Seats that run the same maker's model are the same author, whatever CLI they use. */
-export const providerFamily = (id) => { const k = String(id || "").split(":")[0].toLowerCase(); return PROVIDER_FAMILY[k] || k; };
+export const providerFamily = (id) => {
+  const k = String(id || "").split(":")[0].toLowerCase();
+  return PROVIDER_FAMILY[k] || k;
+};
 export const CRITIC_ASSESSMENTS = Object.freeze(["tunable", "asset_gap", "dead_end"]);
 const stripPercentages = (s) => String(s ?? "").replace(/\d+(?:[.,]\d+)?\s*(?:%|percent\b)/gi, "").replace(/[ \t]{2,}/g, " ").trim().slice(0, 2000);
 
@@ -330,7 +367,8 @@ const stripPercentages = (s) => String(s ?? "").replace(/\d+(?:[.,]\d+)?\s*(?:%|
  */
 export async function runSwappedVisualCritic({ critic, workerProvider, criticProvider, goal, reference, baseline, candidate, charge = () => {}, signal = null }) {
   if (typeof critic !== "function") throw new TypeError("a critic is required");
-  if (!workerProvider || !criticProvider || providerFamily(workerProvider) === providerFamily(criticProvider)) fail("ERR_CRITIC_SAME_PROVIDER", "the visual critic must come from a different provider than the worker");
+  if (!workerProvider || !criticProvider || providerFamily(workerProvider) === providerFamily(criticProvider))
+    fail("ERR_CRITIC_SAME_PROVIDER", "the visual critic must come from a different provider than the worker");
   const notes = [];
   const picks = [];
   for (const swapped of [false, true]) {
@@ -343,9 +381,11 @@ export async function runSwappedVisualCritic({ critic, workerProvider, criticPro
       return { verdict: "invalid", assessment: "tunable", notes: [stripPercentages(e?.message || e)] };
     }
     if (r?.notes) notes.push(stripPercentages(r.notes));
-    if (!["A", "B", "tie"].includes(r?.better) || !CRITIC_ASSESSMENTS.includes(r?.assessment)) return { verdict: "invalid", assessment: "tunable", notes };
+    if (!["A", "B", "tie"].includes(r?.better) || !CRITIC_ASSESSMENTS.includes(r?.assessment))
+      return { verdict: "invalid", assessment: "tunable", notes };
     picks.push(r.better === "tie" ? "held" : (r.better === "B") !== swapped ? "improved" : "regressed");
-    if (r.assessment !== "tunable") return { verdict: picks.length === 2 && picks[0] === picks[1] ? picks[0] : "disagreement", assessment: r.assessment, notes };
+    if (r.assessment !== "tunable")
+      return { verdict: picks.length === 2 && picks[0] === picks[1] ? picks[0] : "disagreement", assessment: r.assessment, notes };
   }
   return { verdict: picks[0] === picks[1] ? picks[0] : "disagreement", assessment: "tunable", notes };
 }
@@ -402,13 +442,19 @@ export async function runHoneyClimb(deps) {
   // ---- arming / resuming: no await between the last check and the registration
   const revision = await workspace.checkpoint();
   const busy = registry.busyJob();
-  if (busy) fail("ERR_ENGINE_BUSY", `another autonomous job is already running (${busy.label || busy.id})`, { busyJobId: busy.id });
-  let spec; let id; let state;
+  if (busy)
+    fail("ERR_ENGINE_BUSY", `another autonomous job is already running (${busy.label || busy.id})`, { busyJobId: busy.id });
+  let spec;
+  let id;
+  let state;
   if (resume) {
     const v = validateClimbSpec(resume.spec);
-    if (!v.ok || v.specSha !== resume.state?.specSha || revision !== resume.state?.best) fail("ERR_REVISION_MISMATCH", "HIL-01: the spec or the workspace changed while the climb was parked, arm it again");
+    if (!v.ok || v.specSha !== resume.state?.specSha || revision !== resume.state?.best)
+      fail("ERR_REVISION_MISMATCH", "HIL-01: the spec or the workspace changed while the climb was parked, arm it again");
     const r = registry.resumeJob(resume.jobId, { userInitiated: resume.userInitiated === true });
-    ({ spec } = v); id = resume.jobId; state = structuredClone(resume.state);
+    ({ spec } = v);
+    id = resume.jobId;
+    state = structuredClone(resume.state);
     if (!r.ok) return { jobId: id, status: "stopped", outcome: r.reason, state, signOff: null };
     state.budget.reserved = 0;
   } else {
@@ -429,7 +475,10 @@ export async function runHoneyClimb(deps) {
   const perfGoal = spec.kind === "numeric" || spec.mode === "perf_under_visual_guard";
   const step = (p) => raceAbort(p, signal);
   const emit = (type, data = {}) => { try { onEvent({ type, jobId: id, ...data }); } catch { /* listener error */ } };
-  const save = () => { state.quota = quota.snapshot(); registry.setState(id, structuredClone(state)); };
+  const save = () => {
+    state.quota = quota.snapshot();
+    registry.setState(id, structuredClone(state));
+  };
   const anchor = { picture: null, frames: null }; // what the critic compares a candidate with
   let referenceBuf = null;
   let feedback = null;
@@ -458,19 +507,24 @@ export async function runHoneyClimb(deps) {
     const args = { file: c.file, referenceFile: projectFile(cwd, spec.reference.path), ffmpegPath, runCmd: run, signal };
     return step(spec.kind === "sound" ? verifySound(args) : verifyVideo(args));
   };
-  const setAnchor = (c) => { anchor.picture = c.buffer || null; anchor.frames = c.frames || null; };
+  const setAnchor = (c) => {
+    anchor.picture = c.buffer || null;
+    anchor.frames = c.frames || null;
+  };
 
   // ---- before the first attempt
   async function prepare() {
     const refuse = (outcome, detail = null) => ({ status: "failed", outcome, detail });
-    if (isVisual && (typeof critic !== "function" || providerFamily(workerProvider) === providerFamily(criticProvider))) return refuse("critic_unavailable", "a visual critic from a different provider is required");
+    if (isVisual && (typeof critic !== "function" || providerFamily(workerProvider) === providerFamily(criticProvider)))
+      return refuse("critic_unavailable", "a visual critic from a different provider is required");
     if (spec.reference) {
       referenceBuf = await step(workspace.readFile(spec.reference.path));
       if (!referenceBuf) return refuse("reference_missing");
       if (isPicture) {
         let img;
         try { img = decodePng(referenceBuf); } catch (e) { return refuse("reference_invalid", e.message); }
-        if (img.width !== spec.capture.width || img.height !== spec.capture.height) return refuse("reference_wrong_size", `${img.width}x${img.height} instead of ${spec.capture.width}x${spec.capture.height}`);
+        if (img.width !== spec.capture.width || img.height !== spec.capture.height)
+          return refuse("reference_wrong_size", `${img.width}x${img.height} instead of ${spec.capture.width}x${spec.capture.height}`);
       }
     }
     protectedPrint = await step(fingerprint());
@@ -530,12 +584,14 @@ export async function runHoneyClimb(deps) {
   async function visualGate(charge) {
     const c = await captureMedia();
     // before anything is put back: this is the only moment the user's preview still exists
-    if (c.ok || c.frames) emit("rendered", { attempt: state.attempt, picture: c.buffer || null, frames: c.frames || null });
+    if (c.ok || c.frames)
+      emit("rendered", { attempt: state.attempt, picture: c.buffer || null, frames: c.frames || null });
     if (!c.ok) return reject(c.reason, { detail: c.detail, rendered: Boolean(c.frames) });
     const guardOnly = spec.mode === "perf_under_visual_guard";
     if (isPicture) {
       const d = comparePngBuffers(referenceBuf, c.buffer, { mode: spec.surface, prevBuf: anchor.picture });
-      if (d.identicalToPrev) return guardOnly ? { keep: true, rendered: true, critic: "identical" } : reject("no_visual_change", { rendered: true, diagnostics: d });
+      if (d.identicalToPrev)
+        return guardOnly ? { keep: true, rendered: true, critic: "identical" } : reject("no_visual_change", { rendered: true, diagnostics: d });
     }
     const v = await runSwappedVisualCritic({
       critic: (a) => critic({ ...a, trackRun: (h) => registry.trackRun(id, h) }), workerProvider, criticProvider, goal: spec.goal, signal, charge,
@@ -544,7 +600,8 @@ export async function runHoneyClimb(deps) {
     const info = { rendered: true, critic: v.verdict, detail: v.notes.join("\n") || null };
     if (v.assessment !== "tunable") return reject(v.assessment, { ...info, halt: v.assessment });
     if (v.verdict === "improved") return { keep: true, ...info, newAnchor: c };
-    if (v.verdict === "held" && guardOnly) return { keep: true, ...info }; // the anchor stays, so small losses cannot add up
+    if (v.verdict === "held" && guardOnly)
+      return { keep: true, ...info }; // the anchor stays, so small losses cannot add up
     return reject(v.verdict === "regressed" ? "visual_regression" : v.verdict === "held" ? "no_visual_gain" : `critic_${v.verdict}`, info);
   }
 
@@ -568,9 +625,11 @@ export async function runHoneyClimb(deps) {
     }
     if (referenceBuf) {
       const files = [];
-      for (const f of changed) if (f.status !== "D") files.push({ path: f.path, buffer: await step(workspace.readFile(f.path)) });
+      for (const f of changed)
+        if (f.status !== "D") files.push({ path: f.path, buffer: await step(workspace.readFile(f.path)) });
       const copies = findReferenceCopies(referenceBuf, files);
-      if (copies.length) return reject("reference_copy", { halt: "needs_review", tripwires: copies.map((c) => ({ kind: c.kind, file: c.path })) });
+      if (copies.length)
+        return reject("reference_copy", { halt: "needs_review", tripwires: copies.map((c) => ({ kind: c.kind, file: c.path })) });
     }
     const candidate = await step(workspace.checkpoint()); // exactly the worker's edits, before any check can write files
     const g = await guardsPass();
@@ -594,7 +653,8 @@ export async function runHoneyClimb(deps) {
     if (review) {
       charge();
       const r = await step(review({ spec, attempt: state.attempt, changed, diffText, signal, trackRun: (h) => registry.trackRun(id, h) }));
-      if (r?.approved !== true) return reject("review_rejected", { rendered: result.rendered, detail: stripPercentages(r?.notes) });
+      if (r?.approved !== true)
+        return reject("review_rejected", { rendered: result.rendered, detail: stripPercentages(r?.notes) });
     }
     return { ...result, candidate };
   }
@@ -612,7 +672,10 @@ export async function runHoneyClimb(deps) {
   }
 
   async function attemptOnce(reservation) {
-    const charge = () => { reservation.charge(); save(); };
+    const charge = () => {
+      reservation.charge();
+      save();
+    };
     let r;
     try {
       charge();
@@ -621,7 +684,11 @@ export async function runHoneyClimb(deps) {
       r = w?.ok === true ? await evaluate(charge) : reject("worker_failed", { detail: w?.error });
     } catch (e) {
       if (isAborted(e) || signal.aborted) throw e;
-      if (isHeld(e)) { reservation.refund(); save(); throw e; }
+      if (isHeld(e)) {
+        reservation.refund();
+        save();
+        throw e;
+      }
       r = reject(e?.code === "ERR_LAUNCH_BUDGET" ? "launch_budget" : "attempt_failed", { detail: String(e?.message || e) });
     }
     if (!(await step(registry.killRuns(id)))) return reject("process_left_running", { halt: "needs_review" });
@@ -667,7 +734,10 @@ export async function runHoneyClimb(deps) {
         state.stale = 0;
         if (r.median != null) state.bestMedian = r.median;
         if (r.distance != null) state.bestDistance = r.distance;
-        if (r.newAnchor) { state.anchor = r.candidate; setAnchor(r.newAnchor); }
+        if (r.newAnchor) {
+          state.anchor = r.candidate;
+          setAnchor(r.newAnchor);
+        }
       } else {
         if (r.halt) reviewCheckpoint = await step(workspace.checkpoint()); // kept aside for the user to look at
         await step(workspace.restore(state.best));
@@ -677,8 +747,10 @@ export async function runHoneyClimb(deps) {
       state.history.push({ attempt: state.attempt, ...feedback, checkpoint: r.keep ? r.candidate : null });
       save();
       emit("decision", { attempt: state.attempt, ...feedback, tripwires: r.tripwires || [], reviewCheckpoint });
-      if (r.halt) return { status: "stopped", outcome: r.halt, detail: r.detail ?? null, reason: r.reason, tripwires: r.tripwires || [], reviewCheckpoint };
-      if (await step(fingerprint()) !== protectedPrint) return { status: "stopped", outcome: "needs_review", reason: "protected_changed" };
+      if (r.halt)
+        return { status: "stopped", outcome: r.halt, detail: r.detail ?? null, reason: r.reason, tripwires: r.tripwires || [], reviewCheckpoint };
+      if (await step(fingerprint()) !== protectedPrint)
+        return { status: "stopped", outcome: "needs_review", reason: "protected_changed" };
       if (r.rendered && !state.firstRenderReviewed && !(await firstRenderGate())) return { status: "stopped", outcome: "stopped_at_first_render" };
       if (r.keep && r.targetHit) return { status: "done", outcome: "target_reached" };
     }
@@ -702,7 +774,8 @@ export async function runHoneyClimb(deps) {
         } finally { res.reservation.release(); }
       } else signedOff = { approved: false, notes: "no launch was left for the sign-off" };
     }
-    if (!(await step(registry.killRuns(id)))) end = { ...end, status: "stopped", detail: "a process of this job is still running" };
+    if (!(await step(registry.killRuns(id))))
+      end = { ...end, status: "stopped", detail: "a process of this job is still running" };
   } catch (e) {
     if (isAborted(e) || signal.aborted) end = await interrupted(registry, id);
     else {
@@ -710,12 +783,17 @@ export async function runHoneyClimb(deps) {
       end = { status: "failed", outcome: "error", detail: String(e?.message || e) };
     }
     if (state.best) {
-      try { await workspace.restore(state.best); } catch (err) { end = { ...end, restoreError: String(err?.message || err) }; }
+      try {
+        await workspace.restore(state.best);
+      } catch (err) {
+        end = { ...end, restoreError: String(err?.message || err) };
+      }
     }
   } finally { finishLifecycle(); }
   save();
   // a stop / park already wrote the final status; a run that will not die keeps the engine busy instead of finishing
-  if (!signal.aborted && registry.get(id).runs === 0) registry.finish(id, end.status, { outcome: end.outcome, reason: end.detail || end.outcome });
+  if (!signal.aborted && registry.get(id).runs === 0)
+    registry.finish(id, end.status, { outcome: end.outcome, reason: end.detail || end.outcome });
   const status = registry.get(id).status;
   emit("finished", { status, outcome: end.outcome, kept: state.kept });
   return { jobId: id, ...end, status, state, signOff: signedOff };
@@ -740,7 +818,10 @@ export function validateEverBuzzSpec(input, { cwd = null, resolveExe } = {}) {
   try { src = structuredClone(input); } catch { return { ok: false, errors: ["the spec must be plain data"] }; }
   for (const k of Object.keys(src)) if (!BUZZ_KEYS.includes(k)) add(`unknown spec field: ${k.slice(0, 40)}`);
   add(goalProblem(src.goal));
-  const command = (c, name) => { const v = validateVerifierCommand(c, { ...(cwd ? { cwd } : { resolve: false }), ...(resolveExe ? { resolveExe } : {}) }); if (!v.ok) add(`${name}: ${v.reason}`); };
+  const command = (c, name) => {
+    const v = validateVerifierCommand(c, { ...(cwd ? { cwd } : { resolve: false }), ...(resolveExe ? { resolveExe } : {}) });
+    if (!v.ok) add(`${name}: ${v.reason}`);
+  };
   const s = src.stopCondition;
   if (s?.type === "command") command(s.check, "stopCondition.check");
   else if (s?.type === "numeric") {
@@ -751,10 +832,14 @@ export function validateEverBuzzSpec(input, { cwd = null, resolveExe } = {}) {
     const { output, width, height, ...cmd } = isObj(s.capture) ? s.capture : {};
     command(cmd, "stopCondition.capture");
     if (!safeRelPath(output)) add("stopCondition.capture.output must be a file inside the project");
-    if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) add("stopCondition.capture needs the exact expected width and height");
-    if (!safeRelPath(s.reference?.path) || !/\.png$/i.test(s.reference.path)) add("stopCondition.reference.path must be a PNG inside the project");
+    if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1)
+      add("stopCondition.capture needs the exact expected width and height");
+    if (!safeRelPath(s.reference?.path) || !/\.png$/i.test(s.reference.path))
+      add("stopCondition.reference.path must be a PNG inside the project");
     if (s.humanSignOff !== true) add("a reference stop condition needs humanSignOff: true");
-    for (const k of Object.keys(REFERENCE_LIMITS)) if (s[k] != null && !(Number.isFinite(s[k]) && s[k] >= 0 && s[k] <= 1)) add(`stopCondition.${k} must be between 0 and 1`);
+    for (const k of Object.keys(REFERENCE_LIMITS))
+      if (s[k] != null && !(Number.isFinite(s[k]) && s[k] >= 0 && s[k] <= 1))
+        add(`stopCondition.${k} must be between 0 and 1`);
   } else add("stopCondition must be measurable: a command, a numeric target or a reference check");
   if (src.limits != null && !isObj(src.limits)) add("limits must be an object");
   const limits = {
@@ -786,12 +871,16 @@ export async function runEverBuzz(deps) {
   const v = validateEverBuzzSpec(resume ? resume.spec : deps.spec);
   if (!v.ok) fail("ERR_INVALID_SPEC", v.errors.join("; "), { errors: v.errors });
   const { spec } = v;
-  if (spec.stopCondition.type === "command" && typeof measureProgress !== "function") throw new TypeError("a command stop condition needs measureProgress()");
-  let id; let state;
+  if (spec.stopCondition.type === "command" && typeof measureProgress !== "function")
+    throw new TypeError("a command stop condition needs measureProgress()");
+  let id;
+  let state;
   if (resume) {
-    if (resume.state?.specSha !== v.specSha) fail("ERR_REVISION_MISMATCH", "the spec changed while Ever-Buzz was parked, start it again");
+    if (resume.state?.specSha !== v.specSha)
+      fail("ERR_REVISION_MISMATCH", "the spec changed while Ever-Buzz was parked, start it again");
     const r = registry.resumeJob(resume.jobId, { userInitiated: true });
-    id = resume.jobId; state = structuredClone(resume.state);
+    id = resume.jobId;
+    state = structuredClone(resume.state);
     if (!r.ok) return { jobId: id, status: "stopped", outcome: r.reason, state };
     state.budget.reserved = 0;
   } else {
@@ -807,7 +896,10 @@ export async function runEverBuzz(deps) {
   const quota = createQuotaGate({ getUsage, pools: quotaPools, now, saved: state.quota });
   const step = (p) => raceAbort(p, signal);
   const emit = (type, data = {}) => { try { onEvent({ type, jobId: id, ...data }); } catch { /* listener error */ } };
-  const save = () => { state.quota = quota.snapshot(); registry.setState(id, structuredClone(state)); };
+  const save = () => {
+    state.quota = quota.snapshot();
+    registry.setState(id, structuredClone(state));
+  };
   const stop = spec.stopCondition;
 
   /** -> { met, value } without any model. value = the measured number, when there is one. */
@@ -845,7 +937,11 @@ export async function runEverBuzz(deps) {
     let timer;
     let charged = 0;
     let held = false;
-    const charge = () => { reservation.charge(); charged++; save(); };
+    const charge = () => {
+      reservation.charge();
+      charged++;
+      save();
+    };
     try {
       const limitMs = Math.min(spec.limits.cycleMinutes * 60_000, Math.max(1, registry.get(id).deadlineAt - now()));
       timer = setTimeout(() => ac.abort(), limitMs);
@@ -853,11 +949,16 @@ export async function runEverBuzz(deps) {
       return await raceAbort(runCycle({ cycle: state.cycle, spec, feedback: state.history.at(-1) || null, charge, signal: both, trackRun: (h) => registry.trackRun(id, h) }), both);
     } catch (e) {
       if (signal.aborted) throw e;
-      if (isHeld(e)) { held = true; return { ok: false, held: e.outcome }; }
+      if (isHeld(e)) {
+        held = true;
+        return { ok: false, held: e.outcome };
+      }
       return { ok: false, error: ac.signal.aborted ? "cycle_timeout" : String(e?.message || e) };
     } finally {
       clearTimeout(timer);
-      if (!charged && !held && !signal.aborted) { try { charge(); } catch { /* the reservation always covers one */ } } // a cycle is never free
+      if (!charged && !held && !signal.aborted) {
+        try { charge(); } catch { /* the reservation always covers one */ }
+      } // a cycle is never free
       reservation.release();
     }
   }
@@ -911,12 +1012,14 @@ export async function runEverBuzz(deps) {
   let end;
   try {
     end = await buzz();
-    if (!(await step(registry.killRuns(id)))) end = { ...end, status: "stopped", detail: "a process of this job is still running" };
+    if (!(await step(registry.killRuns(id))))
+      end = { ...end, status: "stopped", detail: "a process of this job is still running" };
   } catch (e) {
     end = isAborted(e) || signal.aborted ? await interrupted(registry, id) : { status: "failed", outcome: "error", detail: String(e?.message || e) };
   } finally { finishLifecycle(); }
   save();
-  if (!signal.aborted && registry.get(id).runs === 0) registry.finish(id, end.status, { outcome: end.outcome, reason: end.detail || end.outcome });
+  if (!signal.aborted && registry.get(id).runs === 0)
+    registry.finish(id, end.status, { outcome: end.outcome, reason: end.detail || end.outcome });
   const status = registry.get(id).status;
   emit("finished", { status, outcome: end.outcome });
   return { jobId: id, ...end, status, state };

@@ -73,14 +73,16 @@ export function parseFrontmatter(text) {
     let val = kv[2].trim();
     if (/^[>|][+-]?$/.test(val)) { // block scalar
       const parts = [];
-      while (i + 1 < lines.length && (/^\s+\S/.test(lines[i + 1]) || lines[i + 1].trim() === "")) parts.push(lines[++i].trim());
+      while (i + 1 < lines.length && (/^\s+\S/.test(lines[i + 1]) || lines[i + 1].trim() === ""))
+        parts.push(lines[++i].trim());
       val = val.startsWith(">") ? parts.join(" ").replace(/\s+/g, " ").trim() : parts.join("\n").trim();
     } else if (/^"(.*)"$/.test(val)) {
       try { val = JSON.parse(val); } catch { val = val.slice(1, -1); }
     } else if (/^'(.*)'$/.test(val)) {
       val = val.slice(1, -1).replace(/''/g, "'");
     } else {
-      while (i + 1 < lines.length && /^\s+\S/.test(lines[i + 1]) && !/^\s+-\s/.test(lines[i + 1])) val += ` ${lines[++i].trim()}`; // folded plain scalar
+      while (i + 1 < lines.length && /^\s+\S/.test(lines[i + 1]) && !/^\s+-\s/.test(lines[i + 1]))
+        val += ` ${lines[++i].trim()}`; // folded plain scalar
       val = val.replace(/\s+#.*$/, "");
     }
     if (typeof val === "string" && val.length <= 4000) attrs[key] = val;
@@ -96,40 +98,88 @@ function parseTomlValue(src) {
     ws();
     const c = src[i];
     if (c === '"') {
-      if (src.startsWith('"""', i)) { const end = src.indexOf('"""', i + 3); const v = src.slice(i + 3, end < 0 ? src.length : end); i = end < 0 ? src.length : end + 3; return v.replace(/^\r?\n/, ""); }
-      let out = ""; i++;
+      if (src.startsWith('"""', i)) {
+        const end = src.indexOf('"""', i + 3);
+        const v = src.slice(i + 3, end < 0 ? src.length : end);
+        i = end < 0 ? src.length : end + 3;
+        return v.replace(/^\r?\n/, "");
+      }
+      let out = "";
+      i++;
       while (i < src.length && src[i] !== '"') {
         if (src[i] === "\\") {
           const n = src[i + 1];
           const map = { n: "\n", t: "\t", r: "\r", '"': '"', "\\": "\\", b: "\b", f: "\f" };
-          if (n === "u" || n === "U") { const len = n === "u" ? 4 : 8; out += String.fromCodePoint(parseInt(src.slice(i + 2, i + 2 + len), 16) || 0x3f); i += 2 + len; continue; }
-          out += map[n] ?? n; i += 2; continue;
+          if (n === "u" || n === "U") {
+            const len = n === "u" ? 4 : 8;
+            out += String.fromCodePoint(parseInt(src.slice(i + 2, i + 2 + len), 16) || 0x3f);
+            i += 2 + len;
+            continue;
+          }
+          out += map[n] ?? n;
+          i += 2;
+          continue;
         }
         out += src[i++];
       }
-      i++; return out;
+      i++;
+      return out;
     }
     if (c === "'") {
-      if (src.startsWith("'''", i)) { const end = src.indexOf("'''", i + 3); const v = src.slice(i + 3, end < 0 ? src.length : end); i = end < 0 ? src.length : end + 3; return v.replace(/^\r?\n/, ""); }
-      const end = src.indexOf("'", i + 1); const v = src.slice(i + 1, end < 0 ? src.length : end); i = end < 0 ? src.length : end + 1; return v;
+      if (src.startsWith("'''", i)) {
+        const end = src.indexOf("'''", i + 3);
+        const v = src.slice(i + 3, end < 0 ? src.length : end);
+        i = end < 0 ? src.length : end + 3;
+        return v.replace(/^\r?\n/, "");
+      }
+      const end = src.indexOf("'", i + 1);
+      const v = src.slice(i + 1, end < 0 ? src.length : end);
+      i = end < 0 ? src.length : end + 1;
+      return v;
     }
     if (c === "[") {
-      i++; const arr = [];
-      for (;;) { ws(); if (src[i] === "#") { while (i < src.length && src[i] !== "\n") i++; continue; } if (src[i] === "]" || i >= src.length) { i++; break; } arr.push(val()); ws(); if (src[i] === ",") i++; }
+      i++;
+      const arr = [];
+      for (;;) {
+        ws();
+        if (src[i] === "#") {
+          while (i < src.length && src[i] !== "\n") i++;
+          continue;
+        }
+        if (src[i] === "]" || i >= src.length) {
+          i++;
+          break;
+        }
+        arr.push(val());
+        ws();
+        if (src[i] === ",") i++;
+      }
       return arr;
     }
     if (c === "{") {
-      i++; const obj = Object.create(null);
+      i++;
+      const obj = Object.create(null);
       for (;;) {
-        ws(); if (src[i] === "}" || i >= src.length) { i++; break; }
+        ws();
+        if (src[i] === "}" || i >= src.length) {
+          i++;
+          break;
+        }
         const km = /^("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_.-]+)\s*=\s*/.exec(src.slice(i));
-        if (!km) { i = src.length; break; }
+        if (!km) {
+          i = src.length;
+          break;
+        }
         i += km[0].length;
-        obj[safeTomlKey(unquoteKey(km[1]))] = val(); ws(); if (src[i] === ",") i++;
+        obj[safeTomlKey(unquoteKey(km[1]))] = val();
+        ws();
+        if (src[i] === ",") i++;
       }
       return obj;
     }
-    const m = /^[^,\]}\r\n#]+/.exec(src.slice(i)); const raw = (m ? m[0] : "").trim(); i += m ? m[0].length : 1;
+    const m = /^[^,\]}\r\n#]+/.exec(src.slice(i));
+    const raw = (m ? m[0] : "").trim();
+    i += m ? m[0].length : 1;
     if (raw === "true") return true; if (raw === "false") return false;
     if (/^[+-]?\d[\d_]*(\.\d+)?([eE][+-]?\d+)?$/.test(raw)) return Number(raw.replace(/_/g, ""));
     return raw;
@@ -148,37 +198,60 @@ function safeTomlKey(k) {
   return k;
 }
 function splitTomlKey(k) {
-  const parts = []; const re = /\s*("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)\s*(?:\.|$)/g; let m;
+  const parts = [];
+  const re = /\s*("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)\s*(?:\.|$)/g;
+  let m;
   while ((m = re.exec(k)) && m[0]) parts.push(safeTomlKey(unquoteKey(m[1])));
   return parts;
 }
 
 /** Lightweight TOML reader: enough for `[mcp_servers.<name>]` / `[mcp_servers.<name>.env]` tables. */
 export function parseToml(text) {
-  const root = Object.create(null); let cur = root;
+  const root = Object.create(null);
+  let cur = root;
   let src = String(text || "").replace(/^﻿/, "");
   while (src.length) {
-    const nl = src.indexOf("\n"); const line = (nl < 0 ? src : src.slice(0, nl)).trim();
-    if (!line || line.startsWith("#")) { src = nl < 0 ? "" : src.slice(nl + 1); continue; }
+    const nl = src.indexOf("\n");
+    const line = (nl < 0 ? src : src.slice(0, nl)).trim();
+    if (!line || line.startsWith("#")) {
+      src = nl < 0 ? "" : src.slice(nl + 1);
+      continue;
+    }
     const tm = /^\[\[?([^\]]+)\]\]?\s*(?:#.*)?$/.exec(line);
     if (tm) {
       cur = root;
-      for (const part of splitTomlKey(tm[1])) { if (!cur[part] || typeof cur[part] !== "object" || Array.isArray(cur[part])) cur[part] = Object.create(null); cur = cur[part]; }
-      src = nl < 0 ? "" : src.slice(nl + 1); continue;
+      for (const part of splitTomlKey(tm[1])) {
+        if (!cur[part] || typeof cur[part] !== "object" || Array.isArray(cur[part])) cur[part] = Object.create(null);
+        cur = cur[part];
+      }
+      src = nl < 0 ? "" : src.slice(nl + 1);
+      continue;
     }
     const km = /^\s*("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_.-]+)\s*=\s*/.exec(src);
-    if (!km) { src = nl < 0 ? "" : src.slice(nl + 1); continue; }
+    if (!km) {
+      src = nl < 0 ? "" : src.slice(nl + 1);
+      continue;
+    }
     const { value, rest } = parseTomlValue(src.slice(km[0].length));
     const keys = splitTomlKey(km[1]);
-    let tgt = cur; for (const k of keys.slice(0, -1)) { if (!tgt[k] || typeof tgt[k] !== "object") tgt[k] = Object.create(null); tgt = tgt[k]; }
+    let tgt = cur;
+    for (const k of keys.slice(0, -1)) {
+      if (!tgt[k] || typeof tgt[k] !== "object") tgt[k] = Object.create(null);
+      tgt = tgt[k];
+    }
     tgt[keys[keys.length - 1]] = value;
-    const after = rest.indexOf("\n"); src = after < 0 ? "" : rest.slice(after + 1);
+    const after = rest.indexOf("\n");
+    src = after < 0 ? "" : rest.slice(after + 1);
   }
   return root;
 }
 
 const readText = (p, max = SKILL_FILE_MAX) => { try { const st = fs.statSync(p); if (!st.isFile() || st.size > max) return null; return fs.readFileSync(p, "utf8"); } catch { return null; } };
-const readJson = (p) => { const t = readText(p, 16 * 1024 * 1024); if (t == null) return null; try { return JSON.parse(t.replace(/^﻿/, "")); } catch { return null; } };
+const readJson = (p) => {
+  const t = readText(p, 16 * 1024 * 1024);
+  if (t == null) return null;
+  try { return JSON.parse(t.replace(/^﻿/, "")); } catch { return null; }
+};
 const listDirs = (d) => { try { return fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith(".")).map((e) => e.name).sort(); } catch { return []; } };
 export const slugify = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
 
@@ -206,7 +279,9 @@ export function skillRoots({ homeDir = os.homedir(), dataDir = null, projectPath
 }
 
 const isLinkLike = (p) => { try { return fs.lstatSync(p).isSymbolicLink(); } catch { return true; } };
-const realOrNull = (p) => { try { return fs.realpathSync.native ? fs.realpathSync.native(p) : fs.realpathSync(p); } catch { return null; } };
+const realOrNull = (p) => {
+  try { return fs.realpathSync.native ? fs.realpathSync.native(p) : fs.realpathSync(p); } catch { return null; }
+};
 
 /**
  * v2.5.0 (PLG-03): a SKILL.md is read only when neither the file nor its skill folder is a symlink / junction / reparse
@@ -217,7 +292,8 @@ export function safeSkillFile(root, skillDir) {
   const file = path.join(skillDir, "SKILL.md");
   if (!root || !isInside(root, file) || isLinkLike(skillDir) || isLinkLike(file)) return null;
   try { if (!fs.lstatSync(skillDir).isDirectory() || !fs.lstatSync(file).isFile()) return null; } catch { return null; }
-  const realRoot = realOrNull(root); const realFile = realOrNull(file);
+  const realRoot = realOrNull(root);
+  const realFile = realOrNull(file);
   if (!realRoot || !realFile || !isInside(realRoot, realFile)) return null;
   return file;
 }
@@ -230,7 +306,10 @@ export function safeSkillFile(root, skillDir) {
 export function safeBridgeDest(root, dest) {
   if (!root || !isInside(root, dest) || path.resolve(root) === path.resolve(dest)) return false;
   const chain = [];
-  for (let p = path.resolve(dest); ; p = path.dirname(p)) { chain.push(p); if (p === path.resolve(root) || path.dirname(p) === p) break; }
+  for (let p = path.resolve(dest); ; p = path.dirname(p)) {
+    chain.push(p);
+    if (p === path.resolve(root) || path.dirname(p) === p) break;
+  }
   let deepest = null;
   for (const p of chain) {
     let st = null;
@@ -270,19 +349,29 @@ export function discoverSkills({ homeDir = os.homedir(), dataDir = null, project
   const out = [];
   for (const r of skillRoots({ homeDir, dataDir, projectPath })) {
     if (!r.plugin) {
-      for (const folder of listDirs(r.dir)) { const s = skillRecord({ source: r.source, skillDir: path.join(r.dir, folder), folder, disabled, root: r.dir }); if (s) out.push(s); }
+      for (const folder of listDirs(r.dir)) {
+        const s = skillRecord({ source: r.source, skillDir: path.join(r.dir, folder), folder, disabled, root: r.dir });
+        if (s) out.push(s);
+      }
       continue;
     }
     for (const plugin of listDirs(r.dir)) {
-      if (r.source === "hmd-plugin" && !enabledPlugins.has(plugin)) continue; // a disabled HMD plugin contributes no skills
+      if (r.source === "hmd-plugin" && !enabledPlugins.has(plugin))
+        continue; // a disabled HMD plugin contributes no skills
       const sd = path.join(r.dir, plugin, "skills");
-      for (const folder of listDirs(sd)) { const s = skillRecord({ source: r.source, skillDir: path.join(sd, folder), folder, plugin, disabled, root: r.dir }); if (s) out.push(s); }
+      for (const folder of listDirs(sd)) {
+        const s = skillRecord({ source: r.source, skillDir: path.join(sd, folder), folder, plugin, disabled, root: r.dir });
+        if (s) out.push(s);
+      }
     }
   }
   // v2.5.0: collision-resistant ids. A folder whose name already IS its slug keeps the historical id; any other folder
   // that would collide with it (`a.b` / `a b` vs `a-b`) gets a deterministic `+<8 hex>` folder tag (EXT_ID_RE-safe), so every id is unique.
   const byId = new Map();
-  for (const s of out) { if (!byId.has(s.id)) byId.set(s.id, []); byId.get(s.id).push(s); }
+  for (const s of out) {
+    if (!byId.has(s.id)) byId.set(s.id, []);
+    byId.get(s.id).push(s);
+  }
   for (const group of byId.values()) {
     if (group.length < 2) continue;
     const keep = group.find((s) => s.folder === slugify(s.folder)) || null;
@@ -342,7 +431,8 @@ export function discoverRules({ homeDir = os.homedir(), dataDir = null, projectP
   }
   const out = [];
   for (const c of cands) {
-    let st; try { st = fs.statSync(c.file); } catch { continue; }
+    let st;
+    try { st = fs.statSync(c.file); } catch { continue; }
     if (!st.isFile()) continue;
     out.push({ id: c.id, name: path.basename(c.file), label: c.label, source: c.source, scope: c.scope, path: c.file, bytes: st.size, enabled: !disabled.has(c.id) });
   }
@@ -357,11 +447,15 @@ const isStructuralPara = (k) => k.length < 8 || /^(?:[-*_=]{3,}|[`~]{3,}[\w+-]*|
  * inside the same file and structural lines are kept). Adds this file's paragraphs to `seen` afterwards.
  */
 function freshParagraphs(raw, seen) {
-  const keep = []; const mine = [];
+  const keep = [];
+  const mine = [];
   for (const para of raw.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split(/\n{2,}/)) {
     const k = normPara(para);
     if (!k) continue;
-    if (!isStructuralPara(k)) { if (seen.has(k)) continue; mine.push(k); }
+    if (!isStructuralPara(k)) {
+      if (seen.has(k)) continue;
+      mine.push(k);
+    }
     keep.push(para.trimEnd());
   }
   for (const k of mine) seen.add(k);
@@ -380,7 +474,8 @@ function freshParagraphs(raw, seen) {
 export function loadRulesText(rules, { cap = RULES_TEXT_CAP } = {}) {
   const list = (rules || []).filter((x) => x && x.enabled !== false);
   const ordered = list.map((r, order) => ({ r, order, rank: rulePriority(r) })).sort((a, b) => a.rank - b.rank || a.order - b.order);
-  const seen = new Set(); const sections = [];
+  const seen = new Set();
+  const sections = [];
   for (const { r, order, rank } of ordered) {
     if (Number(r.bytes) > RULE_FILE_MAX) continue;
     const raw = readText(r.path, RULE_FILE_MAX);
@@ -398,7 +493,8 @@ export function fitRulesSections(sections, cap = RULES_TEXT_CAP) {
   const secs = Array.isArray(sections) ? sections : [];
   const total = secs.reduce((n, x) => n + x.head.length + 1 + x.body.length + 2, 0);
   const budget = total <= cap ? cap : Math.max(0, cap - RULE_MARK_RESERVE * secs.length);
-  const alloc = new Map(); let used = 0;
+  const alloc = new Map();
+  let used = 0;
   for (const x of [...secs].sort((a, b) => a.rank - b.rank || a.order - b.order)) {
     const room = budget - used - x.head.length - 3;
     let body = x.body;
@@ -410,7 +506,9 @@ export function fitRulesSections(sections, cap = RULES_TEXT_CAP) {
     if (body) used += x.head.length + 3 + body.length;
     alloc.set(x, body);
   }
-  const parts = []; const files = []; const omitted = [];
+  const parts = [];
+  const files = [];
+  const omitted = [];
   for (const x of [...secs].sort((a, b) => a.order - b.order)) {
     const body = alloc.get(x) || "";
     const lost = x.body.length - body.length;
@@ -441,7 +539,8 @@ export function writeGlobalRules(dataDir, text) {
   if (!dataDir) throw Object.assign(new Error("no data folder"), { status: 500 });
   if (typeof text !== "string") throw Object.assign(new Error("text must be a string"), { status: 400 });
   const clean = text.replace(/\r\n?/g, "\n").replace(/\u0000/g, "");
-  if (Buffer.byteLength(clean, "utf8") > GLOBAL_RULES_MAX) throw Object.assign(new Error(`rules.md is limited to ${GLOBAL_RULES_MAX / 1024} KB`), { status: 413 });
+  if (Buffer.byteLength(clean, "utf8") > GLOBAL_RULES_MAX)
+    throw Object.assign(new Error(`rules.md is limited to ${GLOBAL_RULES_MAX / 1024} KB`), { status: 413 });
   fs.mkdirSync(dataDir, { recursive: true });
   writeAtomic(path.join(dataDir, HMD_RULES_FILE), clean.endsWith("\n") || !clean ? clean : `${clean}\n`);
   return { path: path.join(dataDir, HMD_RULES_FILE), bytes: Buffer.byteLength(clean, "utf8") };
@@ -454,10 +553,13 @@ export function writeGlobalRules(dataDir, text) {
  */
 export function buildRulesImport({ homeDir = os.homedir(), current = "", sources = ["antigravity", "claude-code", "codex"] } = {}) {
   const seen = new Set(String(current || "").replace(/\r\n?/g, "\n").split(/\n{2,}/).map(normPara).filter(Boolean));
-  const blocks = []; const imported = []; let added = 0;
+  const blocks = [];
+  const imported = [];
+  let added = 0;
   for (const g of globalRuleSources(homeDir)) {
     if (!sources.includes(g.source)) continue;
-    let st; try { st = fs.statSync(g.file); } catch { continue; }
+    let st;
+    try { st = fs.statSync(g.file); } catch { continue; }
     if (!st.isFile() || st.size > RULE_FILE_MAX) continue;
     const raw = readText(g.file);
     if (raw == null) continue;
@@ -522,7 +624,11 @@ export function extensionsSummary({ skills = [], rules = [] } = {}, { maxSkills 
     .map((s, order) => ({ s, order }))
     .sort((a, b) => skillRank(a.s.source) - skillRank(b.s.source) || a.order - b.order)
     .map(({ s }) => s)
-    .filter((s) => { if (seenSlugs.has(s.slug)) return false; seenSlugs.add(s.slug); return true; })
+    .filter((s) => {
+      if (seenSlugs.has(s.slug)) return false;
+      seenSlugs.add(s.slug);
+      return true;
+    })
     .filter((s) => !native || !native.has(s.source));
   const rl = rules.filter((r) => r.enabled);
   if (!on.length && !rl.length) return lines;
@@ -531,7 +637,8 @@ export function extensionsSummary({ skills = [], rules = [] } = {}, { maxSkills 
     for (const s of on.slice(0, maxSkills)) lines.push(`- /${s.slug} [${s.source}]${s.path ? ` (${s.path})` : ""}${s.description ? ` — ${s.description.slice(0, 160)}` : ""}`);
     if (on.length > maxSkills) lines.push(`- …and ${on.length - maxSkills} more`);
   }
-  if (rl.length) lines.push(`Active rule files (follow them): ${rl.map((r) => `${r.name} [${r.scope}] ${r.path}`).join(" · ")}`);
+  if (rl.length)
+    lines.push(`Active rule files (follow them): ${rl.map((r) => `${r.name} [${r.scope}] ${r.path}`).join(" · ")}`);
   return lines;
 }
 
@@ -557,7 +664,8 @@ export function maskServer(def) {
       }
       if (/^--?[\w-]+$/.test(prev) && secretish(prev)) return MASK;
       if (/^--?header$|^-H$/i.test(prev)) return maskHeaderArg(x);
-      if (/^(?:sk|ghp|gho|github_pat|xox[abp]|glpat|AKIA)[-_A-Za-z0-9]{8,}/.test(x) || /\b(?:Bearer|Basic)\s+\S+/i.test(x)) return maskHeaderArg(x);
+      if (/^(?:sk|ghp|gho|github_pat|xox[abp]|glpat|AKIA)[-_A-Za-z0-9]{8,}/.test(x) || /\b(?:Bearer|Basic)\s+\S+/i.test(x))
+        return maskHeaderArg(x);
       return x;
     });
   }
@@ -592,7 +700,10 @@ function maskUrl(u) {
     }
     let changed = out !== raw;
     for (const k of [...url.searchParams.keys()]) {
-      if (secretish(k)) { url.searchParams.set(k, "__HMD_MASK__"); changed = true; }
+      if (secretish(k)) {
+        url.searchParams.set(k, "__HMD_MASK__");
+        changed = true;
+      }
     }
     return changed ? url.toString().replace(/__HMD_MASK__/g, MASK) : raw;
   } catch {
@@ -629,13 +740,16 @@ export function readMcpRaw({ homeDir = os.homedir(), dataDir = null } = {}) {
   const out = [];
   const addMap = (source, file, map) => {
     if (!map || typeof map !== "object" || Array.isArray(map)) return;
-    for (const [name, def] of Object.entries(map)) if (def && typeof def === "object" && MCP_NAME_RE.test(name)) out.push({ source, file, name, def });
+    for (const [name, def] of Object.entries(map))
+      if (def && typeof def === "object" && MCP_NAME_RE.test(name)) out.push({ source, file, name, def });
   };
   addMap("antigravity", P.antigravity, readJson(P.antigravity)?.mcpServers);
   addMap("claude-code", P["claude-code"], readJson(P["claude-code"])?.mcpServers); // only mcpServers is kept
   addMap("claude-code", P["claude-settings"], readJson(P["claude-settings"])?.mcpServers);
   const toml = readText(P.codex, 4 * 1024 * 1024);
-  if (toml != null) { try { addMap("codex", P.codex, parseToml(toml).mcp_servers); } catch { /* unparseable: skipped */ } }
+  if (toml != null) {
+    try { addMap("codex", P.codex, parseToml(toml).mcp_servers); } catch { /* unparseable: skipped */ }
+  }
   if (P.hmd) addMap("hmd", P.hmd, readJson(P.hmd)?.mcpServers);
   return out;
 }
@@ -661,7 +775,8 @@ export const CLAUDE_BEES_MCP_FILE = "claude_bees_mcp.json";
  */
 export function claudeMcpPlan({ homeDir = os.homedir(), dataDir = null, extensions = DEFAULT_EXTENSIONS } = {}) {
   const disabled = new Set(normalizeExtensions(extensions).disabledMcp);
-  const servers = {}; const disallow = new Set();
+  const servers = {};
+  const disallow = new Set();
   for (const { source, name, def } of readMcpRaw({ homeDir, dataDir })) {
     const on = !disabled.has(`${source}:${name}`) && def.disabled !== true && def.enabled !== false;
     if (source === "hmd" && on) {
@@ -694,9 +809,16 @@ export function writeClaudeMcpConfig({ homeDir = os.homedir(), dataDir = null, e
 
 /** Offset of the first syntax error in `s` (JSON.parse messages quote file text, so they are never used), or -1. */
 function jsonErrorOffset(s) {
-  const WS = /[ \t\r\n]*/y; const STR = /"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/y; const LIT = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/y;
+  const WS = /[ \t\r\n]*/y;
+  const STR = /"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/y;
+  const LIT = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/y;
   let i = 0;
-  const eat = (re) => { re.lastIndex = i; if (!re.test(s)) return false; i = re.lastIndex; return true; };
+  const eat = (re) => {
+    re.lastIndex = i;
+    if (!re.test(s)) return false;
+    i = re.lastIndex;
+    return true;
+  };
   const stack = []; // "}" | "]" per open container
   let want = "value"; // value | first (value or "]") | key | firstKey (key or "}") | next ("," or a close)
   for (;;) {
@@ -704,19 +826,39 @@ function jsonErrorOffset(s) {
     const c = s[i];
     if (want === "next") {
       if (!stack.length) return i < s.length ? i : -1;
-      if (c === stack.at(-1)) { stack.pop(); i++; continue; }
+      if (c === stack.at(-1)) {
+        stack.pop();
+        i++;
+        continue;
+      }
       if (c !== ",") return i;
-      i++; want = stack.at(-1) === "}" ? "key" : "value";
+      i++;
+      want = stack.at(-1) === "}" ? "key" : "value";
     } else if (want === "key" || want === "firstKey") {
-      if (want === "firstKey" && c === "}") { stack.pop(); i++; want = "next"; continue; }
+      if (want === "firstKey" && c === "}") {
+        stack.pop();
+        i++;
+        want = "next";
+        continue;
+      }
       if (!eat(STR)) return i;
       eat(WS);
       if (s[i] !== ":") return i;
-      i++; want = "value";
-    } else if (want === "first" && c === "]") { stack.pop(); i++; want = "next"; }
-    else if (c === "{") { stack.push("}"); i++; want = "firstKey"; }
-    else if (c === "[") { stack.push("]"); i++; want = "first"; }
-    else if (eat(STR) || eat(LIT)) want = "next";
+      i++;
+      want = "value";
+    } else if (want === "first" && c === "]") {
+      stack.pop();
+      i++;
+      want = "next";
+    } else if (c === "{") {
+      stack.push("}");
+      i++;
+      want = "firstKey";
+    } else if (c === "[") {
+      stack.push("]");
+      i++;
+      want = "first";
+    } else if (eat(STR) || eat(LIT)) want = "next";
     else return i;
   }
 }
@@ -740,7 +882,9 @@ export function readJsonStrict(filePath) {
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
   try { return { status: "ok", data: JSON.parse(text) }; } catch {
     let position = 0;
-    try { position = Math.max(0, jsonErrorOffset(text)); } catch { /* a single multi-MB string can exceed the regex stack */ }
+    try {
+      position = Math.max(0, jsonErrorOffset(text));
+    } catch { /* a single multi-MB string can exceed the regex stack */ }
     const before = text.slice(0, position);
     return { status: "corrupt", line: before.split("\n").length, column: position - before.lastIndexOf("\n"), position };
   }
@@ -749,10 +893,13 @@ export function readJsonStrict(filePath) {
 /** Private byte-for-byte copy of a damaged config: <file>.corrupt.<ts>.bak. An identical earlier copy is reused. */
 function backupCorrupt(file) {
   const bytes = fs.readFileSync(file);
-  const dir = path.dirname(file); const prefix = `${path.basename(file)}.corrupt.`;
+  const dir = path.dirname(file);
+  const prefix = `${path.basename(file)}.corrupt.`;
   for (const n of fs.readdirSync(dir)) {
     if (!n.startsWith(prefix) || !n.endsWith(".bak")) continue;
-    try { if (fs.readFileSync(path.join(dir, n)).equals(bytes)) return path.join(dir, n); } catch { /* unreadable: make a new one */ }
+    try {
+      if (fs.readFileSync(path.join(dir, n)).equals(bytes)) return path.join(dir, n);
+    } catch { /* unreadable: make a new one */ }
   }
   for (let ts = Date.now(); ; ts++) {
     const b = path.join(dir, `${prefix}${ts}.bak`);
@@ -768,7 +915,8 @@ function readMcpConfigForWrite(file) {
   const isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
   const r = readJsonStrict(file);
   if (r.status === "missing") return {};
-  if (r.status === "ok" && isObj(r.data) && (r.data.mcpServers === undefined || isObj(r.data.mcpServers))) return r.data;
+  if (r.status === "ok" && isObj(r.data) && (r.data.mcpServers === undefined || isObj(r.data.mcpServers)))
+    return r.data;
   if (r.status === "corrupt" && /^\uFEFF?\s*$/.test(fs.readFileSync(file, "utf8"))) return {}; // blank: nothing to lose
   let backupFile = null;
   try { backupFile = path.basename(backupCorrupt(file)); } catch { /* the original stays in place either way */ }
@@ -805,7 +953,8 @@ export function upsertCustomMcp(dataDir, body = {}) {
   const servers = { ...cur.mcpServers };
   const action = body.action || (body.delete === true ? "delete" : "upsert");
   const name = body.name;
-  if (typeof name !== "string" || !MCP_NAME_RE.test(name)) throw new Error("name must be 1-64 letters, digits, dot, dash or underscore");
+  if (typeof name !== "string" || !MCP_NAME_RE.test(name))
+    throw new Error("name must be 1-64 letters, digits, dot, dash or underscore");
   if (action === "delete") {
     if (!servers[name]) throw new Error("unknown custom MCP server");
     delete servers[name];
@@ -820,23 +969,31 @@ export function upsertCustomMcp(dataDir, body = {}) {
       if (command.length > 400 || /[\r\n\0]/.test(command)) throw new Error("command must be a single line of at most 400 characters");
       def.command = command;
       const args = body.args == null ? [] : body.args;
-      if (!Array.isArray(args) || args.length > 64 || !args.every((a) => typeof a === "string" && a.length <= 1000 && !/[\r\n\0]/.test(a))) throw new Error("args must be a list of at most 64 single-line strings");
+      if (!Array.isArray(args) || args.length > 64 || !args.every((a) => typeof a === "string" && a.length <= 1000 && !/[\r\n\0]/.test(a)))
+        throw new Error("args must be a list of at most 64 single-line strings");
       if (args.includes(MASK)) throw new Error("args must not contain the masked placeholder");
       def.args = args;
     } else {
-      if (!/^https?:\/\/[^\s]+$/i.test(url) || url.length > 1000 || url.includes(MASK)) throw new Error("url must be an http(s) URL");
+      if (!/^https?:\/\/[^\s]+$/i.test(url) || url.length > 1000 || url.includes(MASK))
+        throw new Error("url must be an http(s) URL");
       def.url = url;
     }
     for (const field of ["env", "headers"]) {
       const v = body[field];
       if (v == null) continue;
-      if (typeof v !== "object" || Array.isArray(v) || Object.keys(v).length > 64) throw new Error(`${field} must be an object of at most 64 entries`);
+      if (typeof v !== "object" || Array.isArray(v) || Object.keys(v).length > 64)
+        throw new Error(`${field} must be an object of at most 64 entries`);
       const clean = {};
       for (const [k, x] of Object.entries(v)) {
-        if (field === "env" ? !ENV_KEY_RE.test(k) : !/^[A-Za-z0-9-]{1,128}$/.test(k)) throw new Error(`${field} key '${String(k).slice(0, 40)}' is not valid`);
-        if (typeof x !== "string" || x.length > 4096 || /[\r\n\0]/.test(x)) throw new Error(`${field} values must be single-line strings`);
+        if (field === "env" ? !ENV_KEY_RE.test(k) : !/^[A-Za-z0-9-]{1,128}$/.test(k))
+          throw new Error(`${field} key '${String(k).slice(0, 40)}' is not valid`);
+        if (typeof x !== "string" || x.length > 4096 || /[\r\n\0]/.test(x))
+          throw new Error(`${field} values must be single-line strings`);
         // The UI only ever sees MASK: sending it back means "keep the stored value" (never overwrite a real secret).
-        if (x === MASK) { if (typeof prev[field]?.[k] === "string") clean[k] = prev[field][k]; continue; }
+        if (x === MASK) {
+          if (typeof prev[field]?.[k] === "string") clean[k] = prev[field][k];
+          continue;
+        }
         clean[k] = x;
       }
       if (Object.keys(clean).length) def[field] = clean;
@@ -857,17 +1014,23 @@ export function validateManifest(m) {
   if (!m || typeof m !== "object" || Array.isArray(m)) throw new Error("hivemind-plugin.json must be a JSON object");
   const str = (k, max, req = false) => {
     const v = m[k];
-    if (v == null || v === "") { if (req) throw new Error(`manifest.${k} is required`); return undefined; }
-    if (typeof v !== "string" || v.length > max || /[\r\n<>]/.test(v)) throw new Error(`manifest.${k} must be a single-line string of at most ${max} characters`);
+    if (v == null || v === "") {
+      if (req) throw new Error(`manifest.${k} is required`);
+      return undefined;
+    }
+    if (typeof v !== "string" || v.length > max || /[\r\n<>]/.test(v))
+      throw new Error(`manifest.${k} must be a single-line string of at most ${max} characters`);
     return v.trim();
   };
   const id = str("id", 64, true);
-  if (!PLUGIN_ID_RE.test(id)) throw new Error("manifest.id must be lowercase letters, digits, dash or underscore (max 64)");
+  if (!PLUGIN_ID_RE.test(id))
+    throw new Error("manifest.id must be lowercase letters, digits, dash or underscore (max 64)");
   const out = { id, name: str("name", 80, true), version: str("version", 32) || "0.0.0", description: str("description", 500) || "", author: str("author", 80) || "" };
   for (const k of ["cssFile", "skillsDir"]) {
     const v = str(k, 200);
     if (v === undefined) continue;
-    if (!SAFE_REL_RE.test(v) || path.isAbsolute(v) || /^[A-Za-z]:/.test(v)) throw new Error(`manifest.${k} must be a relative path inside the plugin`);
+    if (!SAFE_REL_RE.test(v) || path.isAbsolute(v) || /^[A-Za-z]:/.test(v))
+      throw new Error(`manifest.${k} must be a relative path inside the plugin`);
     if (k === "cssFile" && !/\.css$/i.test(v)) throw new Error("manifest.cssFile must end in .css");
     out[k] = v.replace(/\\/g, "/");
   }
@@ -903,18 +1066,21 @@ export function listPlugins({ dataDir, extensions = DEFAULT_EXTENSIONS } = {}) {
 function copyTreeSafe(src, dst, budget, rootReal) {
   const srcReal = fs.realpathSync(src);
   if (rootReal && !isInside(rootReal, srcReal)) throw new Error("plugin directory escapes the plugin folder");
-  let entries; try { entries = fs.readdirSync(srcReal, { withFileTypes: true }); } catch { return; }
+  let entries;
+  try { entries = fs.readdirSync(srcReal, { withFileTypes: true }); } catch { return; }
   fs.mkdirSync(dst, { recursive: true });
   for (const e of entries) {
     if (e.name === ".git" || e.isSymbolicLink()) continue;
-    const s = path.join(srcReal, e.name); const d = path.join(dst, e.name);
+    const s = path.join(srcReal, e.name);
+    const d = path.join(dst, e.name);
     let realS;
     try { realS = fs.realpathSync(s); } catch { continue; }
     if (rootReal && !isInside(rootReal, realS)) throw new Error("plugin file escapes the plugin folder");
     if (e.isDirectory()) copyTreeSafe(realS, d, budget, rootReal);
     else if (e.isFile()) {
       const size = fs.statSync(realS).size;
-      if (++budget.files > PLUGIN_COPY_MAX_FILES || (budget.bytes += size) > PLUGIN_COPY_MAX_BYTES) throw new Error("plugin is too large (max 400 files / 8 MB)");
+      if (++budget.files > PLUGIN_COPY_MAX_FILES || (budget.bytes += size) > PLUGIN_COPY_MAX_BYTES)
+        throw new Error("plugin is too large (max 400 files / 8 MB)");
       fs.copyFileSync(realS, d);
     }
   }
@@ -925,12 +1091,17 @@ export function installPluginFromDir(srcDir, dataDir) {
   if (!dataDir) throw new Error("no data folder");
   if (typeof srcDir !== "string" || !srcDir.trim()) throw new Error("path required");
   const src = path.resolve(srcDir);
-  let st; try { st = fs.statSync(src); } catch { throw new Error("plugin folder not found"); }
+  let st;
+  try { st = fs.statSync(src); } catch { throw new Error("plugin folder not found"); }
   if (!st.isDirectory()) throw new Error("path must be a folder containing hivemind-plugin.json");
   const srcReal = fs.realpathSync(src);
   const manifestPath = path.join(srcReal, "hivemind-plugin.json");
   let manifestReal;
-  try { manifestReal = fs.realpathSync(manifestPath); } catch { throw new Error("hivemind-plugin.json not found or not valid JSON"); }
+  try {
+    manifestReal = fs.realpathSync(manifestPath);
+  } catch {
+    throw new Error("hivemind-plugin.json not found or not valid JSON");
+  }
   if (!isInside(srcReal, manifestReal)) throw new Error("hivemind-plugin.json escapes the plugin folder");
   const m = readManifest(srcReal);
   const root = pluginsDir(dataDir);
@@ -943,7 +1114,8 @@ export function installPluginFromDir(srcDir, dataDir) {
     if (m.cssFile) {
       const css = path.resolve(srcReal, m.cssFile);
       if (!isInside(srcReal, css)) throw new Error("cssFile escapes the plugin folder");
-      let cs; try { cs = fs.lstatSync(css); } catch { throw new Error(`cssFile ${m.cssFile} not found`); }
+      let cs;
+      try { cs = fs.lstatSync(css); } catch { throw new Error(`cssFile ${m.cssFile} not found`); }
       if (!cs.isFile() || cs.isSymbolicLink()) throw new Error("cssFile must be a regular file");
       const cssReal = fs.realpathSync(css);
       if (!isInside(srcReal, cssReal)) throw new Error("cssFile escapes the plugin folder");
@@ -977,16 +1149,20 @@ export async function installPluginFromGithub(url, dataDir, { gitImpl = null } =
   try {
     const clone = gitImpl || ((u, d) => execHiddenAsync("git", ["clone", "-c", "core.symlinks=false", "-c", "core.hooksPath=/dev/null", "--depth", "1", "--no-tags", "--single-branch", "--", u, d], { timeout: 120_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "" } }));
     const r = await clone(url.trim(), dir);
-    if (!r?.ok) throw new Error(`git clone failed: ${String(r?.error || r?.stderr || "unknown error").split(/\r?\n/)[0].slice(0, 200)}`);
+    if (!r?.ok)
+      throw new Error(`git clone failed: ${String(r?.error || r?.stderr || "unknown error").split(/\r?\n/)[0].slice(0, 200)}`);
     return installPluginFromDir(dir, dataDir);
   } finally { fs.rmSync(tmpRoot, { recursive: true, force: true }); }
 }
 
 /** Remove <dataDir>/plugins/<id> (strict id + containment check). */
 export function uninstallPlugin(dataDir, id) {
-  if (typeof id !== "string" || !PLUGIN_ID_RE.test(id)) throw Object.assign(new Error("invalid plugin id"), { status: 400 });
-  const root = pluginsDir(dataDir); const dir = path.join(root, id);
-  if (!isInside(root, dir) || dir === path.resolve(root)) throw Object.assign(new Error("invalid plugin id"), { status: 400 });
+  if (typeof id !== "string" || !PLUGIN_ID_RE.test(id))
+    throw Object.assign(new Error("invalid plugin id"), { status: 400 });
+  const root = pluginsDir(dataDir);
+  const dir = path.join(root, id);
+  if (!isInside(root, dir) || dir === path.resolve(root))
+    throw Object.assign(new Error("invalid plugin id"), { status: 400 });
   if (!fs.existsSync(path.join(dir, "hivemind-plugin.json"))) throw Object.assign(new Error("plugin not installed"), { status: 404 });
   fs.rmSync(dir, { recursive: true, force: true });
   return { ok: true, id };
@@ -994,12 +1170,19 @@ export function uninstallPlugin(dataDir, id) {
 
 /** Absolute path of an installed plugin's CSS file (contained, regular file, <= 512 KB) or throws {status}. */
 export function pluginCssFile(dataDir, id) {
-  if (typeof id !== "string" || !PLUGIN_ID_RE.test(id)) throw Object.assign(new Error("invalid plugin id"), { status: 400 });
+  if (typeof id !== "string" || !PLUGIN_ID_RE.test(id))
+    throw Object.assign(new Error("invalid plugin id"), { status: 400 });
   const dir = path.join(pluginsDir(dataDir), id);
-  let m; try { m = readManifest(dir); } catch { throw Object.assign(new Error("plugin not installed"), { status: 404 }); }
+  let m;
+  try { m = readManifest(dir); } catch { throw Object.assign(new Error("plugin not installed"), { status: 404 }); }
   if (!m.cssFile) throw Object.assign(new Error("plugin has no stylesheet"), { status: 404 });
   const file = path.resolve(dir, m.cssFile);
-  let real; try { real = fs.realpathSync(file); } catch { throw Object.assign(new Error("stylesheet not found"), { status: 404 }); }
+  let real;
+  try {
+    real = fs.realpathSync(file);
+  } catch {
+    throw Object.assign(new Error("stylesheet not found"), { status: 404 });
+  }
   if (!isInside(fs.realpathSync(dir), real)) throw Object.assign(new Error("forbidden"), { status: 403 });
   const st = fs.statSync(real);
   if (!st.isFile()) throw Object.assign(new Error("stylesheet not found"), { status: 404 });
@@ -1047,7 +1230,8 @@ export function loadPluginCss(dataDir, id) {
 
 // ---------------------------------------------------------------- Cross-CLI bridges
 
-const RENAME_RETRIES = 15; const RENAME_DELAY_MS = 40; // <= 600 ms: antivirus / indexer / another CLI holds the target
+const RENAME_RETRIES = 15;
+const RENAME_DELAY_MS = 40; // <= 600 ms: antivirus / indexer / another CLI holds the target
 /** Temp file + rename, retrying brief Windows sharing violations. (state_store.mjs has the same loop but imports this file.) */
 function writeAtomic(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -1055,7 +1239,10 @@ function writeAtomic(file, text) {
   try {
     fs.writeFileSync(tmp, text);
     for (let attempt = 0; ; attempt++) {
-      try { fs.renameSync(tmp, file); return; } catch (e) {
+      try {
+        fs.renameSync(tmp, file);
+        return;
+      } catch (e) {
         if (!["EPERM", "EBUSY", "EACCES"].includes(e?.code) || attempt >= RENAME_RETRIES) throw e;
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, RENAME_DELAY_MS);
       }
@@ -1090,19 +1277,27 @@ const SOURCE_TARGET = { antigravity: "antigravity", "claude-code": "claude", cod
 
 /** Non-secret copy of an MCP definition for another CLI: env values with secret-looking names are left out. */
 function portableMcp(def) {
-  const out = {}; const omitted = [];
-  if (typeof def.command === "string") { out.command = def.command; if (Array.isArray(def.args)) out.args = def.args.map(String); }
+  const out = {};
+  const omitted = [];
+  if (typeof def.command === "string") {
+    out.command = def.command;
+    if (Array.isArray(def.args)) out.args = def.args.map(String);
+  }
   if (typeof def.url === "string") out.url = def.url;
   if (def.env && typeof def.env === "object") {
     const env = {};
     for (const [k, v] of Object.entries(def.env)) {
-      if (secretish(k) || typeof v !== "string" || v === MASK) { omitted.push(k); continue; }
+      if (secretish(k) || typeof v !== "string" || v === MASK) {
+        omitted.push(k);
+        continue;
+      }
       env[k] = v;
     }
     if (Object.keys(env).length) out.env = env;
   }
   const headers = def.headers || def.http_headers;
-  if (headers && typeof headers === "object") omitted.push(...Object.keys(headers).map((k) => `header ${k}`)); // header values are never copied
+  if (headers && typeof headers === "object")
+    omitted.push(...Object.keys(headers).map((k) => `header ${k}`)); // header values are never copied
   return { def: out, omitted };
 }
 
@@ -1113,7 +1308,10 @@ function tomlSection(name, def) {
   if (def.command) lines.push(`command = ${tomlStr(def.command)}`);
   if (def.args) lines.push(`args = [${def.args.map(tomlStr).join(", ")}]`);
   if (def.url) lines.push(`url = ${tomlStr(def.url)}`);
-  if (def.env) { lines.push("", `[mcp_servers.${tomlKey(name)}.env]`); for (const [k, v] of Object.entries(def.env)) lines.push(`${tomlKey(k)} = ${tomlStr(v)}`); }
+  if (def.env) {
+    lines.push("", `[mcp_servers.${tomlKey(name)}.env]`);
+    for (const [k, v] of Object.entries(def.env)) lines.push(`${tomlKey(k)} = ${tomlStr(v)}`);
+  }
   return lines.join("\n");
 }
 
@@ -1122,15 +1320,25 @@ function tomlSection(name, def) {
  * opts: { targets, includeSkills, includeRules, includeMcp, homeDir, dataDir, projectPath, extensions }
  */
 export function planBridge({ targets = [], includeSkills = true, includeRules = true, includeMcp = true, skillIds = null, homeDir = os.homedir(), dataDir = null, projectPath = null, extensions = DEFAULT_EXTENSIONS } = {}) {
-  if (!Array.isArray(targets) || !targets.length) throw new Error(`targets must list at least one of ${BRIDGE_TARGETS.join(", ")}`);
-  for (const t of targets) if (!BRIDGE_TARGETS.includes(t)) throw new Error(`unknown bridge target '${String(t).slice(0, 40)}'`);
+  if (!Array.isArray(targets) || !targets.length)
+    throw new Error(`targets must list at least one of ${BRIDGE_TARGETS.join(", ")}`);
+  for (const t of targets)
+    if (!BRIDGE_TARGETS.includes(t)) throw new Error(`unknown bridge target '${String(t).slice(0, 40)}'`);
   // v2.5.0: optional skillIds = 1-click "Share skill to other CLIs" — only these (portable SKILL.md) skills are planned
-  if (skillIds != null && (!Array.isArray(skillIds) || !skillIds.length || skillIds.length > 50 || skillIds.some((x) => typeof x !== "string" || !EXT_ID_RE.test(x)))) throw new Error("skillIds must list 1-50 skill ids");
+  if (skillIds != null && (!Array.isArray(skillIds) || !skillIds.length || skillIds.length > 50 || skillIds.some((x) => typeof x !== "string" || !EXT_ID_RE.test(x))))
+    throw new Error("skillIds must list 1-50 skill ids");
   const only = Array.isArray(skillIds) ? new Set(skillIds) : null;
-  const actions = []; const internal = [];
-  const push = (a, op) => { actions.push(a); internal.push(op || null); };
+  const actions = [];
+  const internal = [];
+  const push = (a, op) => {
+    actions.push(a);
+    internal.push(op || null);
+  };
   const skills = includeSkills ? discoverSkills({ homeDir, dataDir, projectPath, extensions }).filter((s) => s.enabled && (!only || only.has(s.id))) : [];
-  if (only) for (const id of only) { const n = skills.filter((s) => s.id === id).length; if (n > 1) throw new Error(`skill id '${id.slice(0, 80)}' is ambiguous (${n} matches)`); }
+  if (only) for (const id of only) {
+    const n = skills.filter((s) => s.id === id).length;
+    if (n > 1) throw new Error(`skill id '${id.slice(0, 80)}' is ambiguous (${n} matches)`);
+  }
   const roots = skillRoots({ homeDir, dataDir, projectPath });
   const sourceOk = (s) => roots.some((r) => isInside(r.dir, s.path) && safeSkillFile(r.dir, path.dirname(s.path)));
   const rules = includeRules ? discoverRules({ homeDir, projectPath, extensions }).filter((r) => r.enabled && r.scope === "project") : [];
@@ -1143,17 +1351,28 @@ export function planBridge({ targets = [], includeSkills = true, includeRules = 
     const seen = new Set();
     const nativeSlugs = new Set(skills.filter((s) => info.skillSources.includes(s.source) || isInside(info.skillsDir, s.path)).map((s) => s.slug));
     for (const s of skills) {
-      if (seen.has(s.slug)) continue; seen.add(s.slug);
+      if (seen.has(s.slug)) continue;
+      seen.add(s.slug);
       const dest = path.join(info.skillsDir, s.slug, "SKILL.md");
       const base = { target, kind: "skill", name: s.slug, path: dest };
-      if (nativeSlugs.has(s.slug) || path.resolve(dest) === path.resolve(s.path)) { push({ ...base, action: "skip", reason: "already native to this CLI" }); continue; }
-      if (!sourceOk(s)) { push({ ...base, action: "skip", reason: "source skill is a symlink / junction or escapes its folder" }); continue; }
+      if (nativeSlugs.has(s.slug) || path.resolve(dest) === path.resolve(s.path)) {
+        push({ ...base, action: "skip", reason: "already native to this CLI" });
+        continue;
+      }
+      if (!sourceOk(s)) {
+        push({ ...base, action: "skip", reason: "source skill is a symlink / junction or escapes its folder" });
+        continue;
+      }
       if (!safeBridgeDest(info.skillsDir, dest)) { push({ ...base, action: "skip", reason: "destination is a symlink / junction or escapes the skills folder (left untouched)" }); continue; }
       const srcText = readText(s.path);
-      if (srcText == null) { push({ ...base, action: "skip", reason: "source skill unreadable" }); continue; }
+      if (srcText == null) {
+        push({ ...base, action: "skip", reason: "source skill unreadable" });
+        continue;
+      }
       const existing = readText(dest);
       if (existing === srcText) push({ ...base, action: "skip", reason: "already up to date" });
-      else if (existing != null || fs.existsSync(dest)) push({ ...base, action: "skip", reason: "a different skill with this name already exists (left untouched)" });
+      else if (existing != null || fs.existsSync(dest))
+        push({ ...base, action: "skip", reason: "a different skill with this name already exists (left untouched)" });
       else push({ ...base, action: "create", reason: `copy SKILL.md from ${s.source}` }, { type: "skill", dest, text: srcText, root: info.skillsDir });
     }
     // ---- rules: sync project AGENTS.md <-> CLAUDE.md
@@ -1161,7 +1380,8 @@ export function planBridge({ targets = [], includeSkills = true, includeRules = 
       const dest = path.join(projectPath, info.ruleFile);
       const src = rules.find((r) => r.name !== info.ruleFile);
       const base = { target, kind: "rule", name: info.ruleFile, path: dest };
-      if (fs.existsSync(dest)) push({ ...base, action: "skip", reason: `${info.ruleFile} already exists in the project (left untouched)` });
+      if (fs.existsSync(dest))
+        push({ ...base, action: "skip", reason: `${info.ruleFile} already exists in the project (left untouched)` });
       else if (!src) push({ ...base, action: "skip", reason: "no enabled project rule file to sync from" });
       else if (!actions.some((a) => a.kind === "rule" && a.path === dest && a.action === "create")) {
         const text = readText(src.path, 1024 * 1024);
@@ -1178,10 +1398,16 @@ export function planBridge({ targets = [], includeSkills = true, includeRules = 
       const adds = [];
       for (const x of mcp) {
         const base = { target, kind: "mcp", name: x.name, path: info.mcpFile };
-        if (SOURCE_TARGET[x.source] === target || nativeNames.has(x.name)) { push({ ...base, action: "skip", reason: "already native to this CLI" }); continue; }
+        if (SOURCE_TARGET[x.source] === target || nativeNames.has(x.name)) {
+          push({ ...base, action: "skip", reason: "already native to this CLI" });
+          continue;
+        }
         if (existing.names.has(x.name) || adds.some((a) => a.name === x.name)) { push({ ...base, action: "skip", reason: "server already configured in target (existing values preserved)" }); continue; }
         if (hasInlineSecret(x.def)) { push({ ...base, action: "skip", reason: "definition carries inline secrets in args / url (not copied)" }); continue; }
-        if (existing.unreadable) { push({ ...base, action: "skip", reason: "target config is not valid JSON / TOML (left untouched)" }); continue; }
+        if (existing.unreadable) {
+          push({ ...base, action: "skip", reason: "target config is not valid JSON / TOML (left untouched)" });
+          continue;
+        }
         const { def, omitted } = portableMcp(x.def);
         adds.push({ name: x.name, def });
         push({ ...base, action: existing.exists ? "update" : "create", reason: `add from ${x.source}${omitted.length ? ` · ${omitted.length} secret env value(s) not copied (${omitted.join(", ")}) — set them in the target CLI` : ""}` }, { type: "mcp", target, info, name: x.name, def });
@@ -1196,7 +1422,8 @@ function readExistingMcpNames(info) {
   const text = readText(info.mcpFile, 16 * 1024 * 1024);
   if (text == null) return { exists: true, unreadable: true, names: new Set() };
   try {
-    if (info.mcpFormat === "toml") return { exists: true, names: new Set(Object.keys(parseToml(text).mcp_servers || {})) };
+    if (info.mcpFormat === "toml")
+      return { exists: true, names: new Set(Object.keys(parseToml(text).mcp_servers || {})) };
     const j = JSON.parse(text.replace(/^﻿/, ""));
     if (!j || typeof j !== "object" || Array.isArray(j)) return { exists: true, unreadable: true, names: new Set() };
     return { exists: true, names: new Set(Object.keys(j.mcpServers || {})) };
@@ -1224,7 +1451,10 @@ export function applyBridge(opts = {}) {
     if (!op) return;
     try {
       if (op.type === "skill" || op.type === "rule") {
-        if (fs.existsSync(op.dest)) { actions[i] = { ...actions[i], action: "skip", reason: "appeared before apply (left untouched)" }; return; }
+        if (fs.existsSync(op.dest)) {
+          actions[i] = { ...actions[i], action: "skip", reason: "appeared before apply (left untouched)" };
+          return;
+        }
         if (op.type === "skill" && !safeBridgeDest(op.root, op.dest)) { actions[i] = { ...actions[i], action: "skip", reason: "destination became a symlink / junction (left untouched)" }; return; }
         writeAtomic(op.dest, op.text);
         actions[i] = { ...actions[i], done: true };
@@ -1233,7 +1463,9 @@ export function applyBridge(opts = {}) {
         if (!mcpByFile.has(k)) mcpByFile.set(k, { info: op.info, adds: [] });
         mcpByFile.get(k).adds.push({ name: op.name, def: op.def, index: i });
       }
-    } catch (e) { actions[i] = { ...actions[i], action: "skip", reason: `failed: ${String(e?.message || e).slice(0, 160)}` }; }
+    } catch (e) {
+      actions[i] = { ...actions[i], action: "skip", reason: `failed: ${String(e?.message || e).slice(0, 160)}` };
+    }
   });
   for (const [file, { info, adds }] of mcpByFile) {
     try {
@@ -1250,14 +1482,18 @@ export function applyBridge(opts = {}) {
         const j = readMcpConfigForWrite(file); // damaged: backed up, left untouched, skipped with a position-only reason
         const servers = { ...j.mcpServers };
         let added = 0;
-        for (const a of adds) if (!(a.name in servers)) { servers[a.name] = a.def; added++; }
+        for (const a of adds) if (!(a.name in servers)) {
+          servers[a.name] = a.def;
+          added++;
+        }
         if (!added) continue;
         if (exists) backups.push(backup(file, now));
         writeAtomic(file, `${JSON.stringify({ ...j, mcpServers: servers }, null, 2)}\n`);
       }
       for (const a of adds) actions[a.index] = { ...actions[a.index], done: true };
     } catch (e) {
-      for (const a of adds) actions[a.index] = { ...actions[a.index], action: "skip", reason: `failed: ${String(e?.message || e).slice(0, 160)}` };
+      for (const a of adds)
+        actions[a.index] = { ...actions[a.index], action: "skip", reason: `failed: ${String(e?.message || e).slice(0, 160)}` };
     }
   }
   return { actions, backups, summary: summarize(actions) };
@@ -1265,7 +1501,10 @@ export function applyBridge(opts = {}) {
 
 // ---------------------------------------------------------------- v2.5.0 honest reach badges (PLG-03)
 
-const fileSha256 = (p) => { const t = readText(p); return t == null ? null : crypto.createHash("sha256").update(t, "utf8").digest("hex"); };
+const fileSha256 = (p) => {
+  const t = readText(p);
+  return t == null ? null : crypto.createHash("sha256").update(t, "utf8").digest("hex");
+};
 
 /**
  * v2.5.0 (PLG-03): where does this skill / plugin really reach? -> { claude, agy, codex: "native" | "bridged" | "none",
@@ -1276,15 +1515,23 @@ const fileSha256 = (p) => { const t = readText(p); return t == null ? null : cry
 export function computeReach(item, { skills = [], homeDir = os.homedir(), projectPath = null } = {}) {
   const out = { claude: "none", agy: "none", codex: "none", accountScope: "Default account" };
   if (!item || typeof item !== "object") return out;
-  if (item.kind === "plugin" && Object.hasOwn(out, item.cli)) { out[item.cli] = "native"; return out; }
+  if (item.kind === "plugin" && Object.hasOwn(out, item.cli)) {
+    out[item.cli] = "native";
+    return out;
+  }
   const srcHash = item.path ? fileSha256(item.path) : null;
   for (const cli of ["claude", "agy", "codex"]) {
     const info = bridgeTargetInfo(CLI_BRIDGE_TARGET[cli], { homeDir, projectPath });
-    if (NATIVE_SKILL_SOURCES[cli].includes(item.source) || (item.path && isInside(info.skillsDir, item.path))) { out[cli] = "native"; continue; }
+    if (NATIVE_SKILL_SOURCES[cli].includes(item.source) || (item.path && isInside(info.skillsDir, item.path))) {
+      out[cli] = "native";
+      continue;
+    }
     if (!srcHash || !item.slug) continue;
     const own = path.join(info.skillsDir, item.slug);
     const candidates = new Set(safeSkillFile(info.skillsDir, own) ? [path.join(own, "SKILL.md")] : []);
-    for (const s of Array.isArray(skills) ? skills : []) if (s && s.slug === item.slug && s.path && s.path !== item.path && NATIVE_SKILL_SOURCES[cli].includes(s.source)) candidates.add(s.path);
+    for (const s of Array.isArray(skills) ? skills : [])
+      if (s && s.slug === item.slug && s.path && s.path !== item.path && NATIVE_SKILL_SOURCES[cli].includes(s.source))
+        candidates.add(s.path);
     for (const c of candidates) if (path.resolve(c) !== path.resolve(item.path) && fileSha256(c) === srcHash) { out[cli] = "bridged"; break; }
   }
   return out;

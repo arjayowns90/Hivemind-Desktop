@@ -54,7 +54,10 @@ export const hexToRgb = (hex) => { // "#rrggbb" -> [r, g, b] 0..1, or null
 };
 
 const TITANIUM = [0.065, 0.07, 0.08];
-const rgbOf = (hex) => { const n = parseInt(hex.slice(1), 16); return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; };
+const rgbOf = (hex) => {
+  const n = parseInt(hex.slice(1), 16);
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+};
 const palette = (p) => Object.freeze({
   ...p,
   primaryRgb: Object.freeze(rgbOf(p.primary)),
@@ -113,11 +116,15 @@ export function headImageFor(paletteName, glowColor = null) {
   if (pal) return pal.image;
   const rgb = hexToRgb(glowColor);
   if (!rgb) return HEAD_PALETTES[AI_HEAD_DEFAULT_PALETTE].image;
-  let best = AI_HEAD_DEFAULT_PALETTE; let bestD = Infinity;
+  let best = AI_HEAD_DEFAULT_PALETTE;
+  let bestD = Infinity;
   for (const k of AI_HEAD_SIGNATURE_PRESETS) {
     const g = HEAD_PALETTES[k].glowRgb;
     const dd = (g[0] - rgb[0]) ** 2 + (g[1] - rgb[1]) ** 2 + (g[2] - rgb[2]) ** 2;
-    if (dd < bestD) { bestD = dd; best = k; }
+    if (dd < bestD) {
+      bestD = dd;
+      best = k;
+    }
   }
   return HEAD_PALETTES[best].image;
 }
@@ -139,7 +146,8 @@ export function parseExpressionDeltas(buffer) {
   try {
     const bytes = buffer instanceof Uint8Array ? buffer : (buffer instanceof ArrayBuffer ? new Uint8Array(buffer) : (ArrayBuffer.isView(buffer) ? new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength) : null));
     if (!bytes || bytes.byteLength < 16) return null;
-    if (bytes[0] !== 72 || bytes[1] !== 77 || bytes[2] !== 68 || bytes[3] !== 69 || bytes[4] !== 88 || bytes[5] !== 49) return null; // "HMDEX1"
+    if (bytes[0] !== 72 || bytes[1] !== 77 || bytes[2] !== 68 || bytes[3] !== 69 || bytes[4] !== 88 || bytes[5] !== 49)
+      return null; // "HMDEX1"
     const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const frontCount = dv.getUint32(8, true);
     const maxDisp = dv.getFloat32(12, true);
@@ -171,8 +179,14 @@ export function parseExpressionDeltas(buffer) {
 
 const smoothBell = (u) => {
   const t = Math.max(0, Math.min(1, u));
-  if (t < 0.22) { const a = t / 0.22; return a * a * (3 - 2 * a); }
-  if (t > 0.72) { const a = (1 - t) / 0.28; return a * a * (3 - 2 * a); }
+  if (t < 0.22) {
+    const a = t / 0.22;
+    return a * a * (3 - 2 * a);
+  }
+  if (t > 0.72) {
+    const a = (1 - t) / 0.28;
+    return a * a * (3 - 2 * a);
+  }
   return 1;
 };
 
@@ -212,7 +226,10 @@ export function createHeadAnimator({ rand = Math.random } = {}) {
     nextIdle: 0, idleType: null, idleStart: -1, idleDur: 0, lastIdle: null,
     talkOpen: 0, talkRound: 0, blink: 0, wink: 0, smile: 0, lipBite: 0, lookYaw: 0, lookPitch: 0,
   };
-  const r = () => { const v = Number(rand()); return Number.isFinite(v) ? Math.max(0, Math.min(0.9999, v)) : 0.5; };
+  const r = () => {
+    const v = Number(rand());
+    return Number.isFinite(v) ? Math.max(0, Math.min(0.9999, v)) : 0.5;
+  };
   const lerp = (a, b, k) => a + (b - a) * k;
   const smooth = (rate, dt) => 1 - Math.exp(-rate * dt);
 
@@ -246,19 +263,23 @@ export function createHeadAnimator({ rand = Math.random } = {}) {
       // 2. Idle personality beats: smile, wink, lip-bite, look around (paused cleanly during speech/working)
       if (!s.nextIdle) s.nextIdle = now + 1800 + r() * 1600;
       if (isSpeaking || state === "working") {
-        s.idleType = null; s.idleStart = -1;
+        s.idleType = null;
+        s.idleStart = -1;
         s.nextIdle = Math.max(s.nextIdle, now + 2400 + r() * 2200);
       } else if (!s.idleType && now >= s.nextIdle) {
         const choices = IDLE_POOL.filter((x) => x !== s.lastIdle);
         const pick = choices[Math.floor(r() * choices.length)] || "smile";
-        s.idleType = pick; s.lastIdle = pick; s.idleStart = now;
+        s.idleType = pick;
+        s.lastIdle = pick;
+        s.idleStart = now;
         s.idleDur = pick === "wink" ? 1350 : pick === "lipbite" ? 1750 : pick === "smile" ? 2350 : 2100;
       }
       let idleW = 0;
       if (s.idleType && s.idleStart >= 0) {
         const u = (now - s.idleStart) / Math.max(1, s.idleDur);
         if (u >= 1) {
-          s.idleType = null; s.idleStart = -1;
+          s.idleType = null;
+          s.idleStart = -1;
           s.nextIdle = now + 3200 + r() * 2800;
         } else {
           idleW = smoothBell(u);
@@ -266,7 +287,10 @@ export function createHeadAnimator({ rand = Math.random } = {}) {
       }
 
       // 3. Soft, subtle, fluid lip-sync cadence (calm natural human speech — never wide/choppy jaw flapping)
-      let openTarget = 0; let roundTarget = 0; let nodYaw = 0; let nodPitch = 0;
+      let openTarget = 0;
+      let roundTarget = 0;
+      let nodYaw = 0;
+      let nodPitch = 0;
       const level = Number.isFinite(Number(audio)) ? Math.max(0, Math.min(1, Number(audio))) : 0;
       if (state === "speaking" && level > 0.02) s.lastAudioAt = now;
       // v2.4 Wave C3: real output audio drives the mouth (it closes in pauses); the synthetic cadence is only used for a
@@ -347,25 +371,59 @@ const finite = (v) => typeof v === "number" && Number.isFinite(v);
  */
 export function validateMoldData(data) {
   try {
-    if (!data || typeof data !== "object") return { ok: false, error: "mold must be an object", dropped: 0, mold: null };
-    if (data.format !== MOLD_FORMAT) return { ok: false, error: `format must be ${MOLD_FORMAT}`, dropped: 0, mold: null };
+    if (!data || typeof data !== "object")
+      return { ok: false, error: "mold must be an object", dropped: 0, mold: null };
+    if (data.format !== MOLD_FORMAT)
+      return { ok: false, error: `format must be ${MOLD_FORMAT}`, dropped: 0, mold: null };
     const edgeLen = Number(data.edgeLen);
     if (!finite(edgeLen) || edgeLen <= 0) return { ok: false, error: "edgeLen must be > 0", dropped: 0, mold: null };
     if (!Array.isArray(data.cells)) return { ok: false, error: "cells must be an array", dropped: 0, mold: null };
-    const cells = []; let dropped = 0;
+    const cells = [];
+    let dropped = 0;
     for (const c of data.cells) {
-      if (cells.length >= MAX_MOLD_CELLS) { dropped++; continue; }
-      if (!c || typeof c !== "object") { dropped++; continue; }
-      const t = Number(c.t); const x = Number(c.x); const y = Number(c.y); const z = Number(c.z);
-      if (!(t === 0 || t === 1 || t === 2) || !finite(x) || !finite(y) || !finite(z)) { dropped++; continue; }
+      if (cells.length >= MAX_MOLD_CELLS) {
+        dropped++;
+        continue;
+      }
+      if (!c || typeof c !== "object") {
+        dropped++;
+        continue;
+      }
+      const t = Number(c.t);
+      const x = Number(c.x);
+      const y = Number(c.y);
+      const z = Number(c.z);
+      if (!(t === 0 || t === 1 || t === 2) || !finite(x) || !finite(y) || !finite(z)) {
+        dropped++;
+        continue;
+      }
       const r = c.r == null ? 0 : Number(c.r);
-      if (!(r === 0 || r === 1 || r === 2 || r === 3)) { dropped++; continue; }
-      let nx = Number(c.nx ?? 0); let ny = Number(c.ny ?? 0); let nz = Number(c.nz ?? 1);
-      if (!finite(nx) || !finite(ny) || !finite(nz)) { dropped++; continue; }
+      if (!(r === 0 || r === 1 || r === 2 || r === 3)) {
+        dropped++;
+        continue;
+      }
+      let nx = Number(c.nx ?? 0);
+      let ny = Number(c.ny ?? 0);
+      let nz = Number(c.nz ?? 1);
+      if (!finite(nx) || !finite(ny) || !finite(nz)) {
+        dropped++;
+        continue;
+      }
       const nl = Math.hypot(nx, ny, nz);
-      if (nl > 1e-9) { nx /= nl; ny /= nl; nz /= nl; } else { nx = 0; ny = 0; nz = 1; }
+      if (nl > 1e-9) {
+        nx /= nl;
+        ny /= nl;
+        nz /= nl;
+      } else {
+        nx = 0;
+        ny = 0;
+        nz = 1;
+      }
       const d = c.d == null ? 0 : Number(c.d);
-      if (!finite(d)) { dropped++; continue; }
+      if (!finite(d)) {
+        dropped++;
+        continue;
+      }
       cells.push({ t, x, y, z, r, nx, ny, nz, d: Math.max(0, d) });
     }
     const period = HONEYCOMB_PERIOD_FACTOR * edgeLen;
@@ -386,51 +444,78 @@ export function fillSolidInterior(mold, { maxInterior = 280000 } = {}) {
   if (!mold || !Array.isArray(mold.cells) || mold.cells.length < 200 || !(mold.period > 0)) return [];
   const h = mold.period / 2;
   const shell = [];
-  let mnX = 1e9; let mxX = -1e9; let mnY = 1e9; let mxY = -1e9; let mnZ = 1e9; let mxZ = -1e9;
+  let mnX = 1e9;
+  let mxX = -1e9;
+  let mnY = 1e9;
+  let mxY = -1e9;
+  let mnZ = 1e9;
+  let mxZ = -1e9;
   for (let i = 0; i < mold.cells.length; i++) {
     const c = mold.cells[i];
     if (c.d <= 0.0045) {
-      const ix = Math.round(c.x / h); const iy = Math.round(c.y / h); const iz = Math.round(c.z / h);
+      const ix = Math.round(c.x / h);
+      const iy = Math.round(c.y / h);
+      const iz = Math.round(c.z / h);
       shell.push(ix, iy, iz);
-      if (ix < mnX) mnX = ix; if (ix > mxX) mxX = ix;
-      if (iy < mnY) mnY = iy; if (iy > mxY) mxY = iy;
-      if (iz < mnZ) mnZ = iz; if (iz > mxZ) mxZ = iz;
+      if (ix < mnX) mnX = ix;
+      if (ix > mxX) mxX = ix;
+      if (iy < mnY) mnY = iy;
+      if (iy > mxY) mxY = iy;
+      if (iz < mnZ) mnZ = iz;
+      if (iz > mxZ) mxZ = iz;
     }
   }
   if (shell.length < 600) return [];
-  const sx = mxX - mnX + 5; const sy = mxY - mnY + 5; const sz = mxZ - mnZ + 5;
+  const sx = mxX - mnX + 5;
+  const sy = mxY - mnY + 5;
+  const sz = mxZ - mnZ + 5;
   if (sx <= 4 || sy <= 4 || sz <= 4 || sx * sy * sz > 4000000) return [];
-  const ox = mnX - 2; const oy = mnY - 2; const oz = mnZ - 2;
-  const strideY = sz; const strideX = sy * sz;
+  const ox = mnX - 2;
+  const oy = mnY - 2;
+  const oz = mnZ - 2;
+  const strideY = sz;
+  const strideX = sy * sz;
   const idxOf = (x, y, z) => (x - ox) * strideX + (y - oy) * strideY + (z - oz);
 
   const grid = new Uint8Array(sx * sy * sz); // 0=inside candidate, 1=shell barrier, 2=outside
   const occ = new Uint8Array(sx * sy * sz);
   for (let i = 0; i < mold.cells.length; i++) {
     const c = mold.cells[i];
-    const ix = Math.round(c.x / h); const iy = Math.round(c.y / h); const iz = Math.round(c.z / h);
+    const ix = Math.round(c.x / h);
+    const iy = Math.round(c.y / h);
+    const iz = Math.round(c.z / h);
     if (ix >= ox && ix < ox + sx && iy >= oy && iy < oy + sy && iz >= oz && iz < oz + sz) occ[idxOf(ix, iy, iz)] = 1;
   }
   // Dilate shell by 1 half-step to seal non-lattice (p===1) sublattice gaps so flood-fill is watertight
   for (let i = 0; i < shell.length; i += 3) {
-    const ix = shell[i]; const iy = shell[i + 1]; const iz = shell[i + 2];
+    const ix = shell[i];
+    const iy = shell[i + 1];
+    const iz = shell[i + 2];
     const base = idxOf(ix, iy, iz);
     for (let dx = -1; dx <= 1; dx++) {
       const bx = base + dx * strideX;
       for (let dy = -1; dy <= 1; dy++) {
         const by = bx + dy * strideY;
-        grid[by - 1] = 1; grid[by] = 1; grid[by + 1] = 1;
+        grid[by - 1] = 1;
+        grid[by] = 1;
+        grid[by + 1] = 1;
       }
     }
   }
   // Seal the open neck base (bottom 3 half-step slices) inside the neck bounding rectangle
   for (let y = mnY; y <= mnY + 2; y++) {
-    let nMnX = 1e9; let nMxX = -1e9; let nMnZ = 1e9; let nMxZ = -1e9;
+    let nMnX = 1e9;
+    let nMxX = -1e9;
+    let nMnZ = 1e9;
+    let nMxZ = -1e9;
     for (let i = 0; i < shell.length; i += 3) {
       if (shell[i + 1] === y) {
-        const ix = shell[i]; const iz = shell[i + 2];
-        if (ix < nMnX) nMnX = ix; if (ix > nMxX) nMxX = ix;
-        if (iz < nMnZ) nMnZ = iz; if (iz > nMxZ) nMxZ = iz;
+        const ix = shell[i];
+        const iz = shell[i + 2];
+        if (ix < nMnX) nMnX = ix;
+        if (ix > nMxX) nMxX = ix;
+        if (iz < nMnZ) nMnZ = iz;
+        if (iz > nMxZ) nMxZ = iz;
       }
     }
     if (nMnX < nMxX && nMnZ < nMxZ) {
@@ -439,26 +524,50 @@ export function fillSolidInterior(mold, { maxInterior = 280000 } = {}) {
   }
   // BFS flood-fill from outside corner (0,0,0)
   const q = new Int32Array(sx * sy * sz);
-  let qh = 0; let qt = 0;
-  grid[0] = 2; q[qt++] = 0;
+  let qh = 0;
+  let qt = 0;
+  grid[0] = 2;
+  q[qt++] = 0;
   while (qh < qt) {
     const cur = q[qh++];
     const z = cur % sz;
     const rem = (cur - z) / sz;
     const y = rem % sy;
     const x = (rem - y) / sy;
-    if (x > 0 && grid[cur - strideX] === 0) { grid[cur - strideX] = 2; q[qt++] = cur - strideX; }
-    if (x + 1 < sx && grid[cur + strideX] === 0) { grid[cur + strideX] = 2; q[qt++] = cur + strideX; }
-    if (y > 0 && grid[cur - strideY] === 0) { grid[cur - strideY] = 2; q[qt++] = cur - strideY; }
-    if (y + 1 < sy && grid[cur + strideY] === 0) { grid[cur + strideY] = 2; q[qt++] = cur + strideY; }
-    if (z > 0 && grid[cur - 1] === 0) { grid[cur - 1] = 2; q[qt++] = cur - 1; }
-    if (z + 1 < sz && grid[cur + 1] === 0) { grid[cur + 1] = 2; q[qt++] = cur + 1; }
+    if (x > 0 && grid[cur - strideX] === 0) {
+      grid[cur - strideX] = 2;
+      q[qt++] = cur - strideX;
+    }
+    if (x + 1 < sx && grid[cur + strideX] === 0) {
+      grid[cur + strideX] = 2;
+      q[qt++] = cur + strideX;
+    }
+    if (y > 0 && grid[cur - strideY] === 0) {
+      grid[cur - strideY] = 2;
+      q[qt++] = cur - strideY;
+    }
+    if (y + 1 < sy && grid[cur + strideY] === 0) {
+      grid[cur + strideY] = 2;
+      q[qt++] = cur + strideY;
+    }
+    if (z > 0 && grid[cur - 1] === 0) {
+      grid[cur - 1] = 2;
+      q[qt++] = cur - 1;
+    }
+    if (z + 1 < sz && grid[cur + 1] === 0) {
+      grid[cur + 1] = 2;
+      q[qt++] = cur + 1;
+    }
   }
   // Multi-source BFS inward from shell (grid===1) to compute exact solid depth-from-surface for every interior cell
   const depth = new Uint16Array(sx * sy * sz);
-  qh = 0; qt = 0;
+  qh = 0;
+  qt = 0;
   for (let i = 0; i < grid.length; i++) {
-    if (grid[i] === 1) { depth[i] = 1; q[qt++] = i; }
+    if (grid[i] === 1) {
+      depth[i] = 1;
+      q[qt++] = i;
+    }
   }
   while (qh < qt) {
     const cur = q[qh++];
@@ -467,27 +576,52 @@ export function fillSolidInterior(mold, { maxInterior = 280000 } = {}) {
     const rem = (cur - z) / sz;
     const y = rem % sy;
     const x = (rem - y) / sy;
-    if (x > 0 && grid[cur - strideX] === 0 && depth[cur - strideX] === 0) { depth[cur - strideX] = nd; q[qt++] = cur - strideX; }
-    if (x + 1 < sx && grid[cur + strideX] === 0 && depth[cur + strideX] === 0) { depth[cur + strideX] = nd; q[qt++] = cur + strideX; }
-    if (y > 0 && grid[cur - strideY] === 0 && depth[cur - strideY] === 0) { depth[cur - strideY] = nd; q[qt++] = cur - strideY; }
-    if (y + 1 < sy && grid[cur + strideY] === 0 && depth[cur + strideY] === 0) { depth[cur + strideY] = nd; q[qt++] = cur + strideY; }
-    if (z > 0 && grid[cur - 1] === 0 && depth[cur - 1] === 0) { depth[cur - 1] = nd; q[qt++] = cur - 1; }
-    if (z + 1 < sz && grid[cur + 1] === 0 && depth[cur + 1] === 0) { depth[cur + 1] = nd; q[qt++] = cur + 1; }
+    if (x > 0 && grid[cur - strideX] === 0 && depth[cur - strideX] === 0) {
+      depth[cur - strideX] = nd;
+      q[qt++] = cur - strideX;
+    }
+    if (x + 1 < sx && grid[cur + strideX] === 0 && depth[cur + strideX] === 0) {
+      depth[cur + strideX] = nd;
+      q[qt++] = cur + strideX;
+    }
+    if (y > 0 && grid[cur - strideY] === 0 && depth[cur - strideY] === 0) {
+      depth[cur - strideY] = nd;
+      q[qt++] = cur - strideY;
+    }
+    if (y + 1 < sy && grid[cur + strideY] === 0 && depth[cur + strideY] === 0) {
+      depth[cur + strideY] = nd;
+      q[qt++] = cur + strideY;
+    }
+    if (z > 0 && grid[cur - 1] === 0 && depth[cur - 1] === 0) {
+      depth[cur - 1] = nd;
+      q[qt++] = cur - 1;
+    }
+    if (z + 1 < sz && grid[cur + 1] === 0 && depth[cur + 1] === 0) {
+      depth[cur + 1] = nd;
+      q[qt++] = cur + 1;
+    }
   }
 
-  const cx = (mnX + mxX) * 0.5 * h; const cy = (mnY + mxY) * 0.5 * h; const cz = (mnZ + mxZ) * 0.5 * h;
+  const cx = (mnX + mxX) * 0.5 * h;
+  const cy = (mnY + mxY) * 0.5 * h;
+  const cz = (mnZ + mxZ) * 0.5 * h;
   const out = [];
   for (let x = 1; x < sx - 1; x++) {
-    const ix = x + ox; const oxBit = Math.abs(ix) & 1; const px = ix * h;
+    const ix = x + ox;
+    const oxBit = Math.abs(ix) & 1;
+    const px = ix * h;
     for (let y = 1; y < sy - 1; y++) {
-      const iy = y + oy; const oyBit = Math.abs(iy) & 1; const py = iy * h;
+      const iy = y + oy;
+      const oyBit = Math.abs(iy) & 1;
+      const py = iy * h;
       const rowBase = x * strideX + y * strideY;
       for (let z = 1; z < sz - 1; z++) {
         const id = rowBase + z;
         if (occ[id]) continue;
         const g = grid[id];
         if (g === 2) continue;
-        const iz = z + oz; const ozBit = Math.abs(iz) & 1;
+        const iz = z + oz;
+        const ozBit = Math.abs(iz) & 1;
         const parity = oxBit + oyBit + ozBit;
         if (parity === 1) continue; // not a cantitruncated cubic honeycomb site
         let dStep = depth[id];
@@ -501,14 +635,19 @@ export function fillSolidInterior(mold, { maxInterior = 280000 } = {}) {
         const pz = iz * h;
         // Keep a tiny dark oral pocket right behind parted lips so mouth-glow lip-sync stays clean
         if (pz > 0.056 && Math.abs(px) < 0.022 && py > -0.062 && py < -0.049) {
-          const mx = px / 0.021; const my = (py + 0.0558) / 0.0062;
+          const mx = px / 0.021;
+          const my = (py + 0.0558) / 0.0062;
           if (mx * mx + my * my < 1) continue;
         }
         const t = parity === 0 ? 0 : (parity === 3 ? 1 : 2);
         const r = t === 2 ? (oxBit === 0 ? 1 : (oyBit === 0 ? 2 : 3)) : 0;
-        let nx = px - cx; let ny = py - cy; let nz = pz - cz;
+        let nx = px - cx;
+        let ny = py - cy;
+        let nz = pz - cz;
         const nl = Math.hypot(nx, ny, nz) || 1;
-        nx /= nl; ny /= nl; nz /= nl;
+        nx /= nl;
+        ny /= nl;
+        nz /= nl;
         out.push({ t, x: px, y: py, z: pz, r, nx, ny, nz, d: -(dStep * h), interior: true });
       }
     }
@@ -939,7 +1078,8 @@ export const HEAD_SHADER_SOURCES = Object.freeze({
 
 /* ---------------------------------------------------------------- small matrix helpers (column-major) */
 function perspective(fovy, aspect, near, far) {
-  const f = 1 / Math.tan(fovy / 2); const nf = 1 / (near - far);
+  const f = 1 / Math.tan(fovy / 2);
+  const nf = 1 / (near - far);
   return new Float32Array([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0]);
 }
 function translateZ(m, tz) { // m * T(0,0,tz)
@@ -948,7 +1088,10 @@ function translateZ(m, tz) { // m * T(0,0,tz)
   return out;
 }
 function rotYX(yaw, pitch) { // mat3 = Rx(pitch) * Ry(yaw), column-major
-  const cy = Math.cos(yaw); const sy = Math.sin(yaw); const cp = Math.cos(pitch); const sp = Math.sin(pitch);
+  const cy = Math.cos(yaw);
+  const sy = Math.sin(yaw);
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
   return new Float32Array([cy, sp * sy, -cp * sy, 0, cp, sp, sy, -sp * cy, cp * cy]);
 }
 
@@ -1015,15 +1158,22 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
   let res = null; // GL resources
 
   function compile(type, src) {
-    const sh = gl.createShader(type); gl.shaderSource(sh, src); gl.compileShader(sh);
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
     if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) { const log = gl.getShaderInfoLog(sh); gl.deleteShader(sh); throw new Error(`shader: ${log}`); }
     return sh;
   }
 
   function linkProg(vsSrc, fsSrc) {
-    const vs = compile(gl.VERTEX_SHADER, vsSrc); const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
-    const prog = gl.createProgram(); gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog);
-    gl.deleteShader(vs); gl.deleteShader(fs);
+    const vs = compile(gl.VERTEX_SHADER, vsSrc);
+    const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+    const prog = gl.createProgram();
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(`link: ${gl.getProgramInfoLog(prog)}`);
     return prog;
   }
@@ -1044,20 +1194,24 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     if (!post) return;
     try {
       for (const fb of [post.sceneFbo, post.rayFbo, post.bloomFboA, post.bloomFboB]) if (fb) gl.deleteFramebuffer?.(fb);
-      for (const tx of [post.sceneTex, post.emitTex, post.rayTex, post.bloomTexA, post.bloomTexB]) if (tx) gl.deleteTexture?.(tx);
+      for (const tx of [post.sceneTex, post.emitTex, post.rayTex, post.bloomTexA, post.bloomTexB])
+        if (tx) gl.deleteTexture?.(tx);
       if (post.depthRb) gl.deleteRenderbuffer?.(post.depthRb);
     } catch { /* ignore */ }
     post.sceneFbo = post.rayFbo = post.bloomFboA = post.bloomFboB = null;
     post.sceneTex = post.emitTex = post.rayTex = post.bloomTexA = post.bloomTexB = null;
     post.depthRb = null;
-    post.w = 0; post.h = 0;
+    post.w = 0;
+    post.h = 0;
   }
 
   function ensurePostBuffers(post, w, h) {
     if (!post || (post.w === w && post.h === h && post.sceneFbo)) return;
     freePostBuffers(post);
-    const rw = Math.max(1, w >> 1); const rh = Math.max(1, h >> 1);
-    const bw = Math.max(1, w >> 2); const bh = Math.max(1, h >> 2);
+    const rw = Math.max(1, w >> 1);
+    const rh = Math.max(1, h >> 1);
+    const bw = Math.max(1, w >> 2);
+    const bh = Math.max(1, h >> 2);
     const sceneTex = makeColorTex(w, h);
     const emitTex = makeColorTex(w, h);
     const depthRb = gl.createRenderbuffer();
@@ -1113,23 +1267,35 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
       gl.bindTexture(gl.TEXTURE_2D, null);
     }
     const types = meshList.map((mesh) => {
-      const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
-      const geo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, geo);
+      const vao = gl.createVertexArray();
+      gl.bindVertexArray(vao);
+      const geo = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, geo);
       const inter = new Float32Array(mesh.vertexCount * 6);
       for (let i = 0; i < mesh.vertexCount; i++) {
         inter.set(mesh.positions.subarray(i * 3, i * 3 + 3), i * 6);
         inter.set(mesh.normals.subarray(i * 3, i * 3 + 3), i * 6 + 3);
       }
       gl.bufferData(gl.ARRAY_BUFFER, inter, gl.STATIC_DRAW);
-      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
-      gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
-      const inst = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, inst);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+      const inst = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, inst);
       gl.bufferData(gl.ARRAY_BUFFER, 0, gl.DYNAMIC_DRAW);
-      gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, FLOATS_PER_INSTANCE * 4, 0); gl.vertexAttribDivisor(2, 1);
-      gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 4, gl.FLOAT, false, FLOATS_PER_INSTANCE * 4, 16); gl.vertexAttribDivisor(3, 1);
-      const idxBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, idxBuf);
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, 4, gl.FLOAT, false, FLOATS_PER_INSTANCE * 4, 0);
+      gl.vertexAttribDivisor(2, 1);
+      gl.enableVertexAttribArray(3);
+      gl.vertexAttribPointer(3, 4, gl.FLOAT, false, FLOATS_PER_INSTANCE * 4, 16);
+      gl.vertexAttribDivisor(3, 1);
+      const idxBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, idxBuf);
       gl.bufferData(gl.ARRAY_BUFFER, 0, gl.DYNAMIC_DRAW);
-      gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 1, gl.FLOAT, false, 4, 0); gl.vertexAttribDivisor(4, 1);
+      gl.enableVertexAttribArray(4);
+      gl.vertexAttribPointer(4, 1, gl.FLOAT, false, 4, 0);
+      gl.vertexAttribDivisor(4, 1);
       gl.bindVertexArray(null);
       return { vao, geo, inst, idxBuf, vertexCount: mesh.vertexCount, instances: 0 };
     });
@@ -1181,9 +1347,17 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
   }
 
   function freeResources() {
-    if (!res || !gl) { res = null; return; }
+    if (!res || !gl) {
+      res = null;
+      return;
+    }
     try {
-      for (const t of res.types) { gl.deleteBuffer(t.geo); gl.deleteBuffer(t.inst); gl.deleteBuffer(t.idxBuf); gl.deleteVertexArray(t.vao); }
+      for (const t of res.types) {
+        gl.deleteBuffer(t.geo);
+        gl.deleteBuffer(t.inst);
+        gl.deleteBuffer(t.idxBuf);
+        gl.deleteVertexArray(t.vao);
+      }
       if (res.exprTex) gl.deleteTexture?.(res.exprTex);
       if (res.post) {
         freePostBuffers(res.post);
@@ -1239,8 +1413,17 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     if (!s.t0) s.t0 = now;
     s.lastT = (now - s.t0) / 1000;
     s.frames++;
-    if (now - s.fpsT >= 1000) { s.fps = Math.round((s.frames * 1000) / Math.max(1, now - s.fpsT)); s.frames = 0; s.fpsT = now; }
-    try { draw(s.lastT); } catch (err) { s.error = String(err && err.message || err); stopLoop(); }
+    if (now - s.fpsT >= 1000) {
+      s.fps = Math.round((s.frames * 1000) / Math.max(1, now - s.fpsT));
+      s.frames = 0;
+      s.fpsT = now;
+    }
+    try {
+      draw(s.lastT);
+    } catch (err) {
+      s.error = String(err && err.message || err);
+      stopLoop();
+    }
   }
 
   /** The palette actually drawn: "modelSync" derives it from the active model color, every other preset is fixed. */
@@ -1250,7 +1433,8 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     const nowMs = Date.now();
     const anim = s.animator.step(nowMs, { state: s.state, audio: s.audio, speakingBurst: nowMs < s.speakUntil });
     // Keep head straight face-on (never rotates to chase the mouse cursor); only gentle idle look glances when not speaking.
-    const prevYaw = s.yaw; const prevPitch = s.pitch;
+    const prevYaw = s.yaw;
+    const prevPitch = s.pitch;
     const targetYaw = anim.speaking ? 0 : anim.lookYaw;
     const targetPitch = anim.speaking ? 0 : anim.lookPitch;
     s.yaw += (targetYaw - s.yaw) * 0.08;
@@ -1266,7 +1450,9 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
       for (let i = s.trail.length - 1; i >= 0; i--) if (s.trail[i].t <= targetT) return s.trail[i];
       return s.trail[0] || { yaw: s.yaw, pitch: s.pitch };
     };
-    const tr1 = trailAt(140); const tr2 = trailAt(280); const tr3 = trailAt(450);
+    const tr1 = trailAt(140);
+    const tr2 = trailAt(280);
+    const tr3 = trailAt(450);
     const post = res.post && !res.post.broken ? res.post : null;
     if (post) ensurePostBuffers(post, s.w, s.h);
     const usePost = !!(post && post.sceneFbo && !post.broken);
@@ -1277,14 +1463,17 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     gl.viewport(0, 0, s.w, s.h);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK);
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.CULL_FACE);
+    gl.cullFace(gl.BACK);
     gl.useProgram(res.prog);
     const u = res.uni;
     const scale = 1 / s.radius; // fit mold into a unit sphere of view space
     const aspect = s.w / Math.max(1, s.h);
     // Keep true 1:1 proportions at every window/pane size, pulling back gently on narrow tall panes so ears never clip
     const fit = aspect < 0.92 ? (0.92 / Math.max(0.32, aspect)) : 1;
-    const fov = 0.55; const dist = (0.85 * fit) / Math.sin(fov / 2);
+    const fov = 0.55;
+    const dist = (0.85 * fit) / Math.sin(fov / 2);
     const vp = translateZ(perspective(fov, aspect, 0.05, dist + 4), -dist);
     gl.uniformMatrix4fv(u.uViewProj, false, vp);
     gl.uniformMatrix3fv(u.uModel, false, rotYX(s.yaw, s.pitch));
@@ -1311,7 +1500,8 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     gl.uniform1f(u.uExprScale, s.expr ? s.expr.maxDisp : 0);
     gl.uniform4f(u.uExprA, anim.talkOpen, anim.talkRound, anim.blink, anim.wink);
     gl.uniform2f(u.uExprB, anim.smile, anim.lipBite);
-    gl.uniform3fv(u.uAccent, pal.accent); gl.uniform3fv(u.uRim, pal.rim);
+    gl.uniform3fv(u.uAccent, pal.accent);
+    gl.uniform3fv(u.uRim, pal.rim);
     gl.uniform3fv(u.uPool, s.pool || pal.accent);
     gl.uniform1f(u.uPoolMix, s.pool ? (pal.followsPool ? 1 : s.poolMix) : 0);
     gl.uniform3f(u.uLightDir, 0.72, 0.58, 0.38);
@@ -1342,8 +1532,12 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
       gl.bindFramebuffer(gl.FRAMEBUFFER, post.rayFbo);
       gl.viewport(0, 0, post.rw, post.rh);
       gl.useProgram(post.rayProg);
-      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, post.emitTex); gl.uniform1i(post.rayU.uEmitTex, 0);
-      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, post.sceneTex); gl.uniform1i(post.rayU.uSceneTex, 1);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, post.emitTex);
+      gl.uniform1i(post.rayU.uEmitTex, 0);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, post.sceneTex);
+      gl.uniform1i(post.rayU.uSceneTex, 1);
       gl.uniform2f(post.rayU.uLightPos, 0.5 + s.yaw * 0.14, 0.50 - s.pitch * 0.12);
       gl.uniform3fv(post.rayU.uGlowColor, glowRgb);
       gl.uniform1f(post.rayU.uGlowIntensity, s.glowIntensity);
@@ -1354,13 +1548,17 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
       gl.bindFramebuffer(gl.FRAMEBUFFER, post.bloomFboA);
       gl.viewport(0, 0, post.bw, post.bh);
       gl.useProgram(post.blurProg);
-      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, post.emitTex); gl.uniform1i(post.blurU.uTex, 0);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, post.emitTex);
+      gl.uniform1i(post.blurU.uTex, 0);
       gl.uniform2f(post.blurU.uDir, 1 / post.bw, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
       // Pass 3b: Vertical optical bloom blur (quarter-res)
       gl.bindFramebuffer(gl.FRAMEBUFFER, post.bloomFboB);
-      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, post.bloomTexA); gl.uniform1i(post.blurU.uTex, 0);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, post.bloomTexA);
+      gl.uniform1i(post.blurU.uTex, 0);
       gl.uniform2f(post.blurU.uDir, 0, 1 / post.bh);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -1370,9 +1568,15 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
       gl.useProgram(post.compProg);
-      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, post.sceneTex); gl.uniform1i(post.compU.uSceneTex, 0);
-      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, post.rayTex); gl.uniform1i(post.compU.uRayTex, 1);
-      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, post.bloomTexB); gl.uniform1i(post.compU.uBloomTex, 2);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, post.sceneTex);
+      gl.uniform1i(post.compU.uSceneTex, 0);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, post.rayTex);
+      gl.uniform1i(post.compU.uRayTex, 1);
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, post.bloomTexB);
+      gl.uniform1i(post.compU.uBloomTex, 2);
       gl.uniform1f(post.compU.uGlowIntensity, s.glowIntensity);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.bindVertexArray(null);
@@ -1380,19 +1584,50 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     s.drawCalls = calls;
   }
 
-  function startLoop() { if (!s.rafId && canRun()) { s.lastFrame = 0; s.rafId = raf(frame); } }
-  function stopLoop() { if (s.rafId) { caf(s.rafId); s.rafId = 0; } }
+  function startLoop() {
+    if (!s.rafId && canRun()) {
+      s.lastFrame = 0;
+      s.rafId = raf(frame);
+    }
+  }
+  function stopLoop() {
+    if (s.rafId) {
+      caf(s.rafId);
+      s.rafId = 0;
+    }
+  }
   const refresh = () => { if (canRun()) startLoop(); else stopLoop(); };
 
-  const onLost = (e) => { if (e && typeof e.preventDefault === "function") e.preventDefault(); s.lost = true; stopLoop(); res = null; };
+  const onLost = (e) => {
+    if (e && typeof e.preventDefault === "function") e.preventDefault();
+    s.lost = true;
+    stopLoop();
+    res = null;
+  };
   const onRestored = () => {
     s.lost = false;
-    try { buildResources(); uploadInstances(); uploadExpressions(); s.error = null; } catch (err) { s.error = String(err && err.message || err); res = null; }
+    try {
+      buildResources();
+      uploadInstances();
+      uploadExpressions();
+      s.error = null;
+    } catch (err) {
+      s.error = String(err && err.message || err);
+      res = null;
+    }
     refresh();
   };
-  const onVisibility = () => { s.hidden = !!(doc && doc.hidden); refresh(); };
+  const onVisibility = () => {
+    s.hidden = !!(doc && doc.hidden);
+    refresh();
+  };
 
-  try { buildResources(); } catch (err) { s.error = String(err && err.message || err); return noopController("gl-init-failed"); }
+  try {
+    buildResources();
+  } catch (err) {
+    s.error = String(err && err.message || err);
+    return noopController("gl-init-failed");
+  }
   if (typeof canvas.addEventListener === "function") {
     canvas.addEventListener("webglcontextlost", onLost, false);
     canvas.addEventListener("webglcontextrestored", onRestored, false);
@@ -1406,10 +1641,16 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
       if (!v.ok || v.mold.cells.length === 0) return false;
       s.mold = v.mold;
       s.interior = fillSolidInterior(v.mold);
-      const mn = [Infinity, Infinity, Infinity]; const mx = [-Infinity, -Infinity, -Infinity]; let dm = 0;
+      const mn = [Infinity, Infinity, Infinity];
+      const mx = [-Infinity, -Infinity, -Infinity];
+      let dm = 0;
       for (const c of v.mold.cells) {
-        mn[0] = Math.min(mn[0], c.x); mn[1] = Math.min(mn[1], c.y); mn[2] = Math.min(mn[2], c.z);
-        mx[0] = Math.max(mx[0], c.x); mx[1] = Math.max(mx[1], c.y); mx[2] = Math.max(mx[2], c.z);
+        mn[0] = Math.min(mn[0], c.x);
+        mn[1] = Math.min(mn[1], c.y);
+        mn[2] = Math.min(mn[2], c.z);
+        mx[0] = Math.max(mx[0], c.x);
+        mx[1] = Math.max(mx[1], c.y);
+        mx[2] = Math.max(mx[2], c.z);
         dm = Math.max(dm, c.d);
       }
       s.center = mn.map((m, i) => (m + mx[i]) / 2);
@@ -1436,15 +1677,20 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
     },
     setState(state, { poolColor, audioLevel } = {}) {
       if (HEAD_STATES.includes(state)) s.state = state;
-      if (poolColor !== undefined) { s.pool = Array.isArray(poolColor) && poolColor.length === 3 && poolColor.every(finite) ? poolColor.slice() : hexToRgb(poolColor); s.poolMix = s.pool ? 0.45 : 0; }
-      if (audioLevel !== undefined) s.audio = finite(Number(audioLevel)) ? Math.max(0, Math.min(1, Number(audioLevel))) : 0;
+      if (poolColor !== undefined) {
+        s.pool = Array.isArray(poolColor) && poolColor.length === 3 && poolColor.every(finite) ? poolColor.slice() : hexToRgb(poolColor);
+        s.poolMix = s.pool ? 0.45 : 0;
+      }
+      if (audioLevel !== undefined)
+        s.audio = finite(Number(audioLevel)) ? Math.max(0, Math.min(1, Number(audioLevel))) : 0;
     },
     setPalette(name) { if (HEAD_PALETTES[name]) s.palette = name; },
     /** v2.2.2 "Model Sync": feed the active model's provider color ("#rrggbb"; ""/null = default Amber Gold). Returns true when it changed. */
     setModelColor(hex) {
       const next = hexOrNull(hex);
       if (next === s.modelColor) return false;
-      s.modelColor = next; s.syncPal = modelSyncPalette(next);
+      s.modelColor = next;
+      s.syncPal = modelSyncPalette(next);
       return true;
     },
     /** Live look: { palette, primaryColor, secondaryColor, dotColor, glowColor ("#rrggbb" or ""/null = preset), glowIntensity 0..1.5, breathingWave, modelColor }. */
@@ -1460,14 +1706,23 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
       if ("breathingWave" in c) s.breathingWave = c.breathingWave !== false;
       if ("modelColor" in c) api.setModelColor(c.modelColor);
     },
-    setQuality(q) { if (HEAD_QUALITY[q] && q !== s.quality) { s.quality = q; try { if (res) uploadInstances(); } catch (err) { s.error = String(err && err.message || err); } } },
-    setOccluded(b) { s.occluded = !!b; refresh(); },
+    setQuality(q) {
+      if (HEAD_QUALITY[q] && q !== s.quality) {
+        s.quality = q;
+        try { if (res) uploadInstances(); } catch (err) { s.error = String(err && err.message || err); }
+      }
+    },
+    setOccluded(b) {
+      s.occluded = !!b;
+      refresh();
+    },
     resize(w, h, dpr = 1) {
       const r = Math.max(0.5, Math.min(3, Number(dpr) || 1));
       const nextW = Math.max(1, Math.round((Number(w) || 1) * r));
       const nextH = Math.max(1, Math.round((Number(h) || 1) * r));
       const changed = canvas.width !== nextW || canvas.height !== nextH;
-      s.w = nextW; s.h = nextH;
+      s.w = nextW;
+      s.h = nextH;
       if (!changed) return;
       canvas.width = nextW;
       canvas.height = nextH;
@@ -1480,19 +1735,32 @@ export function createHoneycombHead(canvas, { quality = "medium", palette = "obs
         const t = Number.isFinite(s.lastT) ? Math.max(s.lastT, (now - s.t0) / 1000) : (now - s.t0) / 1000;
         s.lastT = t;
         s.lastFrame = now;
-        try { draw(t); } catch (err) { s.error = String(err && err.message || err); stopLoop(); }
+        try {
+          draw(t);
+        } catch (err) {
+          s.error = String(err && err.message || err);
+          stopLoop();
+        }
       }
     },
-    start() { s.want = true; refresh(); },
-    stop() { s.want = false; stopLoop(); },
+    start() {
+      s.want = true;
+      refresh();
+    },
+    stop() {
+      s.want = false;
+      stopLoop();
+    },
     destroy() {
       if (s.destroyed) return;
-      s.destroyed = true; stopLoop();
+      s.destroyed = true;
+      stopLoop();
       if (typeof canvas.removeEventListener === "function") {
         canvas.removeEventListener("webglcontextlost", onLost, false);
         canvas.removeEventListener("webglcontextrestored", onRestored, false);
       }
-      if (doc && typeof doc.removeEventListener === "function") doc.removeEventListener("visibilitychange", onVisibility);
+      if (doc && typeof doc.removeEventListener === "function")
+        doc.removeEventListener("visibilitychange", onVisibility);
       if (!s.lost) freeResources();
       s.mold = null;
     },
@@ -1527,7 +1795,10 @@ export function loadHeadMold(url = AI_HEAD_MOLD_URL, fetchJson = defaultFetchJso
   const p = Promise.resolve()
     .then(() => fetchJson(url))
     .then((data) => (validateMoldData(data).ok ? data : null), () => null)
-    .then((data) => { if (!data) moldCache.delete(url); return data; });
+    .then((data) => {
+      if (!data) moldCache.delete(url);
+      return data;
+    });
   moldCache.set(url, p);
   return p;
 }
@@ -1537,11 +1808,17 @@ export function loadHeadExprs(url = AI_HEAD_EXPRS_URL, fetchBin = defaultFetchBi
   const p = Promise.resolve()
     .then(() => fetchBin(url))
     .then((buf) => parseExpressionDeltas(buf), () => null)
-    .then((parsed) => { if (!parsed) exprCache.delete(url); return parsed; });
+    .then((parsed) => {
+      if (!parsed) exprCache.delete(url);
+      return parsed;
+    });
   exprCache.set(url, p);
   return p;
 }
-export function clearHeadMoldCache() { moldCache.clear(); exprCache.clear(); }
+export function clearHeadMoldCache() {
+  moldCache.clear();
+  exprCache.clear();
+}
 
 // 2D mode only has four gentle CSS looks; the richer 3D states fold onto them.
 const STATE_2D = Object.freeze({ idle: "idle", waiting: "idle", listening: "thinking", reading: "thinking", thinking: "thinking", working: "working", speaking: "speaking" });
@@ -1606,7 +1883,10 @@ export function createAiHeadBackdrop(containerEl, opts = {}) {
     if (s.img?.style) s.img.style.opacity = "";
   }
   function stop2dAnim() {
-    if (s.anim2dTimer) { clearInterval(s.anim2dTimer); s.anim2dTimer = 0; }
+    if (s.anim2dTimer) {
+      clearInterval(s.anim2dTimer);
+      s.anim2dTimer = 0;
+    }
     cancel2dFade();
     s.expr2dFrame = "neutral";
   }
@@ -1623,7 +1903,10 @@ export function createAiHeadBackdrop(containerEl, opts = {}) {
     if (s.imgBack.style) s.imgBack.style.opacity = "1";
     if (s.img.style) s.img.style.opacity = "0";
     const stepFade = () => {
-      if (s.disposed || s.mode !== "2d" || !s.img || !s.imgBack) { s.fade2dRaf = 0; return; }
+      if (s.disposed || s.mode !== "2d" || !s.img || !s.imgBack) {
+        s.fade2dRaf = 0;
+        return;
+      }
       const u = Math.min(1, (Date.now() - tStart) / dur);
       const ease = u * u * (3 - 2 * u);
       if (u >= 1) {
@@ -1666,7 +1949,8 @@ export function createAiHeadBackdrop(containerEl, opts = {}) {
     const layer = doc.createElement("div");
     layer.className = "hc-head-layer";
     layer.setAttribute("aria-hidden", "true");
-    if (typeof containerEl.prepend === "function") containerEl.prepend(layer); // first child: chat content paints above it
+    if (typeof containerEl.prepend === "function")
+      containerEl.prepend(layer); // first child: chat content paints above it
     else containerEl.appendChild(layer);
     safe(() => containerEl.classList?.add("hc-head-on"));
     s.layer = layer;
@@ -1677,7 +1961,12 @@ export function createAiHeadBackdrop(containerEl, opts = {}) {
     if (!s.layer) return;
     safe(() => s.layer.remove());
     safe(() => containerEl.classList?.remove("hc-head-on"));
-    s.layer = null; s.wrap2d = null; s.img = null; s.imgBack = null; s.canvas = null; s.last2dTone = null;
+    s.layer = null;
+    s.wrap2d = null;
+    s.img = null;
+    s.imgBack = null;
+    s.canvas = null;
+    s.last2dTone = null;
   }
   function syncAttrs() {
     if (!s.layer) return;
@@ -1729,30 +2018,54 @@ export function createAiHeadBackdrop(containerEl, opts = {}) {
   }
   function hideImage() {
     cancel2dFade();
-    if (s.wrap2d) { safe(() => s.wrap2d.remove()); s.wrap2d = null; }
-    if (s.imgBack) { safe(() => s.imgBack.remove()); s.imgBack = null; }
-    if (s.img) { safe(() => s.img.remove()); s.img = null; }
+    if (s.wrap2d) {
+      safe(() => s.wrap2d.remove());
+      s.wrap2d = null;
+    }
+    if (s.imgBack) {
+      safe(() => s.imgBack.remove());
+      s.imgBack = null;
+    }
+    if (s.img) {
+      safe(() => s.img.remove());
+      s.img = null;
+    }
     s.last2dTone = null;
   }
 
   // ---- 3D: size + visibility observers (head stays straight face-on; never tracks mouse cursor)
   function resize() {
     if (!s.head || !s.canvas) return;
-    const w = s.canvas.clientWidth || 0; const h = s.canvas.clientHeight || 0;
+    const w = s.canvas.clientWidth || 0;
+    const h = s.canvas.clientHeight || 0;
     if (w > 0 && h > 0) s.head.resize(w, h, Math.min(2, Number(view?.devicePixelRatio) || 1));
   }
   function teardown3d() {
     s.gen++;
-    if (s.ro) { safe(() => s.ro.disconnect()); s.ro = null; }
-    if (s.io) { safe(() => s.io.disconnect()); s.io = null; }
-    if (s.head) { safe(() => s.head.destroy()); s.head = null; }
-    if (s.canvas) { safe(() => s.canvas.remove()); s.canvas = null; }
+    if (s.ro) {
+      safe(() => s.ro.disconnect());
+      s.ro = null;
+    }
+    if (s.io) {
+      safe(() => s.io.disconnect());
+      s.io = null;
+    }
+    if (s.head) {
+      safe(() => s.head.destroy());
+      s.head = null;
+    }
+    if (s.canvas) {
+      safe(() => s.canvas.remove());
+      s.canvas = null;
+    }
   }
   function fallback(reason) {
     teardown3d();
     s.fallbackReason = reason;
     s.mode = "2d";
-    showImage(); syncAttrs(); start2dAnim();
+    showImage();
+    syncAttrs();
+    start2dAnim();
     safe(() => o.onFallback?.(reason));
   }
   function enter3d() {
@@ -1770,16 +2083,31 @@ export function createAiHeadBackdrop(containerEl, opts = {}) {
       ...look(),
     });
     s.head = head;
-    if (!head.status().webgl2) { fallback(head.status().reason || "no-webgl2"); return; }
+    if (!head.status().webgl2) {
+      fallback(head.status().reason || "no-webgl2");
+      return;
+    }
     head.setState(s.state, { audioLevel: s.audio });
     resize();
     const RO = view?.ResizeObserver || (typeof ResizeObserver === "function" ? ResizeObserver : null);
-    if (RO) safe(() => { s.ro = new RO(() => resize()); s.ro.observe(canvas); });
+    if (RO) safe(() => {
+      s.ro = new RO(() => resize());
+      s.ro.observe(canvas);
+    });
     const IO = view?.IntersectionObserver || (typeof IntersectionObserver === "function" ? IntersectionObserver : null);
-    if (IO) safe(() => { s.io = new IO((entries) => { const en = entries[entries.length - 1]; s.head?.setOccluded(!(en && en.isIntersecting)); }); s.io.observe(s.layer); });
+    if (IO) safe(() => {
+      s.io = new IO((entries) => {
+        const en = entries[entries.length - 1];
+        s.head?.setOccluded(!(en && en.isIntersecting));
+      });
+      s.io.observe(s.layer);
+    });
     loadHeadMold(o.moldUrl || AI_HEAD_MOLD_URL, o.fetchJson || defaultFetchJson).then((data) => {
       if (gen !== s.gen || s.disposed || s.head !== head) return;
-      if (!data || !head.loadMold(data)) { fallback("mold-unavailable"); return; }
+      if (!data || !head.loadMold(data)) {
+        fallback("mold-unavailable");
+        return;
+      }
       hideImage();
       // Load real rigged facial expression deltas (lip-sync, blink, wink, smile, lip-bite) asynchronously
       loadHeadExprs(o.exprUrl || AI_HEAD_EXPRS_URL, o.fetchBin || defaultFetchBin).then((exprs) => {
@@ -1794,24 +2122,40 @@ export function createAiHeadBackdrop(containerEl, opts = {}) {
     const m = AI_HEAD_MODES.includes(mode) ? mode : "off";
     // same mode already showing -> nothing to do; a "3d" request that fell back to "2d" is retried cleanly
     if (m === s.requested && m === s.mode) return s.mode;
-    s.requested = m; s.fallbackReason = null;
+    s.requested = m;
+    s.fallbackReason = null;
     try {
       teardown3d();
       stop2dAnim();
-      if (m === "off") { s.mode = "off"; removeLayer(); return s.mode; }
+      if (m === "off") {
+        s.mode = "off";
+        removeLayer();
+        return s.mode;
+      }
       s.mode = m;
-      if (m === "2d") { showImage(); syncAttrs(); start2dAnim(); return s.mode; }
+      if (m === "2d") {
+        showImage();
+        syncAttrs();
+        start2dAnim();
+        return s.mode;
+      }
       syncAttrs();
       enter3d();
     } catch (err) {
-      try { fallback(String(err && err.message || err)); } catch { s.mode = "off"; removeLayer(); }
+      try {
+        fallback(String(err && err.message || err));
+      } catch {
+        s.mode = "off";
+        removeLayer();
+      }
     }
     return s.mode;
   }
 
   function applyLook() {
     safe(() => s.head?.setConfig(look()));
-    syncImage(); syncAttrs();
+    syncImage();
+    syncAttrs();
   }
 
   const api = {
@@ -1888,8 +2232,11 @@ export function createAiHeadBackdrop(containerEl, opts = {}) {
     dispose() {
       if (s.disposed) return;
       clearTimeout(s.pulseTimer);
-      teardown3d(); stop2dAnim(); removeLayer();
-      s.disposed = true; s.mode = "off";
+      teardown3d();
+      stop2dAnim();
+      removeLayer();
+      s.disposed = true;
+      s.mode = "off";
     },
   };
   if (usable && o.mode) setMode(o.mode);

@@ -99,7 +99,8 @@ export function importRootLists(homeDir = os.homedir(), extraDirs = {}, { projec
   for (const s of IMPORT_SOURCES) {
     const list = [base[s]];
     const extra = cleanImportDir(extraDirs?.[s]);
-    if (extra && !list.some((d) => path.resolve(d).toLowerCase() === path.resolve(extra).toLowerCase())) list.push(extra);
+    if (extra && !list.some((d) => path.resolve(d).toLowerCase() === path.resolve(extra).toLowerCase()))
+      list.push(extra);
     out[s] = list;
   }
   Object.assign(out, extraImportRoots(homeDir, { projectDirs })); // v2.4 Wave C3
@@ -140,21 +141,37 @@ export async function* streamLines(file, { zstd = ZSTD_SUPPORTED, maxLine = LINE
     input.pipe(src);
   }
   const dec = new StringDecoder("utf8");
-  let buf = ""; let skipping = false; let first = true;
-  const done = (s) => { if (first) { first = false; if (s.charCodeAt(0) === 0xfeff) s = s.slice(1); } return s.endsWith("\r") ? s.slice(0, -1) : s; };
+  let buf = "";
+  let skipping = false;
+  let first = true;
+  const done = (s) => {
+    if (first) {
+      first = false;
+      if (s.charCodeAt(0) === 0xfeff) s = s.slice(1);
+    }
+    return s.endsWith("\r") ? s.slice(0, -1) : s;
+  };
   /** Complete lines of one decoded piece (the unterminated rest stays in buf unless it is already over the cap). */
   const split = (s) => {
-    const out = []; let at = 0;
+    const out = [];
+    let at = 0;
     while (at < s.length) {
       const nl = s.indexOf("\n", at);
       const end = nl < 0 ? s.length : nl;
       if (!skipping) {
-        if (buf.length + (end - at) > cap) { skipping = true; buf = ""; } // oversized: drop it, keep streaming
+        if (buf.length + (end - at) > cap) {
+          skipping = true;
+          buf = "";
+        } // oversized: drop it, keep streaming
         else buf = buf ? buf + s.slice(at, end) : s.slice(at, end);
       }
       if (nl < 0) break;
-      if (skipping) { skipping = false; first = false; } else out.push(done(buf));
-      buf = ""; at = nl + 1;
+      if (skipping) {
+        skipping = false;
+        first = false;
+      } else out.push(done(buf));
+      buf = "";
+      at = nl + 1;
     }
     return out;
   };
@@ -163,7 +180,8 @@ export async function* streamLines(file, { zstd = ZSTD_SUPPORTED, maxLine = LINE
     for (const line of split(dec.end())) yield line;
     if (!skipping && buf) yield done(buf);
   } finally {
-    input.destroy(); if (src !== input) src.destroy();
+    input.destroy();
+    if (src !== input) src.destroy();
   }
 }
 
@@ -184,12 +202,26 @@ export async function readHead(file, bytes = 64 * 1024, { zstd = ZSTD_SUPPORTED,
   }
   if (!zstd || !ZSTD_SUPPORTED) return "";
   return new Promise((resolve) => {
-    const chunks = []; let n = 0; let done = false;
+    const chunks = [];
+    let n = 0;
+    let done = false;
     const input = fs.createReadStream(file);
     const dec = zlib.createZstdDecompress();
-    const finish = () => { if (done) return; done = true; input.destroy(); dec.destroy(); resolve(Buffer.concat(chunks).subarray(0, bytes).toString("utf8")); };
-    dec.on("data", (c) => { chunks.push(c); n += c.length; if (n >= bytes) finish(); });
-    dec.on("end", finish); dec.on("error", finish); input.on("error", finish);
+    const finish = () => {
+      if (done) return;
+      done = true;
+      input.destroy();
+      dec.destroy();
+      resolve(Buffer.concat(chunks).subarray(0, bytes).toString("utf8"));
+    };
+    dec.on("data", (c) => {
+      chunks.push(c);
+      n += c.length;
+      if (n >= bytes) finish();
+    });
+    dec.on("end", finish);
+    dec.on("error", finish);
+    input.on("error", finish);
     input.pipe(dec);
   });
 }
@@ -211,9 +243,15 @@ async function readTail(file, bytes = 256 * 1024) {
 // v1.2.26 audit R2: a UTF-8 BOM ahead of the first record (head reads, session_index.jsonl) made JSON.parse throw, so the
 // record was silently lost - for Codex that is session_meta (cwd -> project) and for Claude the opening user turn.
 const parseJsonLine = (line) => { try { const s = typeof line === "string" && line.charCodeAt(0) === 0xfeff ? line.slice(1) : line; const j = JSON.parse(s); return j && typeof j === "object" ? j : null; } catch { return null; } };
-const completeLines = (text) => { const i = text.lastIndexOf("\n"); return (i < 0 ? [] : text.slice(0, i).split("\n")); };
+const completeLines = (text) => {
+  const i = text.lastIndexOf("\n");
+  return (i < 0 ? [] : text.slice(0, i).split("\n"));
+};
 const jsonStr = (s) => { try { return JSON.parse(`"${s}"`); } catch { return s; } };
-const firstField = (text, key) => { const m = new RegExp(`"${key}":"((?:[^"\\\\]|\\\\.)*)"`).exec(text); return m ? jsonStr(m[1]) : null; };
+const firstField = (text, key) => {
+  const m = new RegExp(`"${key}":"((?:[^"\\\\]|\\\\.)*)"`).exec(text);
+  return m ? jsonStr(m[1]) : null;
+};
 
 // ---------------------------------------------------------------- content helpers
 
@@ -233,7 +271,10 @@ export function contentText(c) {
   return "";
 }
 
-export const tsOf = (v) => { const n = typeof v === "number" ? (v < 1e12 ? v * 1000 : v) : Date.parse(v || ""); return Number.isFinite(n) && n > 0 ? n : null; };
+export const tsOf = (v) => {
+  const n = typeof v === "number" ? (v < 1e12 ? v * 1000 : v) : Date.parse(v || "");
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
 /** User turns that are tool / harness noise, never something the person typed. */
 export const SYSTEMISH = /^\s*<(?:environment_context|user_instructions|command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat|system-reminder|user-prompt-submit-hook|turn_aborted|external_browser_tabs|external_codex_apps_[\w-]*|task-notification|scheduled-task|permissions instructions)[\s>]|^\s*# AGENTS\.md (?:instructions|in\b)|^Caveat: The messages below were generated|^\[Request interrupted by user/;
 // ---------------------------------------------------------------- v1.2.15 Hivemind's own CLI runs (never imported)
@@ -290,7 +331,10 @@ const SUMMARY_KEYS = ["toolSummary", "description", "CommandLine", "command", "c
 /** One-line summary of a tool call's arguments (object or JSON string). */
 export function argSummary(args) {
   let a = args;
-  if (typeof a === "string") { const j = parseJsonLine(a); if (j) a = j; else return clip(a); }
+  if (typeof a === "string") {
+    const j = parseJsonLine(a);
+    if (j) a = j; else return clip(a);
+  }
   if (!a || typeof a !== "object") return "";
   for (const k of SUMMARY_KEYS) {
     const v = a[k];
@@ -315,10 +359,12 @@ const IMAGE_EXT = Object.freeze({ "image/png": "png", "image/jpeg": "jpg", "imag
 /** Real image type from the file's magic bytes (PNG / JPEG / GIF / WebP), else null. Declared types are never trusted. */
 export function imageMagicType(buf) {
   if (!buf || buf.length < 4) return null;
-  if (buf.length >= 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
+  if (buf.length >= 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])))
+    return "image/png";
   if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "image/jpeg";
   if (buf.length >= 6 && /^GIF8[79]a$/.test(buf.toString("latin1", 0, 6))) return "image/gif";
-  if (buf.length >= 12 && buf.toString("latin1", 0, 4) === "RIFF" && buf.toString("latin1", 8, 12) === "WEBP") return "image/webp";
+  if (buf.length >= 12 && buf.toString("latin1", 0, 4) === "RIFF" && buf.toString("latin1", 8, 12) === "WEBP")
+    return "image/webp";
   return null;
 }
 /** "data:image/png;base64,AAAA" -> the base64 body ("" when it is not a base64 image data URL). */
@@ -353,7 +399,12 @@ export function saveImportedImage(attachmentsDir, b64, { name = "Image" } = {}) 
       fs.mkdirSync(attachmentsDir, { recursive: true });
       const tmp = `${full}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
       fs.writeFileSync(tmp, buf);
-      try { fs.renameSync(tmp, full); } catch (e) { try { fs.unlinkSync(tmp); } catch { /* ignore */ } if (!safeStat(full)?.isFile()) throw e; }
+      try {
+        fs.renameSync(tmp, full);
+      } catch (e) {
+        try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+        if (!safeStat(full)?.isFile()) throw e;
+      }
     } catch { return null; }
   } else {
     // v2.4.3 (DAT-10): a reused content-addressed imp_<hash> file is touched so attachment GC sees it as fresh
@@ -370,17 +421,27 @@ export function saveImportedImage(attachmentsDir, b64, { name = "Image" } = {}) 
 export const PENDING_IMAGE_RAM_MAX = 32 * 1024 * 1024;
 export const pendingImage = (b64, name, keep) => ({ kind: "image", path: null, name, ...(keep && typeof b64 === "string" && b64 && b64.length <= IMPORT_IMAGE_B64_MAX ? { _img: b64 } : {}) });
 
-const splitLines = (s) => { const t = String(s ?? "").replace(/\r\n?/g, "\n"); if (!t) return []; const l = t.split("\n"); if (l[l.length - 1] === "") l.pop(); return l; };
+const splitLines = (s) => {
+  const t = String(s ?? "").replace(/\r\n?/g, "\n");
+  if (!t) return [];
+  const l = t.split("\n");
+  if (l[l.length - 1] === "") l.pop();
+  return l;
+};
 /** Line counts of a text replacement (common leading / trailing lines are unchanged): { added, removed }. */
 export function diffCounts(before, after) {
-  const a = splitLines(before); const b = splitLines(after);
-  let p = 0; while (p < a.length && p < b.length && a[p] === b[p]) p++;
-  let s = 0; while (s < a.length - p && s < b.length - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+  const a = splitLines(before);
+  const b = splitLines(after);
+  let p = 0;
+  while (p < a.length && p < b.length && a[p] === b[p]) p++;
+  let s = 0;
+  while (s < a.length - p && s < b.length - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
   return { added: b.length - p - s, removed: a.length - p - s };
 }
 /** +/- line counts of a unified diff / apply_patch body (file headers excluded). */
 export function patchCounts(text) {
-  let added = 0; let removed = 0;
+  let added = 0;
+  let removed = 0;
   for (const l of splitLines(text)) {
     if (l.startsWith("+++") || l.startsWith("---") || l.startsWith("***")) continue;
     if (l.startsWith("+")) added++; else if (l.startsWith("-")) removed++;
@@ -389,8 +450,12 @@ export function patchCounts(text) {
 }
 /** Claude Code structuredPatch hunks ([{ lines: ["+x", "-y", " z"] }]) -> { added, removed }. */
 export function structuredPatchCounts(hunks) {
-  let added = 0; let removed = 0;
-  for (const h of Array.isArray(hunks) ? hunks : []) for (const l of Array.isArray(h?.lines) ? h.lines : []) { if (typeof l !== "string") continue; if (l.startsWith("+")) added++; else if (l.startsWith("-")) removed++; }
+  let added = 0;
+  let removed = 0;
+  for (const h of Array.isArray(hunks) ? hunks : []) for (const l of Array.isArray(h?.lines) ? h.lines : []) {
+    if (typeof l !== "string") continue;
+    if (l.startsWith("+")) added++; else if (l.startsWith("-")) removed++;
+  }
   return { added, removed };
 }
 const baseNameOf = (p) => String(p || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || String(p || "");
@@ -404,10 +469,18 @@ export const CLAUDE_FILE_TOOLS = Object.freeze(["Write", "Edit", "MultiEdit", "N
 export function claudeFileChange(name, input) {
   const a = input && typeof input === "object" ? input : {};
   if (name === "Write") return mkChange(a.file_path, "created", splitLines(a.content).length, 0);
-  if (name === "Edit") { const d = diffCounts(a.old_string, a.new_string); return mkChange(a.file_path, "edited", d.added, d.removed); }
+  if (name === "Edit") {
+    const d = diffCounts(a.old_string, a.new_string);
+    return mkChange(a.file_path, "edited", d.added, d.removed);
+  }
   if (name === "MultiEdit") {
-    let added = 0; let removed = 0;
-    for (const e of Array.isArray(a.edits) ? a.edits.slice(0, 500) : []) { const d = diffCounts(e?.old_string, e?.new_string); added += d.added; removed += d.removed; }
+    let added = 0;
+    let removed = 0;
+    for (const e of Array.isArray(a.edits) ? a.edits.slice(0, 500) : []) {
+      const d = diffCounts(e?.old_string, e?.new_string);
+      added += d.added;
+      removed += d.removed;
+    }
     return mkChange(a.file_path, "edited", added, removed);
   }
   if (name === "NotebookEdit") {
@@ -420,20 +493,36 @@ export function claudeFileChange(name, input) {
 /** Refine a Claude file change from its tool result (toolUseResult: type create / update + structuredPatch hunks). */
 function refineClaudeChange(fc, r) {
   if (!fc || !r || typeof r !== "object") return;
-  if (r.type === "create") fc.action = "created"; else if (r.type === "update" || typeof r.oldString === "string") fc.action = "edited";
-  if (Array.isArray(r.structuredPatch) && r.structuredPatch.length) Object.assign(fc, structuredPatchCounts(r.structuredPatch));
-  else if (r.type === "create" && typeof r.content === "string") { fc.added = splitLines(r.content).length; fc.removed = 0; }
+  if (r.type === "create") fc.action = "created";
+  else if (r.type === "update" || typeof r.oldString === "string") fc.action = "edited";
+  if (Array.isArray(r.structuredPatch) && r.structuredPatch.length)
+    Object.assign(fc, structuredPatchCounts(r.structuredPatch));
+  else if (r.type === "create" && typeof r.content === "string") {
+    fc.added = splitLines(r.content).length;
+    fc.removed = 0;
+  }
 }
 /** Codex apply_patch body -> [{ path, name, action, added, removed }] per "*** Add / Update / Delete File:" section. */
 export function applyPatchChanges(input) {
-  const out = []; let cur = null; let curLines = [];
+  const out = [];
+  let cur = null;
+  let curLines = [];
   const done = () => {
-    if (cur) { const d = cur.action === "deleted" ? { added: 0, removed: 0 } : patchCounts(curLines.join("\n")); const c = mkChange(cur.path, cur.action, d.added, d.removed); if (c) out.push(c); }
-    cur = null; curLines = [];
+    if (cur) {
+      const d = cur.action === "deleted" ? { added: 0, removed: 0 } : patchCounts(curLines.join("\n"));
+      const c = mkChange(cur.path, cur.action, d.added, d.removed);
+      if (c) out.push(c);
+    }
+    cur = null;
+    curLines = [];
   };
   for (const l of splitLines(input)) {
     const m = /^\*\*\* (Add|Update|Delete) File: (.+)$/.exec(l);
-    if (m) { done(); cur = { path: m[2].trim(), action: m[1] === "Add" ? "created" : m[1] === "Delete" ? "deleted" : "edited" }; continue; }
+    if (m) {
+      done();
+      cur = { path: m[2].trim(), action: m[1] === "Add" ? "created" : m[1] === "Delete" ? "deleted" : "edited" };
+      continue;
+    }
     if (/^\*\*\* (?:Begin|End) Patch|^\*\*\* Move to:/.test(l)) continue;
     if (cur) curLines.push(l);
   }
@@ -447,7 +536,10 @@ export function codexItemChanges(changes) {
     let c = null;
     if (v?.type === "add") c = mkChange(p, "created", splitLines(v.content).length, 0);
     else if (v?.type === "delete") c = mkChange(p, "deleted", 0, splitLines(v.content).length);
-    else { const d = patchCounts(v?.unified_diff || ""); c = mkChange(typeof v?.move_path === "string" && v.move_path ? v.move_path : p, "edited", d.added, d.removed); }
+    else {
+      const d = patchCounts(v?.unified_diff || "");
+      c = mkChange(typeof v?.move_path === "string" && v.move_path ? v.move_path : p, "edited", d.added, d.removed);
+    }
     if (c) out.push(c);
   }
   return out;
@@ -459,8 +551,12 @@ export function mergeFileChanges(list) {
     if (!c) continue;
     const k = c.path.replace(/\\/g, "/").toLowerCase();
     const prev = by.get(k);
-    if (!prev) { by.set(k, { path: c.path, name: c.name, action: c.action, added: c.added, removed: c.removed }); continue; }
-    prev.added += c.added; prev.removed += c.removed;
+    if (!prev) {
+      by.set(k, { path: c.path, name: c.name, action: c.action, added: c.added, removed: c.removed });
+      continue;
+    }
+    prev.added += c.added;
+    prev.removed += c.removed;
     if (c.action === "deleted") prev.action = "deleted"; else if (prev.action === "deleted") prev.action = c.action;
   }
   return [...by.values()].slice(0, 50);
@@ -496,14 +592,30 @@ class Turns {
    * saved when the chat is finished (null = placeholders only, e.g. while listing).
    */
   constructor(max = MAX_MESSAGES, { narrate = false, attachmentsDir = null, imageBudget = null } = {}) {
-    this.max = Math.max(1, max); this.msgs = []; this.dropped = 0; this.total = 0;
-    this.lastAt = null; this.turnStart = null; this.pending = []; this.byId = new Map(); this.queue = [];
-    this.turnHasAssistant = false; this.firstUser = null;
-    this.narrate = Boolean(narrate); this.attachmentsDir = attachmentsDir || null;
-    this.textBuf = []; this.turnNotes = []; this.noteSrc = new Map(); this.turnFiles = []; this.fileById = new Map();
+    this.max = Math.max(1, max);
+    this.msgs = [];
+    this.dropped = 0;
+    this.total = 0;
+    this.lastAt = null;
+    this.turnStart = null;
+    this.pending = [];
+    this.byId = new Map();
+    this.queue = [];
+    this.turnHasAssistant = false;
+    this.firstUser = null;
+    this.narrate = Boolean(narrate);
+    this.attachmentsDir = attachmentsDir || null;
+    this.textBuf = [];
+    this.turnNotes = [];
+    this.noteSrc = new Map();
+    this.turnFiles = [];
+    this.fileById = new Map();
     // v1.2.15: inside a Hivemind-internal turn (its prompt and everything the CLI answered to it are dropped)
-    this.skipTurn = false; this.internal = 0; this.realUsers = 0;
-    this.imgBudget = imageBudget && typeof imageBudget === "object" ? imageBudget : { left: PENDING_IMAGE_RAM_MAX }; this.imgDropped = 0;
+    this.skipTurn = false;
+    this.internal = 0;
+    this.realUsers = 0;
+    this.imgBudget = imageBudget && typeof imageBudget === "object" ? imageBudget : { left: PENDING_IMAGE_RAM_MAX };
+    this.imgDropped = 0;
   }
   get keepImages() { return Boolean(this.attachmentsDir); }
   touch(at) { if (at && (!this.lastAt || at > this.lastAt)) this.lastAt = at; }
@@ -517,7 +629,8 @@ class Turns {
   addStep(step, id = null) {
     if (!step || this.skipTurn) return null;
     // v1.2.7: text written before this work step was progress narration -> note steps, ahead of the step itself
-    if (this.narrate && this.textBuf.length && step.kind !== "thinking" && step.kind !== "note" && !BOOKKEEPING_TOOL.test(step.name || "")) this.narrationToNotes();
+    if (this.narrate && this.textBuf.length && step.kind !== "thinking" && step.kind !== "note" && !BOOKKEEPING_TOOL.test(step.name || ""))
+      this.narrationToNotes();
     if (this.pending.length < STEP_MAX) this.pending.push(step); else this.pendingMore = (this.pendingMore || 0) + 1;
     if (id) this.byId.set(id, step);
     if (step.kind !== "thinking" && step.kind !== "note") this.queue.push(step); // only tool calls get a result line
@@ -536,11 +649,17 @@ class Turns {
   }
   /** Buffered text that no work step followed is the real reply. A turn that only narrated keeps its last note as reply. */
   commitText() {
-    if (this.textBuf.length) { const buf = this.textBuf; this.textBuf = []; for (const { t, at } of buf) this.emit(t, at); return; }
+    if (this.textBuf.length) {
+      const buf = this.textBuf;
+      this.textBuf = [];
+      for (const { t, at } of buf) this.emit(t, at);
+      return;
+    }
     if (!this.turnHasAssistant && this.turnNotes.length) {
       const note = this.turnNotes.pop();
       const src = this.noteSrc.get(note);
-      const i = this.pending.indexOf(note); if (i >= 0) this.pending.splice(i, 1);
+      const i = this.pending.indexOf(note);
+      if (i >= 0) this.pending.splice(i, 1);
       if (src) this.emit(src.t, src.at);
     }
   }
@@ -554,7 +673,11 @@ class Turns {
   resolveFile(id, ok, result = null) {
     const c = id ? this.fileById.get(id) : null;
     if (!c) return;
-    if (!ok) { const i = this.turnFiles.indexOf(c); if (i >= 0) this.turnFiles.splice(i, 1); return; }
+    if (!ok) {
+      const i = this.turnFiles.indexOf(c);
+      if (i >= 0) this.turnFiles.splice(i, 1);
+      return;
+    }
     refineClaudeChange(c, result);
   }
   /** End of a turn: commit the reply, then hang the turn's merged file changes on it. */
@@ -564,18 +687,30 @@ class Turns {
       const events = this.turnFiles.filter((c) => c.origin === "event"); // Codex reports a patch twice: prefer its FileChange item
       const files = mergeFileChanges(events.length ? events : this.turnFiles);
       const last = this.msgs[this.msgs.length - 1];
-      if (files.length && last && last.role === "assistant" && this.turnHasAssistant) last.fileChanges = mergeFileChanges([...(last.fileChanges || []), ...files]);
+      if (files.length && last && last.role === "assistant" && this.turnHasAssistant)
+        last.fileChanges = mergeFileChanges([...(last.fileChanges || []), ...files]);
     }
-    this.turnFiles = []; this.fileById.clear(); this.turnNotes = []; this.noteSrc.clear();
+    this.turnFiles = [];
+    this.fileById.clear();
+    this.turnNotes = [];
+    this.noteSrc.clear();
   }
-  resolve(id, ok) { const s = this.byId.get(id); if (s) s.status = ok ? "done" : "error"; }
-  resolveNext(status) { const s = this.queue.shift(); if (s) s.status = status; }
+  resolve(id, ok) {
+    const s = this.byId.get(id);
+    if (s) s.status = ok ? "done" : "error";
+  }
+  resolveNext(status) {
+    const s = this.queue.shift();
+    if (s) s.status = status;
+  }
   /** Pending steps with no reply text yet join the turn's last assistant message (if any). */
   flushPending() {
     if (!this.pending.length) return;
     const last = this.msgs[this.msgs.length - 1];
-    if (last && last.role === "assistant" && this.turnHasAssistant) last.steps = [...(last.steps || []), ...this.pending].slice(0, STEP_MAX);
-    this.pending = []; this.pendingMore = 0;
+    if (last && last.role === "assistant" && this.turnHasAssistant)
+      last.steps = [...(last.steps || []), ...this.pending].slice(0, STEP_MAX);
+    this.pending = [];
+    this.pendingMore = 0;
   }
   user(raw, at, extraAttachments = []) {
     const { text, attachments } = cleanUserTurn(raw);
@@ -589,30 +724,48 @@ class Turns {
     this.flushPending();
     // v1.2.15: a Hivemind-internal prompt starts a skipped turn (no user message, no reply, no steps)
     if (isHivemindInternalPrompt(text) || isHivemindInternalPrompt(raw)) {
-      this.skipTurn = true; this.internal++; this.turnHasAssistant = false; this.textBuf = []; this.pending = []; this.pendingMore = 0;
-      this.byId.clear(); this.queue = [];
+      this.skipTurn = true;
+      this.internal++;
+      this.turnHasAssistant = false;
+      this.textBuf = [];
+      this.pending = [];
+      this.pendingMore = 0;
+      this.byId.clear();
+      this.queue = [];
       return false;
     }
-    this.skipTurn = false; this.realUsers++;
+    this.skipTurn = false;
+    this.realUsers++;
     this.touch(at);
     const m = { role: "user", text: capText(text), at: at || null };
     if (atts.length) {
       m.attachments = atts.slice(0, 20);
       for (const a of m.attachments) { // R2-M15: the aggregate pending-image RAM cap
         if (typeof a?._img !== "string") continue;
-        if (a._img.length > this.imgBudget.left) { delete a._img; this.imgDropped++; } else this.imgBudget.left -= a._img.length;
+        if (a._img.length > this.imgBudget.left) {
+          delete a._img;
+          this.imgDropped++;
+        } else this.imgBudget.left -= a._img.length;
       }
     }
-    this.msgs.push(m); this.total++;
+    this.msgs.push(m);
+    this.total++;
     if (this.firstUser == null && text) this.firstUser = text;
-    this.turnStart = at || null; this.turnHasAssistant = false; this.byId.clear(); this.queue = [];
+    this.turnStart = at || null;
+    this.turnHasAssistant = false;
+    this.byId.clear();
+    this.queue = [];
     this.trim();
     return true;
   }
   assistant(raw, at) {
     const t = String(raw ?? "").trim();
     if (!t || this.skipTurn) return false;
-    if (this.narrate) { this.touch(at); this.textBuf.push({ t, at }); return true; } // decided at the next step / turn end
+    if (this.narrate) {
+      this.touch(at);
+      this.textBuf.push({ t, at });
+      return true;
+    } // decided at the next step / turn end
     return this.emit(t, at);
   }
   emit(raw, at) {
@@ -620,7 +773,12 @@ class Turns {
     const { text: t, visualizations: viz } = extractVisualizations(String(raw ?? "").trim());
     if (!t && !viz.length) return false;
     // v1.2.15: a raw Queen Bee protocol reply is never a visible turn (Hivemind already shows the parsed reply)
-    if (this.skipTurn || isHivemindProtocolReply(t)) { if (!this.skipTurn) this.internal++; this.pending = []; this.pendingMore = 0; return false; }
+    if (this.skipTurn || isHivemindProtocolReply(t)) {
+      if (!this.skipTurn) this.internal++;
+      this.pending = [];
+      this.pendingMore = 0;
+      return false;
+    }
     this.touch(at);
     const last = this.msgs[this.msgs.length - 1];
     let cur;
@@ -632,13 +790,16 @@ class Turns {
     } else {
       cur = { role: "assistant", text: capText(t), at: at || null };
       if (this.pending.length) cur.steps = this.pending.slice(0, STEP_MAX);
-      this.msgs.push(cur); this.total++; this.turnHasAssistant = true;
+      this.msgs.push(cur);
+      this.total++;
+      this.turnHasAssistant = true;
     }
     if (viz.length) {
       const seen = new Set((cur.visualizations || []).map((v) => v.path.toLowerCase()));
       cur.visualizations = [...(cur.visualizations || []), ...viz.filter((v) => !seen.has(v.path.toLowerCase()))].slice(0, 12);
     }
-    this.pending = []; this.pendingMore = 0;
+    this.pending = [];
+    this.pendingMore = 0;
     if (at && this.turnStart && at >= this.turnStart && !cur.durationFixed) cur.durationMs = at - this.turnStart;
     this.trim();
     return true;
@@ -648,16 +809,23 @@ class Turns {
     if (this.narrate) this.commitText();
     const n = Number(ms);
     const last = this.msgs[this.msgs.length - 1];
-    if (Number.isFinite(n) && n > 0 && last && last.role === "assistant" && this.turnHasAssistant) { last.durationMs = Math.round(n); last.durationFixed = true; }
+    if (Number.isFinite(n) && n > 0 && last && last.role === "assistant" && this.turnHasAssistant) {
+      last.durationMs = Math.round(n);
+      last.durationFixed = true;
+    }
   }
   finish() {
     this.closeTurn();
     this.flushPending();
     let msgs = this.msgs;
     let dropped = this.dropped;
-    if (msgs.length > this.max) { dropped += msgs.length - this.max; msgs = msgs.slice(-this.max); }
+    if (msgs.length > this.max) {
+      dropped += msgs.length - this.max;
+      msgs = msgs.slice(-this.max);
+    }
     msgs = msgs.map(({ durationFixed, ...m }) => this.finishMessage(m));
-    if (dropped > 0) msgs = [{ role: "system", text: OMITTED_NOTICE(this.max), at: msgs[0]?.at || null, omitted: dropped }, ...msgs];
+    if (dropped > 0)
+      msgs = [{ role: "system", text: OMITTED_NOTICE(this.max), at: msgs[0]?.at || null, omitted: dropped }, ...msgs];
     // v1.2.15 hivemindInternal: how many Hivemind-internal turns were dropped; hivemindOnly: nothing else was left
     return { messages: msgs, total: this.total, truncated: dropped > 0, lastAt: this.lastAt, firstUser: this.firstUser, hivemindInternal: this.internal, hivemindOnly: this.internal > 0 && this.realUsers === 0, imagesOverBudget: this.imgDropped };
   }
@@ -684,16 +852,26 @@ class Turns {
 
 /** Claude Code: <home>/.claude/projects/<slug>/<sessionId>.jsonl */
 function claudeHandler(stem, max, { attachmentsDir = null } = {}) {
-  const T = new Turns(max, { narrate: true, attachmentsDir }); let sid = null; let cwd = null; let customTitle = null;
+  const T = new Turns(max, { narrate: true, attachmentsDir });
+  let sid = null;
+  let cwd = null;
+  let customTitle = null;
   return {
     T,
     wants: (line) => !line.startsWith('{"type":"api-request') && (line.includes('"type":"user"') || line.includes('"type":"assistant"') || line.includes('"custom-title"') || line.includes('"turn_duration"')),
     feed(j) {
-      if (j.type === "custom-title" && typeof j.customTitle === "string" && j.customTitle.trim()) { customTitle = j.customTitle.trim(); return; }
-      if (j.type === "system" && j.subtype === "turn_duration") { T.turnDuration(j.durationMs); return; }
+      if (j.type === "custom-title" && typeof j.customTitle === "string" && j.customTitle.trim()) {
+        customTitle = j.customTitle.trim();
+        return;
+      }
+      if (j.type === "system" && j.subtype === "turn_duration") {
+        T.turnDuration(j.durationMs);
+        return;
+      }
       if (typeof j.sessionId === "string" && !sid) sid = j.sessionId;
       if (typeof j.cwd === "string" && !cwd) cwd = j.cwd;
-      if ((j.type !== "user" && j.type !== "assistant") || j.isMeta || j.isSidechain || j.isCompactSummary || j.isVisibleInTranscriptOnly) return;
+      if ((j.type !== "user" && j.type !== "assistant") || j.isMeta || j.isSidechain || j.isCompactSummary || j.isVisibleInTranscriptOnly)
+        return;
       const at = tsOf(j.timestamp);
       const c = j.message?.content;
       if (j.type === "user") {
@@ -712,7 +890,10 @@ function claudeHandler(stem, max, { attachmentsDir = null } = {}) {
           if (b.type === "tool_use") {
             const name = String(b.name || "tool");
             const step = mkStep(name, argSummary(b.input));
-            if (/^(task|agent)$/i.test(name) && b.input && typeof b.input === "object") { step.kind = "agent"; step.summary = clip([b.input.subagent_type, b.input.description].filter(Boolean).join(": ") || step.summary); }
+            if (/^(task|agent)$/i.test(name) && b.input && typeof b.input === "object") {
+              step.kind = "agent";
+              step.summary = clip([b.input.subagent_type, b.input.description].filter(Boolean).join(": ") || step.summary);
+            }
             T.addStep(step, b.id);
             if (CLAUDE_FILE_TOOLS.includes(name)) T.fileChange(claudeFileChange(name, b.input), b.id);
           } else if (b.type === "thinking") {
@@ -736,14 +917,16 @@ function claudeHandler(stem, max, { attachmentsDir = null } = {}) {
  * `<image name=[Image #1] path="...">` wrapper (whose own lines are dropped from the text). */
 function codexUserParts(content, keep) {
   const parts = Array.isArray(content) ? content : [];
-  const images = []; let lastName = null;
+  const images = [];
+  let lastName = null;
   for (const b of parts) {
     if (b && typeof b === "object" && typeof b.text === "string") {
       const m = /<image\b[^>]*?\bpath="([^"]{1,2048})"/.exec(b.text);
       if (m) lastName = baseNameOf(m[1]);
     } else if (b?.type === "input_image") {
       const url = typeof b.image_url === "string" ? b.image_url : b.image_url?.url;
-      images.push(pendingImage(dataUrlBase64(url), lastName || `Image ${images.length + 1}`, keep)); lastName = null;
+      images.push(pendingImage(dataUrlBase64(url), lastName || `Image ${images.length + 1}`, keep));
+      lastName = null;
     }
   }
   const text = contentText(content).split("\n").filter((l) => !/^\s*<image\b[^>\n]*>\s*$|^\s*<\/image>\s*$/.test(l)).join("\n");
@@ -753,22 +936,44 @@ function codexUserParts(content, keep) {
 function codexHandler(stem, max, { attachmentsDir = null } = {}) {
   // Two views of the same log: response_item messages (preferred) and event_msg items (fallback for logs without them).
   const imageBudget = { left: PENDING_IMAGE_RAM_MAX }; // R2-M15: both views share ONE aggregate image budget
-  const R = new Turns(max, { attachmentsDir, imageBudget }); const E = new Turns(max, { attachmentsDir, imageBudget });
-  let id = null; let cwd = null; let rNotes = []; let eNotes = [];
-  const endTurn = (T, notes, at) => { if (!T.turnHasAssistant && notes.length) T.assistant(notes[notes.length - 1], at); notes.length = 0; };
-  const both = (fn) => { fn(R); fn(E); };
+  const R = new Turns(max, { attachmentsDir, imageBudget });
+  const E = new Turns(max, { attachmentsDir, imageBudget });
+  let id = null;
+  let cwd = null;
+  let rNotes = [];
+  let eNotes = [];
+  const endTurn = (T, notes, at) => {
+    if (!T.turnHasAssistant && notes.length) T.assistant(notes[notes.length - 1], at);
+    notes.length = 0;
+  };
+  const both = (fn) => {
+    fn(R);
+    fn(E);
+  };
   return {
     T: R,
     wants: (line) => line.includes('"type":"response_item"') || line.includes('"type":"event_msg"') || line.includes('"type":"session_meta"') || (!line.includes('"type":"') && line.includes('"role":')) || line.includes('"role":"user"') || line.includes('"role":"assistant"'),
     feed(j) {
       const at = tsOf(j.timestamp);
       const p = j.payload && typeof j.payload === "object" ? j.payload : j;
-      if (j.type === "session_meta") { if (typeof p.id === "string") id = p.id; if (typeof p.cwd === "string") cwd = p.cwd; return; }
+      if (j.type === "session_meta") {
+        if (typeof p.id === "string") id = p.id;
+        if (typeof p.cwd === "string") cwd = p.cwd;
+        return;
+      }
       if (j.type === "event_msg") {
         if (p.type === "task_started") { endTurn(R, rNotes, at); endTurn(E, eNotes, at); return; }
-        if (p.type === "task_complete" || p.type === "turn_aborted") { endTurn(R, rNotes, at); endTurn(E, eNotes, at); both((T) => T.turnDuration(p.duration_ms)); return; }
+        if (p.type === "task_complete" || p.type === "turn_aborted") {
+          endTurn(R, rNotes, at);
+          endTurn(E, eNotes, at);
+          both((T) => T.turnDuration(p.duration_ms));
+          return;
+        }
         if (p.type === "user_message") { endTurn(E, eNotes, at); E.user(p.message, at, (Array.isArray(p.images) ? p.images : []).map((u, i) => pendingImage(dataUrlBase64(u), `Image ${i + 1}`, E.keepImages))); return; }
-        if (p.type === "agent_message") { E.assistant(p.message, at); return; }
+        if (p.type === "agent_message") {
+          E.assistant(p.message, at);
+          return;
+        }
         if (p.type === "item_completed" && p.item && typeof p.item === "object") {
           const it = p.item;
           if (it.type === "UserMessage") { endTurn(E, eNotes, at); E.user(contentText(it.content), at); }
@@ -777,31 +982,44 @@ function codexHandler(stem, max, { attachmentsDir = null } = {}) {
           else if (it.type === "FileChange") {
             for (const f of Object.keys(it.changes || {}).slice(0, 10)) E.addStep(mkStep("edit", f, "edit"));
             // v1.2.7: real per-file line counts for the "Edited N files" card (both views; preferred over patch bodies)
-            if (it.status !== "failed") both((T) => { for (const fc of codexItemChanges(it.changes)) T.fileChange(fc, null, "event"); });
+            if (it.status !== "failed")
+              both((T) => { for (const fc of codexItemChanges(it.changes)) T.fileChange(fc, null, "event"); });
           }
-          else if (it.type === "McpToolCall") E.addStep(mkStep(`${it.server || "mcp"}.${it.tool || "tool"}`, argSummary(it.arguments), "tool"));
+          else if (it.type === "McpToolCall")
+            E.addStep(mkStep(`${it.server || "mcp"}.${it.tool || "tool"}`, argSummary(it.arguments), "tool"));
           else if (it.type === "WebSearch" || it.type === "Extension") E.addStep(mkStep("web_search", it.query || argSummary(it.action), "search"));
-          else if (it.type === "SubAgentActivity" && it.kind === "started") E.addStep(mkStep("sub-agent", [it.agent_path, it.model].filter(Boolean).join(" · "), "agent"));
+          else if (it.type === "SubAgentActivity" && it.kind === "started")
+            E.addStep(mkStep("sub-agent", [it.agent_path, it.model].filter(Boolean).join(" · "), "agent"));
           else if (it.type === "ImageView") E.addStep(mkStep("view_image", it.path, "read"));
         }
         return;
       }
       if (j.type === "response_item" || (!j.type && p.role)) {
         if (p.type === "message" || (!j.type && p.role)) {
-          if (p.role === "user") { endTurn(R, rNotes, at); const u = codexUserParts(p.content, R.keepImages); R.user(u.text, at, u.images); }
-          else if (p.role === "assistant") {
+          if (p.role === "user") {
+            endTurn(R, rNotes, at);
+            const u = codexUserParts(p.content, R.keepImages);
+            R.user(u.text, at, u.images);
+          } else if (p.role === "assistant") {
             const t = contentText(p.content);
-            if (p.phase === "commentary") { rNotes.push(t); R.addStep({ kind: "note", name: "Update", summary: clip(extractVisualizations(t).text) }); } else R.assistant(t, at);
+            if (p.phase === "commentary") {
+              rNotes.push(t);
+              R.addStep({ kind: "note", name: "Update", summary: clip(extractVisualizations(t).text) });
+            } else R.assistant(t, at);
           }
           return;
         }
         if (p.type === "function_call" || p.type === "local_shell_call") {
           const name = String(p.name || (p.type === "local_shell_call" ? "shell" : "tool"));
           R.addStep(mkStep(name, argSummary(p.arguments ?? p.action)), p.call_id);
-          if (name === "apply_patch") { const a = parseJsonLine(String(p.arguments || "")); for (const fc of applyPatchChanges(a?.input ?? a?.patch ?? "")) R.fileChange(fc, null, "call"); }
+          if (name === "apply_patch") {
+            const a = parseJsonLine(String(p.arguments || ""));
+            for (const fc of applyPatchChanges(a?.input ?? a?.patch ?? "")) R.fileChange(fc, null, "call");
+          }
         } else if (p.type === "custom_tool_call") {
           const files = patchFiles(p.input);
-          if (files.length) for (const f of files.slice(0, 10)) R.addStep(mkStep(p.name || "apply_patch", f, "edit"), p.call_id);
+          if (files.length)
+            for (const f of files.slice(0, 10)) R.addStep(mkStep(p.name || "apply_patch", f, "edit"), p.call_id);
           else R.addStep(mkStep(p.name || "tool", argSummary(p.input)), p.call_id);
           if (files.length) for (const fc of applyPatchChanges(p.input)) R.fileChange(fc, null, "call");
         } else if (p.type === "function_call_output" || p.type === "custom_tool_call_output") {
@@ -816,8 +1034,10 @@ function codexHandler(stem, max, { attachmentsDir = null } = {}) {
       }
     },
     result() {
-      endTurn(R, rNotes, null); endTurn(E, eNotes, null);
-      const rr = R.finish(); const er = E.finish();
+      endTurn(R, rNotes, null);
+      endTurn(E, eNotes, null);
+      const rr = R.finish();
+      const er = E.finish();
       const r = rr.total ? rr : er;
       const m = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(stem);
       const sid = m ? m[1] : (CHAT_ID_RE.test(String(id || "")) ? id : stem);
@@ -829,7 +1049,8 @@ function codexHandler(stem, max, { attachmentsDir = null } = {}) {
 const AGY_TYPES = new Set(["USER_INPUT", "PLANNER_RESPONSE", "GENERIC", "SYSTEM_MESSAGE", "CHECKPOINT", "ERROR_MESSAGE"]);
 /** Antigravity: <home>/.gemini/antigravity/brain/<uuid>/.system_generated/logs/transcript[_full].jsonl */
 function antigravityHandler(folderId, max) {
-  const T = new Turns(max); let cwd = null;
+  const T = new Turns(max);
+  let cwd = null;
   return {
     T,
     wants: (line) => line.includes('"type":"USER_INPUT"') || line.includes('"type":"PLANNER_RESPONSE"') || line.includes('"type":"GENERIC"') || line.includes('"role":'),
@@ -848,11 +1069,15 @@ function antigravityHandler(folderId, max) {
           T.user(contentText(j.content), at, media);
         } else if (j.type === "PLANNER_RESPONSE") {
           if (j.status === "ERROR" || j.status === "CANCELED") return;
-          if (typeof j.thinking === "string" && j.thinking.trim()) T.addStep({ kind: "thinking", name: "Thinking", summary: clip(j.thinking) });
-          for (const tc of Array.isArray(j.tool_calls) ? j.tool_calls : []) T.addStep(mkStep(tc?.name || "tool", argSummary(tc?.args)));
+          if (typeof j.thinking === "string" && j.thinking.trim())
+            T.addStep({ kind: "thinking", name: "Thinking", summary: clip(j.thinking) });
+          for (const tc of Array.isArray(j.tool_calls) ? j.tool_calls : [])
+            T.addStep(mkStep(tc?.name || "tool", argSummary(tc?.args)));
           T.assistant(contentText(j.content), at);
         } else if (j.type === "GENERIC") {
-          if (j.status === "DONE") T.resolveNext("done"); else if (j.status === "ERROR") T.resolveNext("error"); else if (j.status === "CANCELED") T.resolveNext("canceled");
+          if (j.status === "DONE") T.resolveNext("done");
+          else if (j.status === "ERROR") T.resolveNext("error");
+          else if (j.status === "CANCELED") T.resolveNext("canceled");
         }
         return;
       }
@@ -867,7 +1092,10 @@ function antigravityHandler(folderId, max) {
       const text = contentText(m.content ?? m.text ?? m.parts ?? j.content ?? j.text);
       if (role === "user") T.user(text, at); else T.assistant(text, at);
     },
-    result() { const r = T.finish(); return { id: folderId, projectPath: cwd, ...r, resumeSessionId: null }; },
+    result() {
+      const r = T.finish();
+      return { id: folderId, projectPath: cwd, ...r, resumeSessionId: null };
+    },
   };
 }
 
@@ -894,8 +1122,10 @@ function recordSteps(m) {
   for (const part of Array.isArray(m.parts) ? m.parts : []) {
     if (!part || typeof part !== "object") continue;
     if (part.functionCall) steps.push(mkStep(part.functionCall.name || "tool", argSummary(part.functionCall.args)));
-    else if (part.type === "tool" || part.type === "tool-invocation") steps.push(mkStep(part.tool || part.toolInvocation?.toolName || "tool", argSummary(part.state?.input ?? part.toolInvocation?.args)));
-    else if ((part.thought === true || part.type === "reasoning") && typeof part.text === "string" && part.text.trim()) steps.push({ kind: "thinking", name: "Thinking", summary: clip(part.text) });
+    else if (part.type === "tool" || part.type === "tool-invocation")
+      steps.push(mkStep(part.tool || part.toolInvocation?.toolName || "tool", argSummary(part.state?.input ?? part.toolInvocation?.args)));
+    else if ((part.thought === true || part.type === "reasoning") && typeof part.text === "string" && part.text.trim())
+      steps.push({ kind: "thinking", name: "Thinking", summary: clip(part.text) });
   }
   return steps;
 }
@@ -904,14 +1134,23 @@ function feedFlexibleRecord(T, rec, meta) {
   if (!rec || typeof rec !== "object") return;
   const data = rec.data && typeof rec.data === "object" && !Array.isArray(rec.data) ? rec.data : null;
   const m = rec.message && typeof rec.message === "object" && !Array.isArray(rec.message) ? rec.message : (data || rec);
-  if (!meta.cwd) { const c = rec.cwd ?? m.cwd ?? data?.cwd; if (typeof c === "string" && c) meta.cwd = c; }
+  if (!meta.cwd) {
+    const c = rec.cwd ?? m.cwd ?? data?.cwd;
+    if (typeof c === "string" && c) meta.cwd = c;
+  }
   const type = String(rec.type || "").toLowerCase();
-  if (/^tool[._]execution[._]start$/.test(type) && data) { T.addStep(mkStep(data.toolName || data.name || "tool", argSummary(data.arguments ?? data.args))); return; }
+  if (/^tool[._]execution[._]start$/.test(type) && data) {
+    T.addStep(mkStep(data.toolName || data.name || "tool", argSummary(data.arguments ?? data.args)));
+    return;
+  }
   const role = String(m.role ?? rec.role ?? rec.type ?? rec.speaker ?? rec.author ?? rec.from ?? "").toLowerCase();
   const at = tsOf(rec.timestamp ?? rec.time?.created ?? rec.time ?? rec.createdAt ?? rec.created_at ?? m.timestamp ?? m.time?.created ?? m.createdAt);
   const text = contentText(m.content) || partsText(m.parts) || (typeof m.text === "string" ? m.text : "")
     || (typeof rec.message === "string" ? rec.message : "") || (typeof rec.content === "string" ? rec.content : "") || (typeof rec.text === "string" ? rec.text : "");
-  if (USER_ROLES.has(role)) { T.user(text, at); return; }
+  if (USER_ROLES.has(role)) {
+    T.user(text, at);
+    return;
+  }
   if (ASSISTANT_ROLES.has(role)) {
     for (const st of recordSteps(m)) T.addStep(st);
     T.assistant(text, at);
@@ -924,7 +1163,10 @@ function recordsOf(doc) {
   for (const k of ARRAY_KEYS) if (Array.isArray(doc[k])) return doc[k];
   return [];
 }
-const strOf = (...vals) => { for (const v of vals) if (typeof v === "string" && v.trim()) return v.trim(); return null; };
+const strOf = (...vals) => {
+  for (const v of vals) if (typeof v === "string" && v.trim()) return v.trim();
+  return null;
+};
 /** The speaker role feedFlexibleRecord() would read from one record ("" when it carries none). */
 function flexRole(rec) {
   const data = rec?.data && typeof rec.data === "object" && !Array.isArray(rec.data) ? rec.data : null;
@@ -939,12 +1181,19 @@ function flexRole(rec) {
 function createFlexibleFeeder(T, meta) {
   let head = null;
   const feed = (rec) => {
-    if (Array.isArray(rec)) { for (const r of rec) feedFlexibleRecord(T, r, meta); return; }
+    if (Array.isArray(rec)) {
+      for (const r of rec) feedFlexibleRecord(T, r, meta);
+      return;
+    }
     if (!rec || typeof rec !== "object") return;
     const role = flexRole(rec);
     if (!USER_ROLES.has(role) && !ASSISTANT_ROLES.has(role)) {
       const nested = recordsOf(rec);
-      if (nested.length) { head ||= rec; for (const r of nested) feedFlexibleRecord(T, r, meta); return; }
+      if (nested.length) {
+        head ||= rec;
+        for (const r of nested) feedFlexibleRecord(T, r, meta);
+        return;
+      }
     }
     feedFlexibleRecord(T, rec, meta);
   };
@@ -971,8 +1220,12 @@ export function parseFlexibleTranscript(text, id, { max = MAX_MESSAGES } = {}) {
   let doc = null;
   const trimmed = raw.trimStart();
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) { try { doc = JSON.parse(raw); } catch { doc = null; } }
-  if (doc != null && typeof doc === "object") feeder.feed(doc); // a document, OR a single-record (one-line) JSONL transcript
-  else for (const l of raw.split(/\r?\n/)) { const j = parseJsonLine(l); if (j) feeder.feed(j); }
+  if (doc != null && typeof doc === "object")
+    feeder.feed(doc); // a document, OR a single-record (one-line) JSONL transcript
+  else for (const l of raw.split(/\r?\n/)) {
+    const j = parseJsonLine(l);
+    if (j) feeder.feed(j);
+  }
   return flexibleResult(T, id, feeder.head(), meta);
 }
 
@@ -1002,8 +1255,14 @@ async function parseFlexibleFile(file, id, max) {
       const role = Array.isArray(doc) ? "" : flexRole(doc);
       const isRecord = !Array.isArray(doc) && (USER_ROLES.has(role) || ASSISTANT_ROLES.has(role));
       const list = isRecord ? [] : Array.isArray(doc) ? doc : recordsOf(doc);
-      if (!list.length) { feeder.feed(doc); return flexibleResult(T, id, feeder.head(), meta); } // one record (R2-M13)
-      for (let i = 0; i < list.length; i++) { feedFlexibleRecord(T, list[i], meta); if ((i + 1) % DOC_YIELD_EVERY === 0) await yieldToLoop(); }
+      if (!list.length) {
+        feeder.feed(doc);
+        return flexibleResult(T, id, feeder.head(), meta);
+      } // one record (R2-M13)
+      for (let i = 0; i < list.length; i++) {
+        feedFlexibleRecord(T, list[i], meta);
+        if ((i + 1) % DOC_YIELD_EVERY === 0) await yieldToLoop();
+      }
       return flexibleResult(T, id, Array.isArray(doc) ? null : doc, meta);
     }
   }
@@ -1024,24 +1283,63 @@ async function parseFlexibleFile(file, id, max) {
  */
 function createAiderParser(id, max, projectPath) {
   const T = new Turns(max);
-  let at = null; let user = null; let reply = []; let quote = [];
-  const flushQuote = () => { const q = quote.join(" ").trim(); quote = []; if (q) T.addStep(mkStep("Aider", q)); };
-  const flushReply = () => { const r = reply.join("\n").replace(/^\n+|\n+$/g, ""); reply = []; if (r.trim()) T.assistant(r, at); };
-  const flushUser = () => { if (user != null) { T.user(user.join("\n"), at); user = null; } };
+  let at = null;
+  let user = null;
+  let reply = [];
+  let quote = [];
+  const flushQuote = () => {
+    const q = quote.join(" ").trim();
+    quote = [];
+    if (q) T.addStep(mkStep("Aider", q));
+  };
+  const flushReply = () => {
+    const r = reply.join("\n").replace(/^\n+|\n+$/g, "");
+    reply = [];
+    if (r.trim()) T.assistant(r, at);
+  };
+  const flushUser = () => {
+    if (user != null) {
+      T.user(user.join("\n"), at);
+      user = null;
+    }
+  };
   return {
     line(line) {
       const started = /^# aider chat started at (.+)$/.exec(line);
-      if (started) { flushUser(); flushQuote(); flushReply(); at = tsOf(started[1].trim().replace(" ", "T")) || at; return; }
+      if (started) {
+        flushUser();
+        flushQuote();
+        flushReply();
+        at = tsOf(started[1].trim().replace(" ", "T")) || at;
+        return;
+      }
       const prompt = /^#### ?(.*)$/.exec(line);
-      if (prompt) { if (user == null) { flushQuote(); flushReply(); user = []; } user.push(prompt[1]); return; }
+      if (prompt) {
+        if (user == null) {
+          flushQuote();
+          flushReply();
+          user = [];
+        }
+        user.push(prompt[1]);
+        return;
+      }
       if (user != null) flushUser();
-      if (/^>( |$)/.test(line)) { flushReply(); quote.push(line.replace(/^> ?/, "")); return; }
-      if (quote.length && !line.trim()) { flushQuote(); return; }
+      if (/^>( |$)/.test(line)) {
+        flushReply();
+        quote.push(line.replace(/^> ?/, ""));
+        return;
+      }
+      if (quote.length && !line.trim()) {
+        flushQuote();
+        return;
+      }
       if (quote.length) flushQuote();
       reply.push(line);
     },
     finish() {
-      flushUser(); flushQuote(); flushReply();
+      flushUser();
+      flushQuote();
+      flushReply();
       return { id, projectPath, customTitle: null, ...T.finish(), resumeSessionId: null };
     },
   };
@@ -1059,7 +1357,10 @@ async function parseAiderFile(file, id, max, projectPath) {
   if (!st?.isFile() || st.size > DOC_READ_MAX) return p.finish();
   let n = 0;
   try {
-    for await (const line of streamLines(file, { zstd: false })) { if (++n % DOC_YIELD_EVERY === 0) await yieldToLoop(); p.line(line); }
+    for await (const line of streamLines(file, { zstd: false })) {
+      if (++n % DOC_YIELD_EVERY === 0) await yieldToLoop();
+      p.line(line);
+    }
   } catch { /* unreadable mid-stream: whatever streamed so far */ }
   return p.finish();
 }
@@ -1078,7 +1379,10 @@ export function parseOpenCodeMessages(session, messages, id, { max = MAX_MESSAGE
     const at = tsOf(info.time?.created);
     const text = partsText(ps) || contentText(info.content);
     if (info.role === "user") T.user(text, at);
-    else if (info.role === "assistant") { for (const st of recordSteps({ parts: ps })) T.addStep(st); T.assistant(text, at); }
+    else if (info.role === "assistant") {
+      for (const st of recordSteps({ parts: ps })) T.addStep(st);
+      T.assistant(text, at);
+    }
   }
   return { id, projectPath: strOf(session?.directory, session?.cwd), customTitle: strOf(session?.title), ...T.finish(), resumeSessionId: null };
 }
@@ -1112,8 +1416,16 @@ export function openCodeSiblingFingerprint(file) {
   const storage = openCodeStorageOf(file);
   const sid = path.basename(file, ".json");
   if (!CHAT_ID_RE.test(sid)) return "0:0";
-  let n = 0; let newest = 0;
-  const seen = (p) => { const st = safeStat(p); if (st) { n++; if ((st.mtimeMs || 0) > newest) newest = st.mtimeMs || 0; } return st; };
+  let n = 0;
+  let newest = 0;
+  const seen = (p) => {
+    const st = safeStat(p);
+    if (st) {
+      n++;
+      if ((st.mtimeMs || 0) > newest) newest = st.mtimeMs || 0;
+    }
+    return st;
+  };
   const msgDir = path.join(storage, "message", sid);
   if (seen(msgDir)) for (const f of jsonFilesIn(msgDir)) seen(f);
   const partDir = path.join(storage, "part", sid);
@@ -1130,17 +1442,24 @@ export function openCodeSiblingFingerprint(file) {
 async function loadOpenCodeSession(c, max) {
   const session = await readJsonFileAsync(c.file);
   if (!session) return parseFlexibleTranscript("", c.stem, { max });
-  if (recordsOf(session).length) { const r = parseFlexibleTranscript(JSON.stringify(session), c.stem, { max }); return r; }
+  if (recordsOf(session).length) {
+    const r = parseFlexibleTranscript(JSON.stringify(session), c.stem, { max });
+    return r;
+  }
   const storage = openCodeStorageOf(c.file);
   const sid = typeof session.id === "string" && CHAT_ID_RE.test(session.id) ? session.id : path.basename(c.file, ".json");
   const msgs = [];
   let n = 0;
   for (const f of await jsonFilesInAsync(path.join(storage, "message", sid))) {
-    const info = await readJsonFileAsync(f, 4 * 1024 * 1024); if (!info) continue;
+    const info = await readJsonFileAsync(f, 4 * 1024 * 1024);
+    if (!info) continue;
     let parts = Array.isArray(info.parts) ? info.parts : null;
     if (!parts && typeof info.id === "string" && CHAT_ID_RE.test(info.id)) {
       parts = [];
-      for (const p of await jsonFilesInAsync(path.join(storage, "part", sid, info.id), 2000)) { const part = await readJsonFileAsync(p, 4 * 1024 * 1024); if (part) parts.push(part); }
+      for (const p of await jsonFilesInAsync(path.join(storage, "part", sid, info.id), 2000)) {
+        const part = await readJsonFileAsync(p, 4 * 1024 * 1024);
+        if (part) parts.push(part);
+      }
     }
     msgs.push({ info, parts: parts || [] });
     if (++n % 50 === 0) await yieldToLoop();
@@ -1151,26 +1470,43 @@ const DOC_SOURCES = new Set(EXTRA_IMPORT_SOURCES);
 /** Parse one extra-source candidate (size-capped, read-only, async and yielding — R2-M14). */
 async function parseDocChat(c, max) {
   if (c.source === "opencode") return loadOpenCodeSession(c, max);
-  if (c.source === "aider") return parseAiderFile(c.file, c.stem, max, path.resolve(c.root) === path.resolve(os.homedir()) ? null : c.root);
+  if (c.source === "aider")
+    return parseAiderFile(c.file, c.stem, max, path.resolve(c.root) === path.resolve(os.homedir()) ? null : c.root);
   return parseFlexibleFile(c.file, c.stem, max);
 }
-const runSync = (h, lines) => { for (const j of lines) if (j && typeof j === "object") h.feed(j); return h.result(); };
+const runSync = (h, lines) => {
+  for (const j of lines) if (j && typeof j === "object") h.feed(j);
+  return h.result();
+};
 
 /** Sync parsers over already-parsed line objects (tests / small inputs). */
-export function parseClaudeSession(lines, fileStem, { max = MAX_MESSAGES, attachmentsDir = null } = {}) { return runSync(claudeHandler(fileStem, max, { attachmentsDir }), lines); }
-export function parseCodexSession(lines, fileStem, { max = MAX_MESSAGES, attachmentsDir = null } = {}) { return runSync(codexHandler(fileStem, max, { attachmentsDir }), lines); }
-export function parseAntigravityTranscript(lines, folderId, { max = MAX_MESSAGES } = {}) { return runSync(antigravityHandler(folderId, max), lines); }
+export function parseClaudeSession(lines, fileStem, { max = MAX_MESSAGES, attachmentsDir = null } = {}) {
+  return runSync(claudeHandler(fileStem, max, { attachmentsDir }), lines);
+}
+export function parseCodexSession(lines, fileStem, { max = MAX_MESSAGES, attachmentsDir = null } = {}) {
+  return runSync(codexHandler(fileStem, max, { attachmentsDir }), lines);
+}
+export function parseAntigravityTranscript(lines, folderId, { max = MAX_MESSAGES } = {}) {
+  return runSync(antigravityHandler(folderId, max), lines);
+}
 
 /** Stream-parse one candidate file (any size; .zst decompressed on the fly). */
 export async function parseChatFile(c, { max = MAX_MESSAGES, zstd = ZSTD_SUPPORTED, attachmentsDir = null } = {}) {
-  if (DOC_SOURCES.has(c.source)) { const parsed = await parseDocChat(c, max); rememberSummary(c, parsed); return parsed; } // v2.4 Wave C3
+  if (DOC_SOURCES.has(c.source)) {
+    const parsed = await parseDocChat(c, max);
+    rememberSummary(c, parsed);
+    return parsed;
+  } // v2.4 Wave C3
   const h = HANDLERS[c.source](c.stem, max, { attachmentsDir });
   let n = 0;
   for await (const line of streamLines(c.file, { zstd })) {
     if (++n % 5000 === 0) await yieldToLoop(); // giant logs never starve the HTTP server
     if (!line || !h.wants(line)) continue;
     const peeked = h.peek?.(line);
-    if (peeked) { h.feed(peeked); continue; }
+    if (peeked) {
+      h.feed(peeked);
+      continue;
+    }
     const j = parseJsonLine(line);
     if (j) h.feed(j);
   }
@@ -1186,7 +1522,8 @@ function claudeFiles(root, ls = listDir) {
   for (const proj of ls(root)) {
     if (!proj.isDirectory()) continue;
     for (const f of ls(path.join(root, proj.name))) {
-      if (f.isFile() && f.name.endsWith(".jsonl")) out.push({ source: "claude", root, file: path.join(root, proj.name, f.name), stem: f.name.slice(0, -6) });
+      if (f.isFile() && f.name.endsWith(".jsonl"))
+        out.push({ source: "claude", root, file: path.join(root, proj.name, f.name), stem: f.name.slice(0, -6) });
     }
   }
   return out;
@@ -1198,7 +1535,8 @@ function codexFiles(root, ls = listDir) {
     for (const e of ls(d)) {
       const p = path.join(d, e.name);
       if (e.isDirectory()) walk(p, depth + 1);
-      else if (e.isFile() && /\.jsonl(?:\.zst)?$/i.test(e.name)) out.push({ source: "codex", root, file: p, stem: e.name.replace(/\.jsonl(?:\.zst)?$/i, "") });
+      else if (e.isFile() && /\.jsonl(?:\.zst)?$/i.test(e.name))
+        out.push({ source: "codex", root, file: p, stem: e.name.replace(/\.jsonl(?:\.zst)?$/i, "") });
     }
   };
   walk(root, 0);
@@ -1207,7 +1545,10 @@ function codexFiles(root, ls = listDir) {
 /** Antigravity: transcript_full.jsonl (untruncated) when present, else transcript.jsonl. */
 function antigravityFile(root, id) {
   const logs = path.join(root, id, ".system_generated", "logs");
-  for (const n of ["transcript_full.jsonl", "transcript.jsonl"]) { const f = path.join(logs, n); if (safeStat(f)?.isFile()) return f; }
+  for (const n of ["transcript_full.jsonl", "transcript.jsonl"]) {
+    const f = path.join(logs, n);
+    if (safeStat(f)?.isFile()) return f;
+  }
   return null;
 }
 function antigravityFiles(root, ls = listDir) {
@@ -1242,7 +1583,11 @@ function walkTranscripts(source, root, ls, accept, maxDepth = 6) {
       if (out.length >= EXTRA_WALK_MAX_FILES) break;
       if (e.name.startsWith(".") && depth > 0) continue;
       const p = path.join(d, e.name);
-      if (e.isDirectory()) { if (!/^(?:node_modules|extensions|bin|cache|tmp-cache|logs?)$/i.test(e.name)) walk(p, depth + 1, [...rel, e.name.toLowerCase()]); continue; }
+      if (e.isDirectory()) {
+        if (!/^(?:node_modules|extensions|bin|cache|tmp-cache|logs?)$/i.test(e.name))
+          walk(p, depth + 1, [...rel, e.name.toLowerCase()]);
+        continue;
+      }
       if (!e.isFile() || !/\.(?:jsonl|json)$/i.test(e.name) || SECRET_NAME_RE.test(e.name)) continue;
       if (accept(e.name.toLowerCase(), rel)) out.push({ source, root, file: p, stem: extraStem(root, p) });
     }
@@ -1283,7 +1628,11 @@ export function findChatFiles(source, root) { try { return FINDERS[source] ? FIN
 export function findChatFilesStrict(source, root) {
   const finder = FINDERS[source];
   if (!finder) return { files: [], ok: false };
-  try { if (!fs.statSync(root).isDirectory()) return { files: [], ok: false }; } catch { return { files: [], ok: false }; }
+  try {
+    if (!fs.statSync(root).isDirectory()) return { files: [], ok: false };
+  } catch {
+    return { files: [], ok: false };
+  }
   let ok = true;
   const ls = (d) => {
     try { return fs.readdirSync(d, { withFileTypes: true }); } catch (e) {
@@ -1291,14 +1640,24 @@ export function findChatFilesStrict(source, root) {
       return [];
     }
   };
-  try { const files = finder(root, ls); return { files, ok }; } catch { return { files: [], ok: false }; }
+  try {
+    const files = finder(root, ls);
+    return { files, ok };
+  } catch {
+    return { files: [], ok: false };
+  }
 }
 /** v1.2.8: the Antigravity transcript of one conversation folder (null when missing). */
-export function antigravityTranscript(root, id) { return CHAT_ID_RE.test(String(id || "")) ? antigravityFile(root, id) : null; }
+export function antigravityTranscript(root, id) {
+  return CHAT_ID_RE.test(String(id || "")) ? antigravityFile(root, id) : null;
+}
 
 /** Stable chat id from the file name (Claude forks share their parent's sessionId, so the file stem is the id). */
 export function idOf(c) {
-  if (c.source === "codex") { const m = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(c.stem); return m ? m[1] : c.stem; }
+  if (c.source === "codex") {
+    const m = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(c.stem);
+    return m ? m[1] : c.stem;
+  }
   return c.stem;
 }
 
@@ -1364,7 +1723,8 @@ export async function classifyChat(c, { zstd = ZSTD_SUPPORTED, throwTransient = 
     return { kind: /"role":"(?:user|human)"/i.test(first) ? "chat" : "subagent", cwd: firstField(first, "cwd") };
   }
   if (c.source === "claude") {
-    if (safeStat(path.join(path.dirname(c.file), `${c.stem}.desktop-released.json`))?.isFile()) return { kind: "released", cwd: null };
+    if (safeStat(path.join(path.dirname(c.file), `${c.stem}.desktop-released.json`))?.isFile())
+      return { kind: "released", cwd: null };
     const head = await readHead(c.file, 128 * 1024, { throwTransient });
     const userAt = head.search(/"type":"(?:user|assistant)"/);
     if (userAt < 0) return { kind: head.length < 128 * 1024 ? "empty" : "chat", cwd: firstField(head, "cwd") };
@@ -1400,13 +1760,31 @@ export function unescapeProtoString(s) {
   const str = String(s ?? "");
   for (let i = 0; i < str.length; i++) {
     const ch = str[i];
-    if (ch !== "\\") { for (const b of Buffer.from(ch, "utf8")) bytes.push(b); continue; }
+    if (ch !== "\\") {
+      for (const b of Buffer.from(ch, "utf8")) bytes.push(b);
+      continue;
+    }
     const n = str[++i];
     if (n === undefined) break;
     const simple = { n: 10, t: 9, r: 13, a: 7, b: 8, f: 12, v: 11, "\\": 92, "'": 39, '"': 34, "?": 63 }[n];
-    if (simple !== undefined) { bytes.push(simple); continue; }
-    if (n === "x" || n === "X") { const m = /^[0-9a-fA-F]{1,2}/.exec(str.slice(i + 1)); if (m) { bytes.push(parseInt(m[0], 16)); i += m[0].length; continue; } }
-    if (/[0-7]/.test(n)) { const m = /^[0-7]{1,3}/.exec(str.slice(i)); bytes.push(parseInt(m[0], 8) & 0xff); i += m[0].length - 1; continue; }
+    if (simple !== undefined) {
+      bytes.push(simple);
+      continue;
+    }
+    if (n === "x" || n === "X") {
+      const m = /^[0-9a-fA-F]{1,2}/.exec(str.slice(i + 1));
+      if (m) {
+        bytes.push(parseInt(m[0], 16));
+        i += m[0].length;
+        continue;
+      }
+    }
+    if (/[0-7]/.test(n)) {
+      const m = /^[0-7]{1,3}/.exec(str.slice(i));
+      bytes.push(parseInt(m[0], 8) & 0xff);
+      i += m[0].length - 1;
+      continue;
+    }
     for (const b of Buffer.from(n, "utf8")) bytes.push(b);
   }
   return Buffer.from(bytes).toString("utf8");
@@ -1431,7 +1809,8 @@ export function codexThreadNames(indexFile) {
   const text = readText(indexFile, 32 * 1024 * 1024) || "";
   for (const line of text.split(/\r?\n/)) {
     const j = parseJsonLine(line);
-    if (j && typeof j.id === "string" && typeof j.thread_name === "string" && j.thread_name.trim()) map.set(j.id, j.thread_name.trim());
+    if (j && typeof j.id === "string" && typeof j.thread_name === "string" && j.thread_name.trim())
+      map.set(j.id, j.thread_name.trim());
   }
   codexIndexCache.set(indexFile, { mtime: st.mtimeMs, size: st.size, map });
   return map;
@@ -1445,12 +1824,16 @@ function claudeSidecarTitle(c) {
   const idx = parseJsonLine(readText(path.join(dir, "sessions-index.json"), 8 * 1024 * 1024) || "");
   const entries = Array.isArray(idx?.entries) ? idx.entries : Array.isArray(idx) ? idx : [];
   const e = entries.find((x) => x && (x.sessionId === c.stem || x.id === c.stem));
-  for (const k of ["customTitle", "title", "summary"]) if (e && typeof e[k] === "string" && e[k].trim()) return e[k].trim();
+  for (const k of ["customTitle", "title", "summary"])
+    if (e && typeof e[k] === "string" && e[k].trim()) return e[k].trim();
   return null;
 }
 const lastCustomTitle = (text) => {
   let t = null;
-  for (const m of String(text || "").matchAll(/"type":"custom-title","customTitle":"((?:[^"\\]|\\.)*)"/g)) { const v = jsonStr(m[1]).trim(); if (v) t = v; }
+  for (const m of String(text || "").matchAll(/"type":"custom-title","customTitle":"((?:[^"\\]|\\.)*)"/g)) {
+    const v = jsonStr(m[1]).trim();
+    if (v) t = v;
+  }
   return t;
 };
 
@@ -1483,7 +1866,17 @@ async function firstUserFromHead(c) {
   const head = await readHead(c.file, 512 * 1024);
   if (!head) return null;
   const h = HANDLERS[c.source](c.stem, 50);
-  for (const line of completeLines(head)) { if (!h.wants(line)) continue; const p = h.peek?.(line); if (p) { h.feed(p); continue; } const j = parseJsonLine(line); if (j) h.feed(j); if (h.T?.firstUser) break; }
+  for (const line of completeLines(head)) {
+    if (!h.wants(line)) continue;
+    const p = h.peek?.(line);
+    if (p) {
+      h.feed(p);
+      continue;
+    }
+    const j = parseJsonLine(line);
+    if (j) h.feed(j);
+    if (h.T?.firstUser) break;
+  }
   return h.T?.firstUser || null;
 }
 
@@ -1497,7 +1890,8 @@ const cacheKey = (c) => {
   return c.source === "opencode" ? `${base}|oc:${openCodeSiblingFingerprint(c.file)}` : base; // R2-M12: sibling message / part mtimes
 };
 function rememberSummary(c, parsed) {
-  const k = cacheKey(c); if (!k) return;
+  const k = cacheKey(c);
+  if (!k) return;
   if (summaryCache.size > 4000) summaryCache.delete(summaryCache.keys().next().value);
   summaryCache.set(k, { total: parsed.total ?? parsed.messages.filter((m) => m.role !== "system").length, lastAt: parsed.lastAt, firstUser: parsed.firstUser, customTitle: parsed.customTitle || null, cwd: parsed.projectPath || null });
 }
@@ -1509,18 +1903,25 @@ function rememberSummary(c, parsed) {
  * mtime first, then the normalized path as a stable tie-break. Listing (scanImportableChats) and loadChat() both use it,
  * so clicking a listed chat always loads the very transcript that was listed.
  */
-export const canonicalPathKey = (file) => { try { return path.resolve(String(file)).replace(/\\/g, "/").toLowerCase(); } catch { return String(file); } };
+export const canonicalPathKey = (file) => {
+  try { return path.resolve(String(file)).replace(/\\/g, "/").toLowerCase(); } catch { return String(file); }
+};
 export function compareCandidates(a, b) {
   const d = (Number(b?.mtime) || 0) - (Number(a?.mtime) || 0);
   if (d) return d;
-  const pa = canonicalPathKey(a?.file); const pb = canonicalPathKey(b?.file);
+  const pa = canonicalPathKey(a?.file);
+  const pb = canonicalPathKey(b?.file);
   return pa < pb ? -1 : pa > pb ? 1 : 0;
 }
 /** The canonical candidate among duplicates (an explicit `preferFile` that is among them wins). null when empty. */
 export function selectCanonicalCandidate(cands, { preferFile = null } = {}) {
   const list = (Array.isArray(cands) ? cands : []).filter(Boolean);
   if (!list.length) return null;
-  if (preferFile) { const want = canonicalPathKey(preferFile); const hit = list.find((c) => canonicalPathKey(c.file) === want); if (hit) return hit; }
+  if (preferFile) {
+    const want = canonicalPathKey(preferFile);
+    const hit = list.find((c) => canonicalPathKey(c.file) === want);
+    if (hit) return hit;
+  }
   return [...list].sort(compareCandidates)[0];
 }
 
@@ -1529,7 +1930,10 @@ function discover(rootLists, sources) {
   const out = [];
   for (const s of sources) {
     if (!FINDERS[s]) continue;
-    for (const r of rootLists[s] || []) for (const c of FINDERS[s](r)) { const st = safeStat(c.file); if (st) out.push({ ...c, mtime: st.mtimeMs || 0, size: st.size || 0 }); }
+    for (const r of rootLists[s] || []) for (const c of FINDERS[s](r)) {
+      const st = safeStat(c.file);
+      if (st) out.push({ ...c, mtime: st.mtimeMs || 0, size: st.size || 0 });
+    }
   }
   return out;
 }
@@ -1566,7 +1970,8 @@ export async function scanImportableChats({ homeDir = os.homedir(), limit = 200,
   for (let i = 0; i < cands.length; i++) {
     const c = cands[i];
     const cls = await classifyChat(c, { zstd });
-    c.kind = cls.kind; c.cwd = cls.cwd;
+    c.kind = cls.kind;
+    c.cwd = cls.cwd;
     if (cls.kind in hidden) hidden[cls.kind]++;
     if (cls.kind === "chat" || cls.kind === "unreadable" || (includeHidden && cls.kind in hidden)) kept.push(c);
     if ((i + 1) % chunk === 0) await yieldToLoop();
@@ -1587,9 +1992,15 @@ export async function scanImportableChats({ homeDir = os.homedir(), limit = 200,
       const k = cacheKey(c);
       const cached = k ? summaryCache.get(k) : null;
       const est = isZst(c.file) ? c.size * 6 : c.size;
-      try { if (withMessages || (!cached && est <= QUICK_PARSE_MAX)) parsed = await parseChatFile(c, { zstd, attachmentsDir: withMessages ? attachmentsDir : null }); } catch { parsed = null; }
+      try {
+        if (withMessages || (!cached && est <= QUICK_PARSE_MAX))
+          parsed = await parseChatFile(c, { zstd, attachmentsDir: withMessages ? attachmentsDir : null });
+      } catch {
+        parsed = null;
+      }
       if (parsed && !parsed.messages.some((m) => m.role !== "system")) continue; // nothing importable
-      if (!parsed && cached && cached.total === 0) continue; // cached as empty on an earlier scan: still nothing importable
+      if (!parsed && cached && cached.total === 0)
+        continue; // cached as empty on an earlier scan: still nothing importable
       const title = await resolveTitle(c, parsed || (cached ? { customTitle: cached.customTitle, firstUser: cached.firstUser } : null));
       const sum = summaryOf(c, { title, parsed, cached, cwd: c.cwd, kind: c.kind });
       chats.push(withMessages && parsed ? { ...sum, messages: parsed.messages, truncated: parsed.truncated } : sum);
@@ -1621,12 +2032,17 @@ export async function listImportableChats(opts = {}) { return (await scanImporta
 
 /** Load the full (newest MAX_MESSAGES) turns of one chat. Throws {status: 400} on a bad id / source, {status: 404} when not found. */
 export async function loadChat({ homeDir = os.homedir(), source, id, file = null, extraDirs = {}, projectDirs = [], roots: rootsOverride = null, zstd = ZSTD_SUPPORTED, max = MAX_MESSAGES, attachmentsDir = null } = {}) {
-  if (!ALL_IMPORT_SOURCES.includes(source)) throw Object.assign(new Error(`source must be one of ${ALL_IMPORT_SOURCES.join(", ")}`), { status: 400 });
-  if (typeof id !== "string" || !CHAT_ID_RE.test(id) || id.includes("..")) throw Object.assign(new Error("invalid chat id"), { status: 400 });
+  if (!ALL_IMPORT_SOURCES.includes(source))
+    throw Object.assign(new Error(`source must be one of ${ALL_IMPORT_SOURCES.join(", ")}`), { status: 400 });
+  if (typeof id !== "string" || !CHAT_ID_RE.test(id) || id.includes(".."))
+    throw Object.assign(new Error("invalid chat id"), { status: 400 });
   const roots = rootsOverride?.[source] || importRootLists(homeDir, extraDirs, { projectDirs })[source];
   let cands = [];
   if (source === "antigravity") {
-    for (const r of roots) { const f = antigravityFile(r, id); if (f) cands.push({ source, root: r, file: f, stem: id }); }
+    for (const r of roots) {
+      const f = antigravityFile(r, id);
+      if (f) cands.push({ source, root: r, file: f, stem: id });
+    }
   } else {
     const all = roots.flatMap((r) => FINDERS[source](r)); // v1.2.26 audit R3: never pass flatMap's index as `ls`
     cands = all.filter((c) => c.stem === id || idOf(c) === id);
@@ -1637,7 +2053,11 @@ export async function loadChat({ homeDir = os.homedir(), source, id, file = null
   }
   // v2.4.2 R2-H5: stat every duplicate, then walk them in the SAME canonical order the listing used (newest mtime, path
   // tie-break); an explicit candidate `file` (when it is one of them) goes first.
-  for (const c of cands) { const st = safeStat(c.file); c.mtime = st?.mtimeMs || 0; c.size = st?.size ?? null; }
+  for (const c of cands) {
+    const st = safeStat(c.file);
+    c.mtime = st?.mtimeMs || 0;
+    c.size = st?.size ?? null;
+  }
   cands.sort(compareCandidates);
   const preferred = file ? selectCanonicalCandidate(cands, { preferFile: file }) : null;
   if (preferred && cands[0] !== preferred) cands = [preferred, ...cands.filter((c) => c !== preferred)];
@@ -1654,7 +2074,9 @@ export async function loadChat({ homeDir = os.homedir(), source, id, file = null
 
 // ---------------------------------------------------------------- shared import into the state store
 
-const normPath = (p) => { try { return path.resolve(String(p)).replace(/[\\/]+$/, "").toLowerCase(); } catch { return null; } };
+const normPath = (p) => {
+  try { return path.resolve(String(p)).replace(/[\\/]+$/, "").toLowerCase(); } catch { return null; }
+};
 /** The user's own project whose folder equals or contains `cwd` (deepest match), or null. Never creates one. */
 export function projectForCwd(projects, cwd) {
   const c = cwd ? normPath(cwd) : null;
@@ -1663,7 +2085,9 @@ export function projectForCwd(projects, cwd) {
   for (const pr of projects || []) {
     const p = pr?.path ? normPath(pr.path) : null;
     if (!p) continue;
-    if (c === p || c.startsWith(p + path.sep.toLowerCase()) || c.startsWith(`${p}/`) || c.startsWith(`${p}\\`)) { if (!best || p.length > normPath(best.path).length) best = pr; }
+    if (c === p || c.startsWith(p + path.sep.toLowerCase()) || c.startsWith(`${p}/`) || c.startsWith(`${p}\\`)) {
+      if (!best || p.length > normPath(best.path).length) best = pr;
+    }
   }
   return best;
 }
@@ -1695,8 +2119,12 @@ export const AUTO_IMPORT_CHUNK = 8;
  */
 export async function autoImportChats(store, dirs = {}, { roots = null, limit = AUTO_IMPORT_MAX, chunk = AUTO_IMPORT_CHUNK, onRead, shouldStop = () => false, zstd = ZSTD_SUPPORTED, attachmentsDir = store?.dataDir ? path.join(store.dataDir, "attachments") : null } = {}) {
   const rootLists = {};
-  if (roots) { for (const s of IMPORT_SOURCES) if (Array.isArray(roots[s]) && roots[s].length) rootLists[s] = roots[s]; }
-  else for (const s of IMPORT_SOURCES) { const d = cleanImportDir(dirs?.[s]); if (d) rootLists[s] = [d]; }
+  if (roots) {
+    for (const s of IMPORT_SOURCES) if (Array.isArray(roots[s]) && roots[s].length) rootLists[s] = roots[s];
+  } else for (const s of IMPORT_SOURCES) {
+    const d = cleanImportDir(dirs?.[s]);
+    if (d) rootLists[s] = [d];
+  }
   const sources = Object.keys(rootLists);
   const result = { imported: 0, skipped: 0, failed: 0, hidden: 0, unreadable: 0, sources };
   if (!sources.length) return result;
@@ -1710,7 +2138,10 @@ export async function autoImportChats(store, dirs = {}, { roots = null, limit = 
       try { cands[i].kind = (await classifyChat(cands[i], { zstd })).kind; } catch { cands[i].kind = "unreadable"; }
       if ((i + 1) % step === 0) await yieldToLoop();
     }
-  } catch { result.failed++; return result; }
+  } catch {
+    result.failed++;
+    return result;
+  }
   const pick = [];
   for (const s of sources) {
     const mine = cands.filter((c) => c.source === s);
@@ -1725,7 +2156,10 @@ export async function autoImportChats(store, dirs = {}, { roots = null, limit = 
     if (shouldStop()) break;
     const c = pick[i];
     const key = importedKey(c.source, idOf(c));
-    if (seen.has(key) || store.findThreadByImportedKey(key)) { result.skipped++; continue; }
+    if (seen.has(key) || store.findThreadByImportedKey(key)) {
+      result.skipped++;
+      continue;
+    }
     seen.add(key);
     try {
       onRead?.(c.file);
@@ -1734,7 +2168,10 @@ export async function autoImportChats(store, dirs = {}, { roots = null, limit = 
         const title = await resolveTitle(c, parsed);
         const chat = { ...summaryOf(c, { title, parsed }), key, messages: parsed.messages };
         const { created } = importChatIntoStore(store, chat, { save: false });
-        if (created) { result.imported++; dirty = true; } else result.skipped++;
+        if (created) {
+          result.imported++;
+          dirty = true;
+        } else result.skipped++;
       }
     } catch { result.failed++; }
     if ((i + 1) % step === 0) await yieldToLoop();

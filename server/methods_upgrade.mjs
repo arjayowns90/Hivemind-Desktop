@@ -220,17 +220,27 @@ const SCRATCH_DIRS = new Set(["art_source", "source_art", "references", "concept
 function scratchTest(files, engineRoot) {
   const ignored = files.filter((f) => path.posix.basename(f).toLowerCase() === ".gdignore").map((f) => path.posix.dirname(f)).filter((d) => d !== "." && d !== engineRoot).map((d) => `${d.toLowerCase()}/`);
   return (rel) => {
-    const low = slash(rel).toLowerCase(); const parts = low.split("/");
+    const low = slash(rel).toLowerCase();
+    const parts = low.split("/");
     return parts.some((p) => SCRATCH_DIRS.has(p)) || parts.at(-1).startsWith("comparison_") || ignored.some((d) => `${low}/`.startsWith(d));
   };
 }
 /** How code can name a picture without meaning another one: its file name, or as many folders before it as it takes. */
 function namesFor(files, engineRoot) {
-  const inner = (f) => (engineRoot ? f.slice(engineRoot.length + 1) : f).toLowerCase(); const byName = new Map();
-  for (const f of files) { const n = path.posix.basename(f).toLowerCase(); byName.set(n, [...(byName.get(n) || []), inner(f)]); }
+  const inner = (f) => (engineRoot ? f.slice(engineRoot.length + 1) : f).toLowerCase();
+  const byName = new Map();
+  for (const f of files) {
+    const n = path.posix.basename(f).toLowerCase();
+    byName.set(n, [...(byName.get(n) || []), inner(f)]);
+  }
   return (f) => {
-    const own = inner(f); const same = byName.get(path.posix.basename(own)).filter((x) => x !== own); const parts = own.split("/");
-    for (let n = 1; n <= parts.length; n++) { const tail = parts.slice(-n).join("/"); if (!same.some((x) => x === tail || x.endsWith(`/${tail}`))) return [tail]; }
+    const own = inner(f);
+    const same = byName.get(path.posix.basename(own)).filter((x) => x !== own);
+    const parts = own.split("/");
+    for (let n = 1; n <= parts.length; n++) {
+      const tail = parts.slice(-n).join("/");
+      if (!same.some((x) => x === tail || x.endsWith(`/${tail}`))) return [tail];
+    }
     return [`res://${own}`];
   };
 }
@@ -243,13 +253,23 @@ function proposeArt({ files, allImages, detected, projectDir }) {
   const pillarId = "visual_slice"; const engineRoot = slash(detected.engineRoot); const isScratch = scratchTest(files, engineRoot);
   if (!allImages.length) return [{ id: "hero_art_asset", pillarId, state: "missing", required: true, files: ["assets/hero.png"] }];
   const candidates = allImages.filter((f) => nameable(f) && (!engineRoot || f.startsWith(`${engineRoot}/`)) && !isScratch(f)).slice(0, MAX_ART_CANDIDATES);
-  if (!candidates.length) return []; // art is there, only not as a file of the game or under a name a contract cannot hold: do not call it missing
-  const names = namesFor(candidates, engineRoot); const consumers = engineRoot ? [`${engineRoot}/**`] : [];
+  if (!candidates.length)
+    return []; // art is there, only not as a file of the game or under a name a contract cannot hold: do not call it missing
+  const names = namesFor(candidates, engineRoot);
+  const consumers = engineRoot ? [`${engineRoot}/**`] : [];
   const { found } = findConsumers(projectDir, candidates.map((f) => ({ key: f, file: f, names: names(f), consumers })), { skip: isScratch });
   const problem = (f) => (RASTER.has(extOf(f)) ? inspectImageFile(projectDir, f).problem : null);
-  const real = (list) => { const out = []; for (const f of list) { if (out.length >= MAX_ART_FILES) break; if (!["flat", "unreadable"].includes(problem(f))) out.push(f); } return out; };
+  const real = (list) => {
+    const out = [];
+    for (const f of list) {
+      if (out.length >= MAX_ART_FILES) break;
+      if (!["flat", "unreadable"].includes(problem(f))) out.push(f);
+    }
+    return out;
+  };
   const entry = (list, required, state = "final") => ({ id: ART_ID, pillarId, state, required, files: list, ...(consumers.length ? { consumers } : {}) });
-  const wired = candidates.filter((f) => found.has(f)); let used = real(wired);
+  const wired = candidates.filter((f) => found.has(f));
+  let used = real(wired);
   // the proposal must pass the gate's own audit: a file that does not is left out
   const passes = (list) => auditObligations({ contract: { obligations: [entry(list, true)] }, root: projectDir })[0].state === "final";
   if (used.length && !passes(used)) used = used.filter((f) => passes([f]));
@@ -473,20 +493,26 @@ function buildProposedContract({ detected, sourceFiles, assetFiles, projectDir, 
  */
 function repairFor({ contract, detected, projectDir, files, allImages, proofScene }) {
   if (!isObj(contract) || detected.kind !== "game") return null;
-  const next = structuredClone(contract); delete next.revision; const changes = [];
+  const next = structuredClone(contract);
+  delete next.revision;
+  const changes = [];
   const old = arr(next.obligations).find((o) => o.id === ART_ID);
   const audit = old && old.required !== false ? auditObligations({ contract: { obligations: [old] }, root: projectDir })[0] : null;
   if (audit && audit.state !== "final") {
     const fresh = proposeArt({ files, allImages, detected, projectDir }).find((o) => o.id === ART_ID) || null;
-    const put = fresh ? { ...old, state: fresh.state, required: fresh.required, files: fresh.files, consumers: fresh.consumers } : null; if (put && !put.consumers) delete put.consumers;
+    const put = fresh ? { ...old, state: fresh.state, required: fresh.required, files: fresh.files, consumers: fresh.consumers } : null;
+    if (put && !put.consumers) delete put.consumers;
     if (allImages.length && canonicalJson(put) !== canonicalJson(old)) {
       next.obligations = next.obligations.flatMap((o) => (o !== old ? [o] : put ? [put] : []));
       changes.push(put ? `Existing art: ${put.required ? "only the pictures the game really uses are required" : "listed, but not required, because the game uses none of it yet"} (${put.files.slice(0, 4).join(", ")}${put.files.length > 4 ? ` and ${put.files.length - 4} more` : ""}).` : "Existing art: no longer required, because no picture belongs to the game itself.");
     }
   }
   for (const p of arr(next.pillars)) {
-    const c = p?.proof?.capture; if (c?.adapter !== "godot" || c.scene || !proofScene?.fill || slash(c.project) !== slash(detected.engineRoot)) continue;
-    c.scene = proofScene.fill; changes.push(`Proof picture of "${p.title}": films ${proofScene.fill}.`);
+    const c = p?.proof?.capture;
+    if (c?.adapter !== "godot" || c.scene || !proofScene?.fill || slash(c.project) !== slash(detected.engineRoot))
+      continue;
+    c.scene = proofScene.fill;
+    changes.push(`Proof picture of "${p.title}": films ${proofScene.fill}.`);
   }
   return changes.length && validateContract(canonicalContract(next)).ok ? { contract: next, changes } : null;
 }
@@ -667,7 +693,8 @@ export async function auditProjectMethods({ projectDir, projectId = null, db = n
   }
 
   const validation = validateContract(proposedContract);
-  if (!validation.ok) throw httpError(500, `Proposed production contract failed validation: ${validation.errors.slice(0, 4).join("; ")}`, { errors: validation.errors });
+  if (!validation.ok)
+    throw httpError(500, `Proposed production contract failed validation: ${validation.errors.slice(0, 4).join("; ")}`, { errors: validation.errors });
 
   const detectorResult = runDetectors({
     contract: proposedContract,
@@ -806,13 +833,15 @@ function persistApprovedContract({ db, projectId, projectDir, proposedContract, 
 
   // Case 2: methodStore instance or raw node:sqlite DatabaseSync handle
   const ms = typeof db.addRevision === "function" ? db : typeof db.prepare === "function" ? createMethodStore(db) : null;
-  if (!ms) throw httpError(409, "Unsupported database handle: expected StateStore, methodStore, or SQLite DatabaseSync.");
+  if (!ms)
+    throw httpError(409, "Unsupported database handle: expected StateStore, methodStore, or SQLite DatabaseSync.");
 
   const rev = ms.transaction(() => {
     const revision = ms.nextRevision(projectId);
     const full = canonicalContract(proposedContract, { revision });
     const v = validateContract(full);
-    if (!v.ok) throw httpError(400, `The production contract is not valid: ${v.errors.slice(0, 5).join("; ")}`, { errors: v.errors });
+    if (!v.ok)
+      throw httpError(400, `The production contract is not valid: ${v.errors.slice(0, 5).join("; ")}`, { errors: v.errors });
     const rejected = full.pillars.filter((p) => p.methodId && arr(ms.getGate(projectId, p.id)?.details?.rejectedMethods).includes(p.methodId)).map((p) => p.methodId);
     if (rejected.length) throw httpError(409, `These methods were already rejected here: ${rejected.join(", ")}`, { errors: rejected });
     const contractHash = hashContract(full);
@@ -868,7 +897,8 @@ function writeBaselineFile(projectDir, baselinePayload) {
   const dir = path.join(projectDir, EXPORT_DIR);
   fs.mkdirSync(dir, { recursive: true });
   const back = path.relative(fs.realpathSync.native(projectDir), fs.realpathSync.native(dir));
-  if (back.startsWith("..") || path.isAbsolute(back)) throw httpError(400, `${EXPORT_DIR} leads out of the project folder`);
+  if (back.startsWith("..") || path.isAbsolute(back))
+    throw httpError(400, `${EXPORT_DIR} leads out of the project folder`);
   const abs = path.join(projectDir, BASELINE_FILE);
   const tmp = `${abs}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
   fs.writeFileSync(tmp, prettyJson(baselinePayload), "utf8");
@@ -977,7 +1007,10 @@ function defaultReadBody(req, maxBytes = MAX_UPGRADE_BODY_BYTES) {
     });
     req.on("end", () => {
       const raw = Buffer.concat(chunks).toString("utf8").trim();
-      if (!raw) { resolve({}); return; }
+      if (!raw) {
+        resolve({});
+        return;
+      }
       try { resolve(JSON.parse(raw)); } catch { reject(httpError(400, "invalid JSON body")); }
     });
     req.on("error", reject);
@@ -1032,7 +1065,8 @@ export function registerMethodsUpgradeRoutes(routes, deps = {}) {
   async function handleUpgrade(req, res, projectId) {
     const project = resolveProject(projectId);
     const body = await readBody(req, MAX_UPGRADE_BODY_BYTES);
-    if (body?.approvedBy !== "user_click") throw httpError(403, "Only an explicit user click (approvedBy: 'user_click') can apply a production methods upgrade.");
+    if (body?.approvedBy !== "user_click")
+      throw httpError(403, "Only an explicit user click (approvedBy: 'user_click') can apply a production methods upgrade.");
     const result = await applyMethodUpgrade({
       projectDir: project.path,
       projectId: project.id,
@@ -1057,7 +1091,8 @@ export function registerMethodsUpgradeRoutes(routes, deps = {}) {
       return action === "audit" ? await handleAudit(req, res, projectId) : await handleUpgrade(req, res, projectId);
     } catch (e) {
       const status = [400, 401, 403, 404, 409, 413, 415].includes(e?.status) ? e.status : 500;
-      if (!res.headersSent) send(res, status, { error: String(e?.message || e).split("\n")[0].slice(0, 500), ...(e?.errors ? { errors: e.errors } : {}) });
+      if (!res.headersSent)
+        send(res, status, { error: String(e?.message || e).split("\n")[0].slice(0, 500), ...(e?.errors ? { errors: e.errors } : {}) });
       return true;
     }
   }

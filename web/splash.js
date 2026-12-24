@@ -116,7 +116,10 @@ window.addEventListener("resize", layout);
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const smooth = (a, b, v) => {
+  const t = clamp((v - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
 const PULSE_PERIOD = 3.8; // matches @keyframes hivePulse in splash.html
 const pulseAt = (sec) => 0.5 - 0.5 * Math.cos((2 * Math.PI * sec) / PULSE_PERIOD);
 
@@ -135,40 +138,60 @@ function pointInPoly(x, y, poly) {
   return inside;
 }
 function buildFloorMask() {
-  const c = document.createElement("canvas"); c.width = IMG_W; c.height = IMG_H;
+  const c = document.createElement("canvas");
+  c.width = IMG_W;
+  c.height = IMG_H;
   const g = c.getContext("2d", { willReadFrequently: true });
-  g.beginPath(); FLOOR_POLY.forEach(([x, y], i) => (i ? g.lineTo(x * IMG_W, y * IMG_H) : g.moveTo(x * IMG_W, y * IMG_H))); g.closePath(); g.clip();
+  g.beginPath();
+  FLOOR_POLY.forEach(([x, y], i) => (i ? g.lineTo(x * IMG_W, y * IMG_H) : g.moveTo(x * IMG_W, y * IMG_H)));
+  g.closePath();
+  g.clip();
   g.drawImage(hiveImg, 0, 0, IMG_W, IMG_H);
   const pts = [];
   try {
-    const img = g.getImageData(0, 0, IMG_W, IMG_H); const d = img.data;
+    const img = g.getImageData(0, 0, IMG_W, IMG_H);
+    const d = img.data;
     for (let i = 0; i < d.length; i += 4) {
       const mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]);
       const t = (d[i + 3] / 255) * smooth(118, 196, mx) * (1 - smooth(34, 74, mx - mn));
-      d[i] = d[i + 1] = d[i + 2] = 255; d[i + 3] = Math.round(t * 255);
+      d[i] = d[i + 1] = d[i + 2] = 255;
+      d[i + 3] = Math.round(t * 255);
       if (t > 0.85 && (i & 4095) === 0) pts.push([((i / 4) % IMG_W) / IMG_W, Math.floor(i / 4 / IMG_W) / IMG_H]);
     }
     g.putImageData(img, 0, 0);
   } catch { /* opaque-origin image: the polygon-clipped plate alpha stays the mask */ }
-  while (pts.length < 24) { const x = rand(0.05, 0.95), y = rand(0.62, 0.92); if (pointInPoly(x, y, FLOOR_POLY)) pts.push([x, y]); }
-  glints = Array.from({ length: 22 }, () => { const p = pick(pts); return [p[0], p[1], rand(0, 1), rand(0.25, 0.6)]; });
+  while (pts.length < 24) {
+    const x = rand(0.05, 0.95), y = rand(0.62, 0.92);
+    if (pointInPoly(x, y, FLOOR_POLY)) pts.push([x, y]);
+  }
+  glints = Array.from({ length: 22 }, () => {
+    const p = pick(pts);
+    return [p[0], p[1], rand(0, 1), rand(0.25, 0.6)];
+  });
   return c;
 }
 function buildReflection() {
   const sx = 0.27 * IMG_W, sw = 0.46 * IMG_W, sh = 0.53 * IMG_H, k = 0.62;
-  const c = document.createElement("canvas"); c.width = Math.round(sw); c.height = Math.round(sh * k);
+  const c = document.createElement("canvas");
+  c.width = Math.round(sw);
+  c.height = Math.round(sh * k);
   const g = c.getContext("2d");
   g.filter = "blur(6px)";
   g.translate(0, c.height); g.scale(1, -k);
   g.drawImage(hiveImg, sx, 0, sw, sh, 0, 0, sw, sh);
-  g.setTransform(1, 0, 0, 1, 0, 0); g.filter = "none";
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.filter = "none";
   g.globalCompositeOperation = "destination-in";
   const fade = g.createLinearGradient(0, 0, 0, c.height);
   fade.addColorStop(0, "rgba(0,0,0,1)"); fade.addColorStop(0.55, "rgba(0,0,0,.45)"); fade.addColorStop(1, "rgba(0,0,0,0)");
-  g.fillStyle = fade; g.fillRect(0, 0, c.width, c.height);
+  g.fillStyle = fade;
+  g.fillRect(0, 0, c.width, c.height);
   return c;
 }
-function sizeFloorLayer() { floorLayer.width = Math.max(1, Math.round(hive.w)); floorLayer.height = Math.max(1, Math.round(hive.h)); }
+function sizeFloorLayer() {
+  floorLayer.width = Math.max(1, Math.round(hive.w));
+  floorLayer.height = Math.max(1, Math.round(hive.h));
+}
 
 function drawFloorReflection(sec, pulse, flash, liveBursts) {
   if (!floorMask) return;
@@ -184,13 +207,19 @@ function drawFloorReflection(sec, pulse, flash, liveBursts) {
   // 2. warm golden light pool cast by the hive, breathing with its pulse (v1.2.18: it ducks on a burst exactly like
   //    the hive glow; the burst itself is mirrored in blue-white by step 4)
   const a = clamp((0.26 + 0.16 * pulse) * (1 - 0.75 * flash), 0, 0.92);
-  fl.save(); fl.translate(0.5 * w, 0.705 * h); fl.scale(1, 0.4);
+  fl.save();
+  fl.translate(0.5 * w, 0.705 * h);
+  fl.scale(1, 0.4);
   const pool = fl.createRadialGradient(0, 0, 0, 0, 0, 0.48 * w);
   pool.addColorStop(0, `rgba(255,224,102,${a.toFixed(3)})`);
   pool.addColorStop(0.35, `rgba(255,168,34,${(a * 0.7).toFixed(3)})`);
   pool.addColorStop(0.75, `rgba(255,115,0,${(a * 0.25).toFixed(3)})`);
   pool.addColorStop(1, "rgba(255,115,0,0)");
-  fl.fillStyle = pool; fl.beginPath(); fl.arc(0, 0, 0.48 * w, 0, Math.PI * 2); fl.fill(); fl.restore();
+  fl.fillStyle = pool;
+  fl.beginPath();
+  fl.arc(0, 0, 0.48 * w, 0, Math.PI * 2);
+  fl.fill();
+  fl.restore();
   // 3. a soft specular sheen band sweeping along the isometric tile rows
   const per = 5.4, ph = (sec % per) / per, p = -0.25 + ph * 1.5;
   const band = fl.createLinearGradient(0.02 * w, 0.62 * h, 0.98 * w, 0.95 * h);
@@ -200,17 +229,24 @@ function drawFloorReflection(sec, pulse, flash, liveBursts) {
   band.addColorStop(st(0), `rgba(255,246,214,${(0.3 + 0.2 * pulse + 0.3 * flash).toFixed(3)})`);
   band.addColorStop(st(0.09), "rgba(255,240,190,0)");
   band.addColorStop(1, "rgba(255,240,190,0)");
-  fl.fillStyle = band; fl.fillRect(0, 0.58 * h, w, 0.42 * h);
+  fl.fillStyle = band;
+  fl.fillRect(0, 0.58 * h, w, 0.42 * h);
   // 4. electric bursts mirrored as royal-blue specular streaks on the glossy floor (v1.2.18): a soft vertical
   //    royal-blue / indigo wash + a crisp thin white-hot streak, only for the holes of each live group that have already ignited.
   //    Drawn with plain source-over alpha (this layer sits on the normal-blended #bee-canvas), so it stays blue.
   //    v1.2.18 whole-hive overpower: first a broad bright blue-white pool across the glossy porcelain under the tower.
   if (flash > 0.02) {
-    fl.save(); fl.translate(0.5 * w, 0.705 * h); fl.scale(1, 0.4);
+    fl.save();
+    fl.translate(0.5 * w, 0.705 * h);
+    fl.scale(1, 0.4);
     const bp = fl.createRadialGradient(0, 0, 0, 0, 0, 0.5 * w);
     bp.addColorStop(0, `rgba(147,197,253,${(0.78 * flash).toFixed(3)})`); bp.addColorStop(0.3, `rgba(59,130,246,${(0.6 * flash).toFixed(3)})`);
     bp.addColorStop(0.65, `rgba(37,99,235,${(0.28 * flash).toFixed(3)})`); bp.addColorStop(1, "rgba(79,70,229,0)");
-    fl.fillStyle = bp; fl.beginPath(); fl.arc(0, 0, 0.5 * w, 0, Math.PI * 2); fl.fill(); fl.restore();
+    fl.fillStyle = bp;
+    fl.beginPath();
+    fl.arc(0, 0, 0.5 * w, 0, Math.PI * 2);
+    fl.fill();
+    fl.restore();
   }
   for (const b of liveBursts) {
     for (const [j, hIdx] of b.holes.entries()) {
@@ -219,9 +255,18 @@ function drawFloorReflection(sec, pulse, flash, liveBursts) {
       const [hx] = HOLES[hIdx];
       const x = hx * w, y = (0.73 + (0.48 - HOLES[hIdx][1]) * 0.25) * h;
       const g = fl.createRadialGradient(x, y, 0, x, y, 0.06 * w);
-      g.addColorStop(0, `rgba(59,130,246,${(0.7 * L).toFixed(3)})`); g.addColorStop(0.45, `rgba(37,99,235,${(0.34 * L).toFixed(3)})`); g.addColorStop(1, "rgba(79,70,229,0)");
-      fl.save(); fl.translate(x, y); fl.scale(0.45, 1.4); fl.translate(-x, -y);
-      fl.fillStyle = g; fl.beginPath(); fl.arc(x, y, 0.06 * w, 0, Math.PI * 2); fl.fill(); fl.restore();
+      g.addColorStop(0, `rgba(59,130,246,${(0.7 * L).toFixed(3)})`);
+      g.addColorStop(0.45, `rgba(37,99,235,${(0.34 * L).toFixed(3)})`);
+      g.addColorStop(1, "rgba(79,70,229,0)");
+      fl.save();
+      fl.translate(x, y);
+      fl.scale(0.45, 1.4);
+      fl.translate(-x, -y);
+      fl.fillStyle = g;
+      fl.beginPath();
+      fl.arc(x, y, 0.06 * w, 0, Math.PI * 2);
+      fl.fill();
+      fl.restore();
       const len = 0.075 * h * (0.6 + 0.4 * L);
       const st = fl.createLinearGradient(x, y - len, x, y + len);
       st.addColorStop(0, "rgba(37,99,235,0)"); st.addColorStop(0.5, `rgba(255,255,255,${(0.9 * L).toFixed(3)})`); st.addColorStop(1, "rgba(37,99,235,0)");
@@ -235,9 +280,19 @@ function drawFloorReflection(sec, pulse, flash, liveBursts) {
     if (ga < 0.04) continue;
     const x = gl[0] * w, y = gl[1] * h, r = 2.2 + 3.2 * ga;
     fl.strokeStyle = `rgba(255,248,216,${ga.toFixed(3)})`; fl.lineWidth = 0.9;
-    fl.beginPath(); fl.moveTo(x - r * 1.6, y); fl.lineTo(x + r * 1.6, y); fl.moveTo(x, y - r * 0.8); fl.lineTo(x, y + r * 0.8); fl.stroke();
-    const dot = fl.createRadialGradient(x, y, 0, x, y, r); dot.addColorStop(0, `rgba(255,252,236,${ga.toFixed(3)})`); dot.addColorStop(1, "rgba(255,224,102,0)");
-    fl.fillStyle = dot; fl.beginPath(); fl.arc(x, y, r, 0, Math.PI * 2); fl.fill();
+    fl.beginPath();
+    fl.moveTo(x - r * 1.6, y);
+    fl.lineTo(x + r * 1.6, y);
+    fl.moveTo(x, y - r * 0.8);
+    fl.lineTo(x, y + r * 0.8);
+    fl.stroke();
+    const dot = fl.createRadialGradient(x, y, 0, x, y, r);
+    dot.addColorStop(0, `rgba(255,252,236,${ga.toFixed(3)})`);
+    dot.addColorStop(1, "rgba(255,224,102,0)");
+    fl.fillStyle = dot;
+    fl.beginPath();
+    fl.arc(x, y, r, 0, Math.PI * 2);
+    fl.fill();
   }
   // clip everything to the irregular porcelain tile floor
   fl.globalCompositeOperation = "destination-in";
@@ -301,14 +356,23 @@ const CABLE = [[0.5, 0.56], [0.5, 0.68]];
  * Every hole of the chain (ignited by maxAt) is reached before the restrike ends, so the whole channel restrikes.
  */
 function strikeWave(maxAt) {
-  const seg = []; let t = 0;
-  const hold = (d, v) => { t += d; seg.push({ end: t, from: v, to: v }); };
+  const seg = [];
+  let t = 0;
+  const hold = (d, v) => {
+    t += d;
+    seg.push({ end: t, from: v, to: v });
+  };
   hold(rand(...STROKE), 1);
-  const dip = rand(...DIP_LEVEL); hold(rand(...DIP), dip);
+  const dip = rand(...DIP_LEVEL);
+  hold(rand(...DIP), dip);
   hold(Math.max(rand(...RESTRIKE), maxAt + 0.015 - t), rand(...RESTRIKE_LEVEL));
-  if (Math.random() < 0.6) { hold(rand(...DIP), rand(...DIP_LEVEL)); hold(rand(...SNAP3), rand(...SNAP3_LEVEL)); }
+  if (Math.random() < 0.6) {
+    hold(rand(...DIP), rand(...DIP_LEVEL));
+    hold(rand(...SNAP3), rand(...SNAP3_LEVEL));
+  }
   const last = seg[seg.length - 1].to;
-  t += rand(...TAIL); seg.push({ end: t, from: last, to: 0 });
+  t += rand(...TAIL);
+  seg.push({ end: t, from: last, to: 0 });
   return seg;
 }
 /** Envelope value of a strike waveform at time t (0 outside it). */
@@ -324,7 +388,10 @@ function strikeLevel(seg, t) {
 function jagged(x0, y0, x1, y1, segs, amp) {
   const pts = [[x0, y0]];
   const nx = -(y1 - y0), ny = x1 - x0, nl = Math.hypot(nx, ny) || 1;
-  for (let i = 1; i < segs; i++) { const t = i / segs, o = rand(-amp, amp); pts.push([x0 + (x1 - x0) * t + (nx / nl) * o, y0 + (y1 - y0) * t + (ny / nl) * o]); }
+  for (let i = 1; i < segs; i++) {
+    const t = i / segs, o = rand(-amp, amp);
+    pts.push([x0 + (x1 - x0) * t + (nx / nl) * o, y0 + (y1 - y0) * t + (ny / nl) * o]);
+  }
   pts.push([x1, y1]);
   return pts;
 }
@@ -404,7 +471,10 @@ function updateBursts(dt) {
   for (let i = bursts.length - 1; i >= 0; i--) {
     const b = bursts[i];
     b.t += dt;
-    if (b.t >= b.life) { bursts.splice(i, 1); continue; }
+    if (b.t >= b.life) {
+      bursts.splice(i, 1);
+      continue;
+    }
     b.level = strikeLevel(b.wave, b.t); // hard strobe steps, no smoothing: instant snap-on, dips and restrikes
     flashLevel = Math.max(flashLevel, b.level);
     // per-hole ignition (leader hops): a hole snaps on (no ramp) the instant the arc reaches it
@@ -413,7 +483,10 @@ function updateBursts(dt) {
       const on = b.t - b.at[j];
       b.lit[j] = on < 0 ? 0 : b.level;
       if (on >= 0) reached++;
-      if (on >= 0 && !b.sparked[j]) { b.sparked[j] = true; sparkHole(h); }
+      if (on >= 0 && !b.sparked[j]) {
+        b.sparked[j] = true;
+        sparkHole(h);
+      }
     });
     // re-jitter the live arcs every 16-22 ms (1-2 frames), and instantly whenever a new hop lands
     b.arcT -= dt;
@@ -477,7 +550,11 @@ function crackPockets(e, t) {
   }
   return out;
 }
-function strokePts(g, pts) { g.beginPath(); pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); g.stroke(); }
+function strokePts(g, pts) {
+  g.beginPath();
+  pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
+  g.stroke();
+}
 const edgeClampPt = ([x, y], m) => [clamp(x, EDGE_PAD + m, Math.max(EDGE_PAD + m, W - EDGE_PAD - m)), clamp(y, EDGE_PAD + m, Math.max(EDGE_PAD + m, H - EDGE_PAD - m))];
 /** Polyline piece of pts between arc-length fractions s0..s1 (cum = cumulative lengths, cum.at(-1) = total). */
 function subPath(pts, cum, s0, s1) {
@@ -504,7 +581,8 @@ function crackle(pts, amp) {
   return out;
 }
 function drawSeamFlashes(flashes) {
-  el.lineJoin = "round"; el.lineCap = "round";
+  el.lineJoin = "round";
+  el.lineCap = "round";
   flashes.forEach((f, i) => {
     if (f.e < 0.02) return;
     const [xL, , , , , xR] = SEAM_HEX[i];
@@ -513,20 +591,27 @@ function drawSeamFlashes(flashes) {
     const at = (m) => seamContour(i).map(([x, y]) => edgeClampPt(toScreen(x, y), m));
     const pts = at(halo / 2); // widest corona clamped by half its width inside the canvas
     const cum = [0];
-    for (let k = 1; k < pts.length; k++) cum.push(cum[k - 1] + Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]));
+    for (let k = 1; k < pts.length; k++)
+      cum.push(cum[k - 1] + Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]));
     // broken, uneven plasma pockets re-rolled every frame: they jump, stutter and flash white inside royal-blue halos
     for (const { s0, s1, k } of crackPockets(f.e, t)) {
       if (k < 0.02 || s1 - s0 < 0.005) continue;
       const seg = crackle(subPath(pts, cum, s0, s1), 0.9 + 1.2 * hive.s);
       el.strokeStyle = eRgba("halo", 0.3 * k); el.lineWidth = halo; strokePts(el, seg);              // indigo-violet corona (#4f46e5)
-      el.strokeStyle = eRgba("deep", 0.5 * k); el.lineWidth = halo * 0.55; strokePts(el, seg);       // deep royal-blue body (#1d4ed8)
-      el.strokeStyle = eRgba("blue", 0.9 * k); el.lineWidth = 2.6 * hive.s + 1.2; strokePts(el, seg); // vivid electric-blue plasma (#3b82f6)
+      el.strokeStyle = eRgba("deep", 0.5 * k);
+      el.lineWidth = halo * 0.55;
+      strokePts(el, seg);       // deep royal-blue body (#1d4ed8)
+      el.strokeStyle = eRgba("blue", 0.9 * k);
+      el.lineWidth = 2.6 * hive.s + 1.2;
+      strokePts(el, seg); // vivid electric-blue plasma (#3b82f6)
       el.strokeStyle = eRgba("core", 0.98 * k); el.lineWidth = 1.6; strokePts(el, seg);              // blinding white-hot core (#ffffff)
       // crackling micro-arcs leaping out of the crack
       if (Math.random() < 0.6) {
         const [px, py] = seg[Math.floor(Math.random() * seg.length)];
         const arc = jagged(px, py, px + rand(-14, 14) * hive.s, py + rand(-10, 10) * hive.s, 3, 2 * hive.s + 0.6);
-        el.strokeStyle = eRgba("light", 0.85 * k); el.lineWidth = 2.4; strokePts(el, arc);
+        el.strokeStyle = eRgba("light", 0.85 * k);
+        el.lineWidth = 2.4;
+        strokePts(el, arc);
         el.strokeStyle = eRgba("core", 0.95 * k); el.lineWidth = 1.2; strokePts(el, arc);
       }
     }
@@ -559,12 +644,17 @@ function drawHiveFlood(flashes, flash) {
   if (flash < 0.02) return;
   const top = Math.max(1e-6, ...flashes.map((f) => f.e));
   const halo = 10 * hive.s + 4;
-  el.lineJoin = "round"; el.lineCap = "round";
+  el.lineJoin = "round";
+  el.lineCap = "round";
   flashes.forEach((f, i) => {
     const a = flash * (FLOOD_ALPHA[0] + (FLOOD_ALPHA[1] - FLOOD_ALPHA[0]) * clamp(f.e / top, 0, 1));
     const groove = crackle(seamContour(i).map(([x, y]) => edgeClampPt(toScreen(x, y), halo / 2)), 0.5 + 0.6 * hive.s);
-    el.strokeStyle = eRgba("blue", 0.5 * a); el.lineWidth = halo; strokePts(el, groove);              // electric-blue spill (#3b82f6)
-    el.strokeStyle = eRgba("light", a); el.lineWidth = 5 * hive.s + 1.8; strokePts(el, groove);       // vivid blue-white flood (#60a5fa)
+    el.strokeStyle = eRgba("blue", 0.5 * a);
+    el.lineWidth = halo;
+    strokePts(el, groove);              // electric-blue spill (#3b82f6)
+    el.strokeStyle = eRgba("light", a);
+    el.lineWidth = 5 * hive.s + 1.8;
+    strokePts(el, groove);       // vivid blue-white flood (#60a5fa)
     el.strokeStyle = eRgba("ice", 0.55 * a); el.lineWidth = 1.2; strokePts(el, groove);              // white-hot shimmer (#f4f9ff)
   });
   const ha = flash * FLOOD_ALPHA[1];
@@ -572,8 +662,14 @@ function drawHiveFlood(flashes, flash) {
     const [hx, hy] = toScreen(x, y);
     const r = edgeSafe(hx, hy, (face === 0 ? 15 : 11) * hive.s + 3);
     const g = el.createRadialGradient(hx, hy, 0, hx, hy, r);
-    g.addColorStop(0, eRgba("ice", ha)); g.addColorStop(0.3, eRgba("light", 0.92 * ha)); g.addColorStop(0.6, eRgba("blue", 0.78 * ha)); g.addColorStop(1, eRgba("royal", 0));
-    el.fillStyle = g; el.beginPath(); el.arc(hx, hy, r, 0, Math.PI * 2); el.fill();
+    g.addColorStop(0, eRgba("ice", ha));
+    g.addColorStop(0.3, eRgba("light", 0.92 * ha));
+    g.addColorStop(0.6, eRgba("blue", 0.78 * ha));
+    g.addColorStop(1, eRgba("royal", 0));
+    el.fillStyle = g;
+    el.beginPath();
+    el.arc(hx, hy, r, 0, Math.PI * 2);
+    el.fill();
   }
   el.lineCap = "butt";
 }
@@ -588,15 +684,24 @@ function drawLight(sec, pulse, dt) {
   const duck = 1 - 0.88 * flashLevel;
   const ca = (0.1 + 0.12 * pulse) * duck;
   core.addColorStop(0, `rgba(255,224,102,${ca.toFixed(3)})`); core.addColorStop(0.5, `rgba(255,168,34,${(ca * 0.55).toFixed(3)})`); core.addColorStop(1, "rgba(255,115,0,0)");
-  fx.fillStyle = core; fx.beginPath(); fx.arc(cx, cy, cr, 0, Math.PI * 2); fx.fill();
+  fx.fillStyle = core;
+  fx.beginPath();
+  fx.arc(cx, cy, cr, 0, Math.PI * 2);
+  fx.fill();
   // seam bloom
   const sa = (0.1 + 0.16 * pulse) * duck;
   for (const [x, y] of SEAMS) {
     const [sx, sy] = toScreen(x, y);
-    fx.save(); fx.translate(sx, sy); fx.scale(1, 0.12);
+    fx.save();
+    fx.translate(sx, sy);
+    fx.scale(1, 0.12);
     const g = fx.createRadialGradient(0, 0, 0, 0, 0, 0.14 * hive.w);
     g.addColorStop(0, `rgba(255,236,160,${sa.toFixed(3)})`); g.addColorStop(1, "rgba(255,168,34,0)");
-    fx.fillStyle = g; fx.beginPath(); fx.arc(0, 0, 0.14 * hive.w, 0, Math.PI * 2); fx.fill(); fx.restore();
+    fx.fillStyle = g;
+    fx.beginPath();
+    fx.arc(0, 0, 0.14 * hive.w, 0, Math.PI * 2);
+    fx.fill();
+    fx.restore();
   }
   // steady ember glow in every hole
   for (const [x, y, face] of HOLES) {
@@ -604,7 +709,10 @@ function drawLight(sec, pulse, dt) {
     const r = edgeSafe(hx, hy, (face === 0 ? 16 : 11) * hive.s);
     const g = fx.createRadialGradient(hx, hy, 0, hx, hy, r);
     g.addColorStop(0, `rgba(255,224,102,${((0.16 + 0.14 * pulse) * duck).toFixed(3)})`); g.addColorStop(1, "rgba(255,168,34,0)");
-    fx.fillStyle = g; fx.beginPath(); fx.arc(hx, hy, r, 0, Math.PI * 2); fx.fill();
+    fx.fillStyle = g;
+    fx.beginPath();
+    fx.arc(hx, hy, r, 0, Math.PI * 2);
+    fx.fill();
   }
   fx.globalCompositeOperation = "source-over";
   drawElectric(dt);
@@ -624,7 +732,8 @@ function drawElectric(dt) {
   // in ONLY the holes of each live burst group
   for (const b of bursts) {
     if (b.level < 0.02) continue;
-    el.lineJoin = "round"; el.lineCap = "round";
+    el.lineJoin = "round";
+    el.lineCap = "round";
     const AL = b.level;
     for (const arc of b.arcs) drawBolt(arc, AL);
     if (b.snap) {
@@ -634,8 +743,14 @@ function drawElectric(dt) {
       const [cx, cy] = b.snap.main[b.snap.main.length - 1];
       const r = edgeSafe(cx, cy, 22 * hive.s + 6);
       const g = el.createRadialGradient(cx, cy, 0, cx, cy, r);
-      g.addColorStop(0, eRgba("core", 0.95 * SL)); g.addColorStop(0.15, eRgba("light", 0.8 * SL)); g.addColorStop(0.45, eRgba("royal", 0.35 * SL)); g.addColorStop(1, eRgba("halo", 0));
-      el.fillStyle = g; el.beginPath(); el.arc(cx, cy, r, 0, Math.PI * 2); el.fill();
+      g.addColorStop(0, eRgba("core", 0.95 * SL));
+      g.addColorStop(0.15, eRgba("light", 0.8 * SL));
+      g.addColorStop(0.45, eRgba("royal", 0.35 * SL));
+      g.addColorStop(1, eRgba("halo", 0));
+      el.fillStyle = g;
+      el.beginPath();
+      el.arc(cx, cy, r, 0, Math.PI * 2);
+      el.fill();
     }
     b.holes.forEach((i, j) => {
       const L = b.lit[j];
@@ -644,8 +759,13 @@ function drawElectric(dt) {
       // wide royal-blue / indigo-violet ionized bloom over the stepped faces + a white-hot flare in the hole itself
       const R = edgeSafe(hx, hy, (78 + 40 * L) * hive.s);
       const halo = el.createRadialGradient(hx, hy, 0, hx, hy, R);
-      halo.addColorStop(0, eRgba("deep", 0.34 * L)); halo.addColorStop(0.45, eRgba("halo", 0.14 * L)); halo.addColorStop(1, eRgba("halo", 0));
-      el.fillStyle = halo; el.beginPath(); el.arc(hx, hy, R, 0, Math.PI * 2); el.fill();
+      halo.addColorStop(0, eRgba("deep", 0.34 * L));
+      halo.addColorStop(0.45, eRgba("halo", 0.14 * L));
+      halo.addColorStop(1, eRgba("halo", 0));
+      el.fillStyle = halo;
+      el.beginPath();
+      el.arc(hx, hy, R, 0, Math.PI * 2);
+      el.fill();
       const r = edgeSafe(hx, hy, (36 + 26 * L) * hive.s);
       const g = el.createRadialGradient(hx, hy, 0, hx, hy, r);
       g.addColorStop(0, eRgba("core", L));
@@ -654,7 +774,10 @@ function drawElectric(dt) {
       g.addColorStop(0.36, eRgba("blue", 0.78 * L));
       g.addColorStop(0.58, eRgba("royal", 0.36 * L));
       g.addColorStop(1, eRgba("halo", 0));
-      el.fillStyle = g; el.beginPath(); el.arc(hx, hy, r, 0, Math.PI * 2); el.fill();
+      el.fillStyle = g;
+      el.beginPath();
+      el.arc(hx, hy, r, 0, Math.PI * 2);
+      el.fill();
       // high-energy crackle inside the hole (white-hot filaments)
       const cr2 = 6 * hive.s + 2;
       el.strokeStyle = eRgba("core", L); el.lineWidth = 1.6;
@@ -664,7 +787,8 @@ function drawElectric(dt) {
       }
       // tiny electric-blue micro-spark streaks around the hole rim
       if (L > 0.35) {
-        el.strokeStyle = eRgba("light", 0.95 * L); el.lineWidth = 1.1;
+        el.strokeStyle = eRgba("light", 0.95 * L);
+        el.lineWidth = 1.1;
         for (let k = 0; k < 2; k++) {
           const a0 = rand(0, Math.PI * 2), r0 = cr2 * 0.8, r1 = cr2 + rand(4, 12) * hive.s * 2;
           strokePts(el, jagged(hx + Math.cos(a0) * r0, hy + Math.sin(a0) * r0, hx + Math.cos(a0) * r1, hy + Math.sin(a0) * r1, 3, 1.6));
@@ -676,9 +800,14 @@ function drawElectric(dt) {
   for (let i = sparks.length - 1; i >= 0; i--) {
     const s = sparks[i];
     s.life -= dt * s.decay;
-    if (s.life <= 0) { sparks.splice(i, 1); continue; }
+    if (s.life <= 0) {
+      sparks.splice(i, 1);
+      continue;
+    }
     s.vy += SPARK_GRAVITY * dt; s.vx *= 1 - 2.2 * dt; s.vy *= 1 - 1.2 * dt;
-    const px = s.x, py = s.y; s.x += s.vx * dt; s.y += s.vy * dt;
+    const px = s.x, py = s.y;
+    s.x += s.vx * dt;
+    s.y += s.vy * dt;
     const tx = px - s.vx * 0.03, ty = py - s.vy * 0.03;
     el.strokeStyle = eRgba(s.tail, 0.8 * s.life); el.lineWidth = 2.6;
     el.beginPath(); el.moveTo(tx, ty); el.lineTo(s.x, s.y); el.stroke();
@@ -706,13 +835,20 @@ function drawDrop(x, y, r, stretch, alpha) {
   ctx.arc(x, y, r, 0, Math.PI, false);
   ctx.bezierCurveTo(x - r, y - r * 0.7, x - r * 0.3, y - r - stretch * 0.5, x, y - r - stretch);
   const g = ctx.createRadialGradient(x - r * 0.3, y - r * 0.3, 0, x, y, r * 1.25);
-  g.addColorStop(0, "#ffe58a"); g.addColorStop(0.45, "#f6a91f"); g.addColorStop(0.85, "#b8620a"); g.addColorStop(1, "rgba(140,70,5,.92)");
-  ctx.fillStyle = g; ctx.fill();
+  g.addColorStop(0, "#ffe58a");
+  g.addColorStop(0.45, "#f6a91f");
+  g.addColorStop(0.85, "#b8620a");
+  g.addColorStop(1, "rgba(140,70,5,.92)");
+  ctx.fillStyle = g;
+  ctx.fill();
   // specular white highlight + warm rim light
   ctx.fillStyle = "rgba(255,255,255,.92)";
   ctx.beginPath(); ctx.ellipse(x - r * 0.36, y - r * 0.32, Math.max(0.5, r * 0.3), Math.max(0.4, r * 0.2), -0.5, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = "rgba(255,236,170,.55)"; ctx.lineWidth = Math.max(0.5, r * 0.16);
-  ctx.beginPath(); ctx.arc(x, y, r * 0.78, 0.15 * Math.PI, 0.6 * Math.PI); ctx.stroke();
+  ctx.strokeStyle = "rgba(255,236,170,.55)";
+  ctx.lineWidth = Math.max(0.5, r * 0.16);
+  ctx.beginPath();
+  ctx.arc(x, y, r * 0.78, 0.15 * Math.PI, 0.6 * Math.PI);
+  ctx.stroke();
   ctx.globalAlpha = 1;
 }
 function updateDrips(dt) {
@@ -720,10 +856,17 @@ function updateDrips(dt) {
     const [x0, y0, x1, y1] = d.def;
     const total = (y1 - y0) * IMG_H; // fall distance in image px
     d.t += dt;
-    if (d.phase === "wait") { if (d.t >= d.wait) { d.phase = "form"; d.t = 0; } continue; }
+    if (d.phase === "wait") {
+      if (d.t >= d.wait) {
+        d.phase = "form";
+        d.t = 0;
+      }
+      continue;
+    }
     if (d.phase === "form") { if (d.t >= d.form) { d.phase = "fall"; d.t = 0; d.y = 0; d.v = 0; d.thread = 1; } continue; }
     if (d.phase === "fall") {
-      d.v += HONEY_G * dt; d.y += d.v * dt;
+      d.v += HONEY_G * dt;
+      d.y += d.v * dt;
       d.thread = Math.max(0, d.thread - dt * (d.y > total * 0.4 ? 5 : 0.6));
       if (d.y >= total) {
         if (!d.free) {
@@ -731,7 +874,10 @@ function updateDrips(dt) {
           ripples.push({ x: px, y: py, r: pr, t: 0 }, { x: px, y: py, r: pr, t: -0.2 });
           for (let k = 0; k < 3; k++) splashes.push({ x: x1, y: y1, vx: rand(-40, 40), vy: rand(-70, -30), life: 1 });
         }
-        d.phase = "wait"; d.t = 0; d.wait = rand(0.1, 0.8); d.form = rand(0.9, 1.9);
+        d.phase = "wait";
+        d.t = 0;
+        d.wait = rand(0.1, 0.8);
+        d.form = rand(0.9, 1.9);
       }
     }
   }
@@ -748,24 +894,43 @@ function drawHoney(sec, dt) {
     const [sx, sy] = toScreen(x, y0 + (y1 - y0) * k);
     const len = 12 * s + 4, a = Math.sin(k * Math.PI) * 0.6;
     const g = ctx.createLinearGradient(sx, sy - len, sx, sy + len);
-    g.addColorStop(0, "rgba(255,240,200,0)"); g.addColorStop(0.5, `rgba(255,248,222,${a.toFixed(3)})`); g.addColorStop(1, "rgba(255,240,200,0)");
-    ctx.fillStyle = g; ctx.beginPath(); ctx.ellipse(sx, sy, 1.4, len, 0, 0, Math.PI * 2); ctx.fill();
+    g.addColorStop(0, "rgba(255,240,200,0)");
+    g.addColorStop(0.5, `rgba(255,248,222,${a.toFixed(3)})`);
+    g.addColorStop(1, "rgba(255,240,200,0)");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.ellipse(sx, sy, 1.4, len, 0, 0, Math.PI * 2);
+    ctx.fill();
   }
   // gentle golden ripple rings on the floor pools
   for (let i = ripples.length - 1; i >= 0; i--) {
-    const rp = ripples[i]; rp.t += dt;
-    if (rp.t > 1.1) { ripples.splice(i, 1); continue; }
+    const rp = ripples[i];
+    rp.t += dt;
+    if (rp.t > 1.1) {
+      ripples.splice(i, 1);
+      continue;
+    }
     if (rp.t < 0) continue;
     const k = rp.t / 1.1, [px, py] = toScreen(rp.x, rp.y), rr = (0.25 + 1.15 * k) * rp.r * hive.w;
-    ctx.strokeStyle = `rgba(255,226,140,${(0.7 * (1 - k)).toFixed(3)})`; ctx.lineWidth = 1.2 * (1 - k) + 0.4;
+    ctx.strokeStyle = `rgba(255,226,140,${(0.7 * (1 - k)).toFixed(3)})`;
+    ctx.lineWidth = 1.2 * (1 - k) + 0.4;
     ctx.beginPath(); ctx.ellipse(px, py, rr, rr * 0.36, 0, 0, Math.PI * 2); ctx.stroke();
   }
   for (let i = splashes.length - 1; i >= 0; i--) {
-    const sp = splashes[i]; sp.life -= dt * 2.6;
-    if (sp.life <= 0) { splashes.splice(i, 1); continue; }
-    sp.vy += 260 * dt; sp.x += (sp.vx * dt) / hive.w; sp.y += (sp.vy * dt) / hive.h;
+    const sp = splashes[i];
+    sp.life -= dt * 2.6;
+    if (sp.life <= 0) {
+      splashes.splice(i, 1);
+      continue;
+    }
+    sp.vy += 260 * dt;
+    sp.x += (sp.vx * dt) / hive.w;
+    sp.y += (sp.vy * dt) / hive.h;
     const [px, py] = toScreen(sp.x, sp.y);
-    ctx.fillStyle = `rgba(255,196,70,${sp.life.toFixed(3)})`; ctx.beginPath(); ctx.arc(px, py, 1.1, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = `rgba(255,196,70,${sp.life.toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(px, py, 1.1, 0, Math.PI * 2);
+    ctx.fill();
   }
   // forming / swelling / falling drops + their thin stretching golden strands
   for (const d of drips) {
@@ -785,9 +950,14 @@ function drawHoney(sec, dt) {
     const r = rMax * (1 - 0.18 * vel), stretch = rMax * (0.9 + 1.6 * vel);
     if (d.thread > 0.02) {
       const g = ctx.createLinearGradient(sx, sy, dx, dy);
-      g.addColorStop(0, `rgba(255,190,60,${(0.85 * d.thread).toFixed(3)})`); g.addColorStop(1, `rgba(235,150,30,${(0.6 * d.thread).toFixed(3)})`);
-      ctx.strokeStyle = g; ctx.lineWidth = Math.max(0.5, rMax * 0.42 * d.thread);
-      ctx.beginPath(); ctx.moveTo(sx, sy); ctx.quadraticCurveTo(sx + (dx - sx) * 0.6, sy + (dy - sy) * 0.5, dx, dy - r - stretch * 0.6); ctx.stroke();
+      g.addColorStop(0, `rgba(255,190,60,${(0.85 * d.thread).toFixed(3)})`);
+      g.addColorStop(1, `rgba(235,150,30,${(0.6 * d.thread).toFixed(3)})`);
+      ctx.strokeStyle = g;
+      ctx.lineWidth = Math.max(0.5, rMax * 0.42 * d.thread);
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.quadraticCurveTo(sx + (dx - sx) * 0.6, sy + (dy - sy) * 0.5, dx, dy - r - stretch * 0.6);
+      ctx.stroke();
     }
     const fade = d.free ? clamp((1 - k) / 0.25, 0, 1) : 1;
     drawDrop(dx, dy, r, stretch, 0.97 * fade);
@@ -817,7 +987,8 @@ const BEE_DOWN = [
 const PAL = { k: "#2b2017", y: "#f2b33d", h: "#ffd877", e: "#fff6dc", w: "rgba(255,255,255,0.55)", v: "rgba(255,255,255,0.85)" };
 function makeSprite(rows, flip) {
   const c = document.createElement("canvas");
-  c.width = rows[0].length; c.height = rows.length;
+  c.width = rows[0].length;
+  c.height = rows.length;
   const g = c.getContext("2d");
   rows.forEach((row, y) => [...row].forEach((ch, x) => {
     if (!PAL[ch]) return;
@@ -855,9 +1026,17 @@ function bezier(p0, p1, p2, p3, t) {
 
 class Bee {
   constructor(i) {
-    this.trail = []; this.flap = rand(0, 1); this.flapHz = rand(20, 28); this.wobble = rand(0, Math.PI * 2);
-    this.state = "wait"; this.timer = rand(0, 2.4) + i * 0.06; // staggered start: never a synchronized march
-    this.pos = [-100, -100]; this.alpha = 0; this.scale = 1; this.face = 0; this.z = 400;
+    this.trail = [];
+    this.flap = rand(0, 1);
+    this.flapHz = rand(20, 28);
+    this.wobble = rand(0, Math.PI * 2);
+    this.state = "wait";
+    this.timer = rand(0, 2.4) + i * 0.06; // staggered start: never a synchronized march
+    this.pos = [-100, -100];
+    this.alpha = 0;
+    this.scale = 1;
+    this.face = 0;
+    this.z = 400;
   }
   plan(inbound) {
     const hole = pick(HOLES);
@@ -874,11 +1053,29 @@ class Bee {
     this.path = inbound ? [edge, mid, near, [hx, hy]] : [[hx, hy], near, mid, edge];
     const len = Math.hypot(edge[0] - hx, edge[1] - hy) * 1.25;
     this.dur = clamp(len / (rand(180, 360) * travelScale()), BEE_MIN_DUR, BEE_MAX_DUR); // fast, varied speeds (px/s), scaled to the screen
-    this.t = 0; this.inbound = inbound; this.depth = rand(0.85, 1.25);
+    this.t = 0;
+    this.inbound = inbound;
+    this.depth = rand(0.85, 1.25);
   }
   update(dt) {
-    if (this.state === "wait") { this.timer -= dt; if (this.timer <= 0) { this.plan(true); this.state = "fly"; this.trail = []; } return; }
-    if (this.state === "inside") { this.timer -= dt; if (this.timer <= 0) { this.plan(false); this.state = "fly"; this.trail = []; } return; }
+    if (this.state === "wait") {
+      this.timer -= dt;
+      if (this.timer <= 0) {
+        this.plan(true);
+        this.state = "fly";
+        this.trail = [];
+      }
+      return;
+    }
+    if (this.state === "inside") {
+      this.timer -= dt;
+      if (this.timer <= 0) {
+        this.plan(false);
+        this.state = "fly";
+        this.trail = [];
+      }
+      return;
+    }
     this.t = Math.min(1, this.t + dt / this.dur);
     const e = this.t < 0.5 ? 2 * this.t * this.t : 1 - Math.pow(-2 * this.t + 2, 2) / 2; // ease in-out
     const p = bezier(...this.path, e);
@@ -896,15 +1093,33 @@ class Bee {
     this.trail.push([this.pos[0], this.pos[1]]);
     if (this.trail.length > 22) this.trail.shift();
     if (this.t >= 1) {
-      if (this.inbound) { this.state = "inside"; this.timer = rand(0.3, 1.8); this.alpha = 0; }
-      else { this.state = "wait"; this.timer = rand(0.1, 1.2); }
+      if (this.inbound) {
+        this.state = "inside";
+        this.timer = rand(0.3, 1.8);
+        this.alpha = 0;
+      } else {
+        this.state = "wait";
+        this.timer = rand(0.1, 1.2);
+      }
       this.trail = [];
     }
   }
 }
 // A bee darting right past the camera: big, very fast, nearly straight across the whole viewport.
 class Zoomer {
-  constructor() { this.state = "wait"; this.timer = rand(0.8, 2.2); this.trail = []; this.flap = 0; this.flapHz = 30; this.depth = 2; this.alpha = 0; this.pos = [-100, -100]; this.face = 0; this.scale = 2; this.z = 600; }
+  constructor() {
+    this.state = "wait";
+    this.timer = rand(0.8, 2.2);
+    this.trail = [];
+    this.flap = 0;
+    this.flapHz = 30;
+    this.depth = 2;
+    this.alpha = 0;
+    this.pos = [-100, -100];
+    this.face = 0;
+    this.scale = 2;
+    this.z = 600;
+  }
   update(dt) {
     if (this.state === "wait") {
       this.timer -= dt;
@@ -913,7 +1128,9 @@ class Zoomer {
       const a = [ltr ? -40 : W + 40, y0], b = [ltr ? W + 40 : -40, y1];
       this.path = [a, [W * (ltr ? 0.35 : 0.65), rand(0, H)], [W * (ltr ? 0.65 : 0.35), rand(0, H)], b];
       this.dur = Math.min(ZOOM_MAX_DUR, (W + 80) / (rand(520, 780) * travelScale())); this.t = 0; this.state = "fly"; this.trail = [];
-      this.scale = Math.random() < 0.5 ? 3 : 2; this.face = ltr ? 0 : 1; this.zMin = rand(40, 90);
+      this.scale = Math.random() < 0.5 ? 3 : 2;
+      this.face = ltr ? 0 : 1;
+      this.zMin = rand(40, 90);
     }
     this.t = Math.min(1, this.t + dt / this.dur);
     this.pos = bezier(...this.path, this.t);
@@ -921,7 +1138,11 @@ class Zoomer {
     this.z = this.zMin + 900 * Math.abs(this.t - 0.5); // closest approach at mid-flight
     this.trail.push([this.pos[0], this.pos[1]]);
     if (this.trail.length > 14) this.trail.shift();
-    if (this.t >= 1) { this.state = "wait"; this.timer = REDUCED ? 1e9 : rand(2.6, 6.2); this.trail = []; }
+    if (this.t >= 1) {
+      this.state = "wait";
+      this.timer = REDUCED ? 1e9 : rand(2.6, 6.2);
+      this.trail = [];
+    }
   }
 }
 const bees = Array.from({ length: BEE_COUNT }, (_, i) => new Bee(i));
@@ -934,23 +1155,39 @@ function drawTrail(b) {
   const tr = b.trail;
   if (tr.length < 3) return;
   // keep only the last ~35-60 px of path
-  let len = 0; let start = tr.length - 1;
+  let len = 0;
+  let start = tr.length - 1;
   const maxLen = 38 + 20 * b.depth;
-  for (let i = tr.length - 1; i > 0; i--) { len += Math.hypot(tr[i][0] - tr[i - 1][0], tr[i][1] - tr[i - 1][1]); start = i - 1; if (len > maxLen) break; }
+  for (let i = tr.length - 1; i > 0; i--) {
+    len += Math.hypot(tr[i][0] - tr[i - 1][0], tr[i][1] - tr[i - 1][1]);
+    start = i - 1;
+    if (len > maxLen) break;
+  }
   const n = tr.length - 1 - start;
   for (let i = start + 1; i < tr.length; i++) {
     const k = (i - start) / n; // 0 tail -> 1 head
     ctx.strokeStyle = `rgba(255, 206, 112, ${(0.28 * k * k * b.alpha).toFixed(3)})`;
     ctx.lineWidth = 0.35 + 1.05 * k;
-    ctx.beginPath(); ctx.moveTo(tr[i - 1][0], tr[i - 1][1]); ctx.lineTo(tr[i][0], tr[i][1]); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(tr[i - 1][0], tr[i - 1][1]);
+    ctx.lineTo(tr[i][0], tr[i][1]);
+    ctx.stroke();
   }
-  if (Math.random() < 0.05 && b.alpha > 0.5) { const p = tr[Math.max(0, start)]; motes.push({ x: p[0], y: p[1], vx: rand(-6, 6), vy: rand(2, 10), life: 1 }); }
+  if (Math.random() < 0.05 && b.alpha > 0.5) {
+    const p = tr[Math.max(0, start)];
+    motes.push({ x: p[0], y: p[1], vx: rand(-6, 6), vy: rand(2, 10), life: 1 });
+  }
 }
 function drawMotes(dt) {
   for (let i = motes.length - 1; i >= 0; i--) {
     const m = motes[i];
-    m.life -= dt * 1.4; m.x += m.vx * dt; m.y += m.vy * dt;
-    if (m.life <= 0) { motes.splice(i, 1); continue; }
+    m.life -= dt * 1.4;
+    m.x += m.vx * dt;
+    m.y += m.vy * dt;
+    if (m.life <= 0) {
+      motes.splice(i, 1);
+      continue;
+    }
     ctx.fillStyle = `rgba(255, 220, 140, ${(0.45 * m.life).toFixed(3)})`;
     ctx.fillRect(Math.round(m.x), Math.round(m.y), 1, 1);
   }
@@ -972,7 +1209,8 @@ let running = true;
 function frame(now) {
   if (!running) return;
   requestAnimationFrame(frame);
-  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
   const sec = now / 1000, pulse = pulseAt(sec);
   updateBursts(dt);
   updateDrips(dt);
@@ -983,7 +1221,11 @@ function frame(now) {
   drawHoney(sec, dt);
   ctx.imageSmoothingEnabled = false;
   const fliers = [...bees, ...zoomers];
-  for (const b of fliers) { b.update(dt); b.flap += dt * b.flapHz; drawTrail(b); }
+  for (const b of fliers) {
+    b.update(dt);
+    b.flap += dt * b.flapHz;
+    drawTrail(b);
+  }
   drawMotes(dt);
   for (const b of fliers) drawBee(b);
   updateAudio(dt);
@@ -1008,59 +1250,110 @@ let muted = (() => { try { return localStorage.getItem("hmd_splash_muted") === "
 function noiseBuffer(ac, secs) {
   const len = Math.floor(ac.sampleRate * secs), buf = ac.createBuffer(1, len, ac.sampleRate), ch = buf.getChannelData(0);
   let l = 0;
-  for (let i = 0; i < len; i++) { l = l * 0.82 + (Math.random() * 2 - 1) * 0.18; ch[i] = l * 2.2; }
+  for (let i = 0; i < len; i++) {
+    l = l * 0.82 + (Math.random() * 2 - 1) * 0.18;
+    ch[i] = l * 2.2;
+  }
   return buf;
 }
 function wingWave(ac) {
   // honeybee wing-buzz harmonics: strong fundamental + 2nd/3rd, a soft comb of upper partials
   const N = 18, real = new Float32Array(N), imag = new Float32Array(N);
-  for (let n = 1; n < N; n++) imag[n] = n === 1 ? 1 : n === 2 ? 0.72 : n === 3 ? 0.48 : (0.75 / Math.pow(n, 1.2)) * (n % 2 ? 1 : 0.7);
+  for (let n = 1; n < N; n++)
+    imag[n] = n === 1 ? 1 : n === 2 ? 0.72 : n === 3 ? 0.48 : (0.75 / Math.pow(n, 1.2)) * (n % 2 ? 1 : 0.7);
   return ac.createPeriodicWave(real, imag);
 }
 function buildHiveSoundscape(ac) {
   // gain staging (v1.2.12): voices -> mix -> soften -> comp -> master -> destination. master sits strictly AFTER the
   // compressor so the compressor's automatic make-up gain can never lift the final output above HIVE_GAIN.
   const mix = ac.createGain(); mix.gain.value = 1;
-  const master = ac.createGain(); master.gain.value = 0;
+  const master = ac.createGain();
+  master.gain.value = 0;
   const comp = ac.createDynamicsCompressor();
-  comp.threshold.value = -20; comp.knee.value = 14; comp.ratio.value = 4; comp.attack.value = 0.008; comp.release.value = 0.3;
+  comp.threshold.value = -20;
+  comp.knee.value = 14;
+  comp.ratio.value = 4;
+  comp.attack.value = 0.008;
+  comp.release.value = 0.3;
   // gentle high-shelf on the bus takes the harsh edge off the wing harmonics, keeping the hum warm
   const soften = ac.createBiquadFilter(); soften.type = "highshelf"; soften.frequency.value = 2400; soften.gain.value = -4;
   mix.connect(soften).connect(comp);
   comp.connect(master).connect(ac.destination);
   const wave = wingWave(ac), nbuf = noiseBuffer(ac, 2.5);
   const starts = [];
-  const lfo = (hz, depth, target) => { const o = ac.createOscillator(); o.frequency.value = hz; const g = ac.createGain(); g.gain.value = depth; o.connect(g).connect(target); starts.push(o); return o; };
+  const lfo = (hz, depth, target) => {
+    const o = ac.createOscillator();
+    o.frequency.value = hz;
+    const g = ac.createGain();
+    g.gain.value = depth;
+    o.connect(g).connect(target);
+    starts.push(o);
+    return o;
+  };
 
   // --- warm distant colony hum: 6 slightly detuned wing voices breathing organically
-  const colony = ac.createGain(); colony.gain.value = 0.5;
-  const colonyLp = ac.createBiquadFilter(); colonyLp.type = "lowpass"; colonyLp.frequency.value = 700; colonyLp.Q.value = 0.5;
-  const colonyForm = ac.createBiquadFilter(); colonyForm.type = "peaking"; colonyForm.frequency.value = 470; colonyForm.Q.value = 1.1; colonyForm.gain.value = 5;
+  const colony = ac.createGain();
+  colony.gain.value = 0.5;
+  const colonyLp = ac.createBiquadFilter();
+  colonyLp.type = "lowpass";
+  colonyLp.frequency.value = 700;
+  colonyLp.Q.value = 0.5;
+  const colonyForm = ac.createBiquadFilter();
+  colonyForm.type = "peaking";
+  colonyForm.frequency.value = 470;
+  colonyForm.Q.value = 1.1;
+  colonyForm.gain.value = 5;
   colony.connect(colonyForm).connect(colonyLp).connect(mix);
   for (let i = 0; i < 6; i++) {
     const o = ac.createOscillator(); o.setPeriodicWave(wave); o.frequency.value = 200 + i * 9.5 + rand(-3, 3);
     lfo(rand(0.06, 0.21), rand(3, 8), o.frequency);           // slow organic pitch drift
-    const g = ac.createGain(); g.gain.value = 0.045;
+    const g = ac.createGain();
+    g.gain.value = 0.045;
     lfo(rand(0.1, 0.28), 0.022, g.gain);                        // breathing swell
     const p = ac.createStereoPanner(); p.pan.value = -0.6 + (1.2 * i) / 5;
-    o.connect(g).connect(p).connect(colony); starts.push(o);
+    o.connect(g).connect(p).connect(colony);
+    starts.push(o);
   }
-  const rustle = ac.createBufferSource(); rustle.buffer = nbuf; rustle.loop = true;
-  const rbp = ac.createBiquadFilter(); rbp.type = "bandpass"; rbp.frequency.value = 380; rbp.Q.value = 0.7;
-  const rg = ac.createGain(); rg.gain.value = 0.05; lfo(0.17, 0.02, rg.gain);
-  rustle.connect(rbp).connect(rg).connect(colony); starts.push(rustle);
+  const rustle = ac.createBufferSource();
+  rustle.buffer = nbuf;
+  rustle.loop = true;
+  const rbp = ac.createBiquadFilter();
+  rbp.type = "bandpass";
+  rbp.frequency.value = 380;
+  rbp.Q.value = 0.7;
+  const rg = ac.createGain();
+  rg.gain.value = 0.05;
+  lfo(0.17, 0.02, rg.gain);
+  rustle.connect(rbp).connect(rg).connect(colony);
+  starts.push(rustle);
 
   // --- flyby voices (close / mid / far): wing harmonics + air noise -> distance low-pass -> gain -> stereo pan
   const voices = LAYERS.map((L) => {
-    const osc = ac.createOscillator(); osc.setPeriodicWave(wave); osc.frequency.value = 232;
-    const am = ac.createGain(); am.gain.value = 0.75; lfo(rand(9, 14), 0.18, am.gain); // wing-stroke flutter
-    const air = ac.createBufferSource(); air.buffer = nbuf; air.loop = true;
-    const airBp = ac.createBiquadFilter(); airBp.type = "bandpass"; airBp.frequency.value = 480; airBp.Q.value = 3;
-    const airG = ac.createGain(); airG.gain.value = 0.35;
-    const lp = ac.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 900; lp.Q.value = 0.7;
-    const env = ac.createGain(); env.gain.value = 0;
-    const pan = ac.createStereoPanner(); pan.pan.value = 0;
-    osc.connect(am).connect(lp); air.connect(airBp).connect(airG).connect(lp);
+    const osc = ac.createOscillator();
+    osc.setPeriodicWave(wave);
+    osc.frequency.value = 232;
+    const am = ac.createGain();
+    am.gain.value = 0.75;
+    lfo(rand(9, 14), 0.18, am.gain); // wing-stroke flutter
+    const air = ac.createBufferSource();
+    air.buffer = nbuf;
+    air.loop = true;
+    const airBp = ac.createBiquadFilter();
+    airBp.type = "bandpass";
+    airBp.frequency.value = 480;
+    airBp.Q.value = 3;
+    const airG = ac.createGain();
+    airG.gain.value = 0.35;
+    const lp = ac.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.value = 900;
+    lp.Q.value = 0.7;
+    const env = ac.createGain();
+    env.gain.value = 0;
+    const pan = ac.createStereoPanner();
+    pan.pan.value = 0;
+    osc.connect(am).connect(lp);
+    air.connect(airBp).connect(airG).connect(lp);
     lp.connect(env).connect(pan).connect(mix);
     starts.push(osc, air);
     return { ...L, osc, airBp, lp, env, pan, bee: null, prevD: null, base: rand(222, 248), hold: 0 };
@@ -1082,9 +1375,16 @@ function updateAudio(dt) {
     v.hold -= dt;
     if (!v.bee || v.bee.state !== "fly" || (v.hold <= 0 && v.layer !== "close")) {
       const nb = pickTarget(v, taken);
-      if (nb !== v.bee) { v.bee = nb; v.prevD = null; v.hold = rand(0.8, 1.6); }
+      if (nb !== v.bee) {
+        v.bee = nb;
+        v.prevD = null;
+        v.hold = rand(0.8, 1.6);
+      }
     }
-    if (!v.bee) { v.env.gain.setTargetAtTime(0, now, 0.12); continue; }
+    if (!v.bee) {
+      v.env.gain.setTargetAtTime(0, now, 0.12);
+      continue;
+    }
     taken.add(v.bee);
     const b = v.bee, dx = b.pos[0] - lx, dy = b.pos[1] - ly;
     const d = Math.hypot(dx, dy * 0.8, b.z);
@@ -1107,18 +1407,27 @@ function startHum() {
   // missing or fails to load / decode / play drops straight into the layered hive soundscape (once).
   try {
     const el = new Audio();
-    el.loop = true; el.volume = 0;
+    el.loop = true;
+    el.volume = 0;
     let fellBack = false;
     const clipFailed = () => {
       if (fellBack || !audio || audio.el !== el) return;
       fellBack = true;
-      clearInterval(audio.timer); audio = null;
+      clearInterval(audio.timer);
+      audio = null;
       el.onerror = null;
-      try { el.pause(); el.removeAttribute("src"); el.load(); } catch { /* ignore */ }
+      try {
+        el.pause();
+        el.removeAttribute("src");
+        el.load();
+      } catch { /* ignore */ }
       startHiveSoundscape();
     };
     const tryClip = (urls, idx = 0) => {
-      if (idx >= urls.length) { startHiveSoundscape(); return; }
+      if (idx >= urls.length) {
+        startHiveSoundscape();
+        return;
+      }
       fetch(urls[idx], { method: "HEAD" }).then((r) => {
         // only a real audio/* response counts (the asset protocol may answer a missing file with an HTML page)
         const type = (r.headers.get("content-type") || "").toLowerCase();
@@ -1130,7 +1439,11 @@ function startHum() {
         el.play().then(() => {
           let v = 0;
           clearInterval(audio.timer);
-          audio.timer = setInterval(() => { v = Math.min(CLIP_GAIN, v + CLIP_GAIN / 18); el.volume = v; if (v >= CLIP_GAIN) clearInterval(audio.timer); }, 60);
+          audio.timer = setInterval(() => {
+            v = Math.min(CLIP_GAIN, v + CLIP_GAIN / 18);
+            el.volume = v;
+            if (v >= CLIP_GAIN) clearInterval(audio.timer);
+          }, 60);
         }).catch(clipFailed);
       }).catch(() => tryClip(urls, idx + 1));
     };
@@ -1155,8 +1468,13 @@ function startHiveSoundscape() {
     if (ac.state === "running") fadeIn();
     else {
       ac.resume().then(() => { if (ac.state === "running") fadeIn(); }).catch(() => {});
-      const unlock = () => { ac.resume().then(fadeIn).catch(() => {}); window.removeEventListener("pointerdown", unlock); window.removeEventListener("keydown", unlock); };
-      window.addEventListener("pointerdown", unlock); window.addEventListener("keydown", unlock);
+      const unlock = () => {
+        ac.resume().then(fadeIn).catch(() => {});
+        window.removeEventListener("pointerdown", unlock);
+        window.removeEventListener("keydown", unlock);
+      };
+      window.addEventListener("pointerdown", unlock);
+      window.addEventListener("keydown", unlock);
     }
   } catch { audio = null; }
 }
@@ -1172,7 +1490,10 @@ function setMuted(m) {
   syncMuteBtn(muted);
   if (!audio) return;
   if (audio.el) {
-    if (audio.timer) { clearInterval(audio.timer); audio.timer = null; }
+    if (audio.timer) {
+      clearInterval(audio.timer);
+      audio.timer = null;
+    }
     audio.el.muted = muted;
     audio.el.volume = muted ? 0 : audio.targetGain;
     if (muted) { try { audio.el.pause(); } catch { /* ignore */ } }
@@ -1187,21 +1508,42 @@ function setMuted(m) {
 }
 function stopHum(ms = 450) {
   if (!audio) return;
-  const cur = audio; audio = null;
+  const cur = audio;
+  audio = null;
   if (cur.el) {
     clearInterval(cur.timer);
-    const el = cur.el, v0 = el.volume, steps = 8; let i = 0;
-    const fade = setInterval(() => { i++; el.volume = Math.max(0, v0 * (1 - i / steps)); if (i >= steps) { clearInterval(fade); try { el.onerror = null; el.pause(); el.src = ""; } catch { /* ignore */ } } }, ms / steps);
+    const el = cur.el, v0 = el.volume, steps = 8;
+    let i = 0;
+    const fade = setInterval(() => {
+      i++;
+      el.volume = Math.max(0, v0 * (1 - i / steps));
+      if (i >= steps) {
+        clearInterval(fade);
+        try {
+          el.onerror = null;
+          el.pause();
+          el.src = "";
+        } catch { /* ignore */ }
+      }
+    }, ms / steps);
     return;
   }
   const { ac, master, nodes } = cur;
   try {
     const t = ac.currentTime; // clean fade-out on splash close
-    master.gain.cancelScheduledValues(t); master.gain.setValueAtTime(master.gain.value, t); master.gain.linearRampToValueAtTime(0, t + ms / 1000);
+    master.gain.cancelScheduledValues(t);
+    master.gain.setValueAtTime(master.gain.value, t);
+    master.gain.linearRampToValueAtTime(0, t + ms / 1000);
   } catch { /* ignore */ }
-  setTimeout(() => { try { nodes.forEach((n) => n.stop()); } catch { /* ignore */ } ac.close().catch(() => {}); }, ms + 60);
+  setTimeout(() => {
+    try { nodes.forEach((n) => n.stop()); } catch { /* ignore */ }
+    ac.close().catch(() => {});
+  }, ms + 60);
 }
-muteBtn.addEventListener("click", (e) => { e.stopPropagation(); setMuted(!muted); });
+muteBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  setMuted(!muted);
+});
 syncMuteBtn(muted);
 
 // ---------------------------------------------------------------- status + handoff
@@ -1211,11 +1553,15 @@ function setStatus(text, progress, step, steps) {
   if (text) statusEl.textContent = text;
   if (step !== undefined && stepEl) stepEl.textContent = stepLabel(step, steps);
   const next = nextShown(shown, progress);
-  if (next !== shown || progress === 0) { shown = next; barFill.style.width = `${(shown * 100).toFixed(1)}%`; }
+  if (next !== shown || progress === 0) {
+    shown = next;
+    barFill.style.width = `${(shown * 100).toFixed(1)}%`;
+  }
 }
 let fading = false;
 function fadeOut() {
-  if (fading) return; fading = true;
+  if (fading) return;
+  fading = true;
   setStatus("Ready", 1);
   stopHum(450);
   stage.classList.add("out");
@@ -1235,7 +1581,11 @@ async function pollShell() {
     try { s = await ipc.invoke("splash_status"); } catch { s = null; }
     if (s) {
       setStatus(s.text, s.progress, s.step, s.steps);
-      if (s.error) { showError(s.error); stopHum(); return; }
+      if (s.error) {
+        showError(s.error);
+        stopHum();
+        return;
+      }
       if (s.fade) { fadeOut(); return; }
     }
     await new Promise((r) => setTimeout(r, 160));
@@ -1262,10 +1612,21 @@ async function pollHealth() {
 
 function boot() {
   layout();
-  try { if (hiveImg.naturalWidth) { floorMask = buildFloorMask(); reflectBmp = buildReflection(); } } catch { floorMask = null; reflectBmp = null; }
+  try {
+    if (hiveImg.naturalWidth) {
+      floorMask = buildFloorMask();
+      reflectBmp = buildReflection();
+    }
+  } catch {
+    floorMask = null;
+    reflectBmp = null;
+  }
   stage.classList.add("in");
   setStatus("Starting Queen Bee & CLI bridge...", 0.02, 1, 5);
-  requestAnimationFrame((t) => { last = t; frame(t); });
+  requestAnimationFrame((t) => {
+    last = t;
+    frame(t);
+  });
   startHum();
   if (ipc?.invoke) pollShell(); else pollHealth();
 }

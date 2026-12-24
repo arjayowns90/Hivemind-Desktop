@@ -43,7 +43,8 @@ export const nextZoom = (z, dir) => (dir > 0 ? ZOOM_STEPS.find((s) => s > z + 0.
 /** Viewport rect -> { x, y, width, height } inside the window, on whole device pixels (no blurry or 1 px off edges). */
 export function pageBounds(rect, vw, vh, dpr = 1) {
   const px = (v, max) => Math.round(Math.max(0, Math.min(max, v)) * dpr) / dpr;
-  const l = px(rect.left, vw); const t = px(rect.top, vh);
+  const l = px(rect.left, vw);
+  const t = px(rect.top, vh);
   return { x: l, y: t, width: Math.max(0, px(rect.right, vw) - l), height: Math.max(0, px(rect.bottom, vh) - t) };
 }
 /** The shell said no to this address (as opposed to: the native page does not work here). */
@@ -187,7 +188,10 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   edgeInners.top.append(tabsStripEl, midSplitEl, addrBarEl);
 
   const stage = $(".br-stage"); const urlInput = addrBarEl.querySelector(".br-url");
-  const idle = $(".br-idle"); const hostOnly = $(".br-hostonly"); const errBox = $(".br-err"); const progress = $(".br-progress");
+  const idle = $(".br-idle");
+  const hostOnly = $(".br-hostonly");
+  const errBox = $(".br-err");
+  const progress = $(".br-progress");
   const btn = (k) => root.querySelector(`[data-br="${k}"]`);
 
   let st = { running: false, url: "", title: "", loading: false, canGoBack: false, canGoForward: false, viewport: { width: 1280, height: 800 }, error: null };
@@ -271,15 +275,20 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   }
 
   // v1.3.0 tabs: `tabs` is the model; `st` above always describes the tab in front
-  const store = { read() { try { return localStorage.getItem(T.BROWSER_TABS_KEY); } catch { return null; } }, write(v) { try { localStorage.setItem(T.BROWSER_TABS_KEY, v); } catch { /* storage blocked */ } } };
-  let saved = store.read(); let tabs = saved ? T.normalizeTabsState(saved) : T.createTabsState();
+  const store = { read() {
+    try { return localStorage.getItem(T.BROWSER_TABS_KEY); } catch { return null; }
+  }, write(v) { try { localStorage.setItem(T.BROWSER_TABS_KEY, v); } catch { /* storage blocked */ } } };
+  let saved = store.read();
+  let tabs = saved ? T.normalizeTabsState(saved) : T.createTabsState();
   const front = () => T.activeTab(tabs);
   // v1.2.34: the last page comes back in the address bar after a restart (nothing loads until the user goes there)
-  let lastUrl = ""; try { lastUrl = localStorage.getItem(LAST_URL_KEY) || ""; } catch { /* storage blocked */ }
+  let lastUrl = "";
+  try { lastUrl = localStorage.getItem(LAST_URL_KEY) || ""; } catch { /* storage blocked */ }
   let initialDefaultHome = false;
   function rememberUrl() {
     if (front()?.private || !st.running || !/^https?:\/\//i.test(st.url || "") || st.url === lastUrl) return;
-    lastUrl = st.url; try { localStorage.setItem(LAST_URL_KEY, lastUrl); } catch { /* storage blocked */ }
+    lastUrl = st.url;
+    try { localStorage.setItem(LAST_URL_KEY, lastUrl); } catch { /* storage blocked */ }
   }
   if (!saved && lastUrl) {
     tabs = T.updateTab(tabs, tabs.activeId, { url: lastUrl });
@@ -290,24 +299,46 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   /** Saved at once (it is small); a lone untouched initial tab is not worth a first save. */
   function persist() {
     const v = T.serializeTabsState(tabs);
-    if (v === saved || (saved === null && !tabs.closed.length && tabs.tabs.length === 1 && (!tabs.tabs[0].url || initialDefaultHome))) return;
-    saved = v; store.write(v);
+    if (v === saved || (saved === null && !tabs.closed.length && tabs.tabs.length === 1 && (!tabs.tabs[0].url || initialDefaultHome)))
+      return;
+    saved = v;
+    store.write(v);
   }
   const isLive = (id) => usesNative() && view.live.has(id);
 
   // ---- v1.2.34 native page
-  const still = $(".br-still"); const note = $(".br-note"); const sub = $(".br-idle-sub");
+  const still = $(".br-still");
+  const note = $(".br-note");
+  const sub = $(".br-idle-sub");
   const IDLE = { sub: sub.textContent, note: note.textContent };
-  let fullscreen = false; let waiting = ""; let pointerGone = false;
+  let fullscreen = false;
+  let waiting = "";
+  let pointerGone = false;
   const attempts = new Map(); // tab id -> what its address bar tries next when a page cannot be reached
   const stageBounds = () => pageBounds(fullscreen ? { left: 0, top: 0, right: innerWidth, bottom: innerHeight } : stage.getBoundingClientRect(), innerWidth, innerHeight, globalThis.devicePixelRatio || 1);
-  const dropStill = () => { still.hidden = true; still.removeAttribute("src"); };
+  const dropStill = () => {
+    still.hidden = true;
+    still.removeAttribute("src");
+  };
   async function showStill(dataUrl, now = false) {
-    if (!dataUrl && now) { dropStill(); return; }
-    if (!dataUrl) { requestAnimationFrame(() => requestAnimationFrame(() => { if (view?.shown) { still.hidden = true; still.removeAttribute("src"); } })); return; } // the live page is back in front by then
-    const r = stageBounds(); const z = cssZoom(stage); // kept at its own size: a divider drag never stretches it
+    if (!dataUrl && now) {
+      dropStill();
+      return;
+    }
+    if (!dataUrl) {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (view?.shown) {
+          still.hidden = true;
+          still.removeAttribute("src");
+        }
+      }));
+      return;
+    } // the live page is back in front by then
+    const r = stageBounds();
+    const z = cssZoom(stage); // kept at its own size: a divider drag never stretches it
     still.style.width = `${r.width / z}px`; still.style.height = `${r.height / z}px`;
-    still.src = dataUrl; still.hidden = false;
+    still.src = dataUrl;
+    still.hidden = false;
     await still.decode?.().catch(() => {});
   }
   const view = native ? createNativeView({ invoke: native.invoke, measure: stageBounds, still: showStill, isFullscreen: () => fullscreen, onError: (e) => console.warn("[browser] native page", e) }) : null;
@@ -338,7 +369,10 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   if (view && typeof ResizeObserver === "function") {
     new ResizeObserver(() => {
       if (!active || !view.loaded || !usesNative() || stageSyncRaf) return;
-      stageSyncRaf = requestAnimationFrame(() => { stageSyncRaf = 0; if (active && view.loaded && usesNative()) view.sync(); });
+      stageSyncRaf = requestAnimationFrame(() => {
+        stageSyncRaf = 0;
+        if (active && view.loaded && usesNative()) view.sync();
+      });
     }).observe(stage);
   }
   // Failsafe: clicking a still frame while no modal/menu/drawer is open immediately unfreezes the live page.
@@ -354,7 +388,9 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   });
   const usesNative = () => Boolean(view); // v2.3 (BRW-03): the native page is the only engine
   // Keep airspace watching modals even while fullscreen!
-  function watchAir() { if (airspace) { if (usesNative() && active && view.loaded) airspace.start(); else airspace.stop(); } }
+  function watchAir() {
+    if (airspace) { if (usesNative() && active && view.loaded) airspace.start(); else airspace.stop(); }
+  }
 
   // v2.3 (MNU-07): the omnibox is an in-flow panel of .br-center that follows the Address strip's dock edge through CSS
   // (`.br-shell[data-addr-edge="bottom"]` puts it under the stage). It reserves its own height, the stage shrinks and the
@@ -400,7 +436,10 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
         st = frontState();
       }
       render();
-      if (view?.loaded) { airspace?.soon(); view.sync(); }
+      if (view?.loaded) {
+        airspace?.soon();
+        view.sync();
+      }
     },
     onFind: (query, back) => {
       if (usesNative() && view.loaded) view.nav("find", { query, back }).catch(() => {});
@@ -409,7 +448,10 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       positionOverlays();
       if (view?.loaded) airspace?.soon();
     },
-    onDownloadsChange: () => { renderMoreMenu(); updateMoreDot(); },
+    onDownloadsChange: () => {
+      renderMoreMenu();
+      updateMoreDot();
+    },
     onPositionOmnibox: (el) => positionOmnibox(el),
     // v2.3 (MNU-07): a bookmark folder over a live page opens in the mirrored DOM menu engine (no video freeze)
     onFolderMenu: (items, anchorEl) => {
@@ -556,7 +598,10 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       renderVaultBtn();
       return;
     }
-    if (origin === lastVaultOrigin) { renderVaultBtn(); return; }
+    if (origin === lastVaultOrigin) {
+      renderVaultBtn();
+      return;
+    }
     lastVaultOrigin = origin;
     originLogins = []; // v2.2.1 (BRW-01): clear prior-origin credentials immediately so stale entries cannot be clicked during async fetch
     renderVaultBtn();
@@ -584,7 +629,11 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       let curOrigin = "";
       let revOrigin = "";
       try { curOrigin = new URL(front()?.url || "").origin; } catch { curOrigin = ""; }
-      try { revOrigin = rev?.origin ? new URL(rev.origin).origin : ""; } catch { revOrigin = String(rev?.origin || ""); }
+      try {
+        revOrigin = rev?.origin ? new URL(rev.origin).origin : "";
+      } catch {
+        revOrigin = String(rev?.origin || "");
+      }
       if (tabs.activeId !== targetTabId || !targetOrigin || curOrigin !== targetOrigin || (revOrigin && revOrigin !== targetOrigin)) {
         toast("Autofill cancelled — active tab or site changed", { ms: 2200 });
         return;
@@ -667,8 +716,14 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   }
 
   function openProfileMenu() {
-    if (profileCtxJustClosed) { profileCtxJustClosed = false; return; }
-    if (moreOpen && morePopMode === "profile") { closeMoreMenu(); return; }
+    if (profileCtxJustClosed) {
+      profileCtxJustClosed = false;
+      return;
+    }
+    if (moreOpen && morePopMode === "profile") {
+      closeMoreMenu();
+      return;
+    }
     closeMoreMenu();
     data.closeAllOverlays({ keepFind: true });
     if (typeof openOverlayMenu === "function" && liveStageInfo()) {
@@ -696,7 +751,8 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     const z = cssZoom(root) || 1;
     const rr = root.getBoundingClientRect();
     const br = moreBtn.getBoundingClientRect();
-    const pw = rr.width / z; const ph = rr.height / z;
+    const pw = rr.width / z;
+    const ph = rr.height / z;
     const mw = Math.min(286, pw - 16);
     morePop.style.width = `${Math.round(mw)}px`;
     const mh = Math.min(morePop.scrollHeight || 420, ph - 16);
@@ -707,8 +763,13 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     let left = bl + bw - mw;
     let top = bt + bh + 6;
     if (barLayout.addrEdge === "bottom") top = bt - mh - 6;
-    else if (barLayout.addrEdge === "left") { left = bl + bw + 6; top = bt; }
-    else if (barLayout.addrEdge === "right") { left = bl - mw - 6; top = bt; }
+    else if (barLayout.addrEdge === "left") {
+      left = bl + bw + 6;
+      top = bt;
+    } else if (barLayout.addrEdge === "right") {
+      left = bl - mw - 6;
+      top = bt;
+    }
     left = Math.max(8, Math.min(pw - mw - 8, left));
     top = Math.max(8, Math.min(ph - mh - 8, top));
     morePop.style.left = `${Math.round(left)}px`;
@@ -833,8 +894,14 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   }
 
   function openMoreMenu() {
-    if (moreCtxJustClosed) { moreCtxJustClosed = false; return; }
-    if (moreOpen && morePopMode === "more") { closeMoreMenu(); return; }
+    if (moreCtxJustClosed) {
+      moreCtxJustClosed = false;
+      return;
+    }
+    if (moreOpen && morePopMode === "more") {
+      closeMoreMenu();
+      return;
+    }
     closeMoreMenu();
     data.closeAllOverlays({ keepFind: true });
     if (typeof openOverlayMenu === "function" && liveStageInfo()) {
@@ -1023,7 +1090,10 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
           onChange: (on) => {
             if (on) updateStackedOffset();
             positionOverlays();
-            if (view?.loaded) { airspace?.soon(); view.sync(); }
+            if (view?.loaded) {
+              airspace?.soon();
+              view.sync();
+            }
           },
         });
         ahStrip.addEventListener("click", () => reveal.open());
@@ -1038,7 +1108,10 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     updateStackedOffset();
     renderMoreMenu();
     positionOverlays();
-    if (view?.loaded) { airspace?.soon(); view.sync(); }
+    if (view?.loaded) {
+      airspace?.soon();
+      view.sync();
+    }
     onBarLayoutChange?.(barLayout);
   }
 
@@ -1084,7 +1157,8 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     if (tip) tip.hidden = true;
     let pendingShut = null;
     let moved = false;
-    const x0 = e.clientX; const y0 = e.clientY;
+    const x0 = e.clientX;
+    const y0 = e.clientY;
     beginResize(e, midSplitEl, {
       axis: vert ? "y" : "x",
       onMove(ev) {
@@ -1125,7 +1199,10 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
           barLayout = writeBarLayout(barLayout);
           inner.style.setProperty("--br-split", `${barLayout.splitPct}%`);
           positionOverlays();
-          if (view?.loaded) { airspace?.soon(); view.sync(); }
+          if (view?.loaded) {
+            airspace?.soon();
+            view.sync();
+          }
         }
       },
     });
@@ -1155,7 +1232,8 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       if (e.button !== 0) return;
       pulled = false;
       const side = sideOf();
-      const x0 = e.clientX; const y0 = e.clientY;
+      const x0 = e.clientX;
+      const y0 = e.clientY;
       const move = (ev) => {
         const d = side === "left" ? ev.clientX - x0
           : side === "right" ? x0 - ev.clientX
@@ -1177,7 +1255,10 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       window.addEventListener("pointercancel", done, true);
     });
     el.addEventListener("click", () => {
-      if (pulled) { pulled = false; return; }
+      if (pulled) {
+        pulled = false;
+        return;
+      }
       onOpen();
     });
   }
@@ -1194,7 +1275,8 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       const tip = document.getElementById("tooltip");
       if (tip) tip.hidden = true;
       let moved = false;
-      const x0 = e.clientX; const y0 = e.clientY;
+      const x0 = e.clientX;
+      const y0 = e.clientY;
       beginResize(e, sp, {
         axis: vert ? "x" : "y",
         onMove(ev) {
@@ -1249,17 +1331,21 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     stripEl.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
       // v2.3 MNU-09: no ⋮⋮ grip; the strip's own empty space is the drag handle
-      if (e.target.closest("button, input, form, [data-br-tab], [data-br-group], .br-mid-split, .br-edge-splitter, .br-shut-tab, .br-edge-expand")) return;
+      if (e.target.closest("button, input, form, [data-br-tab], [data-br-group], .br-mid-split, .br-edge-splitter, .br-shut-tab, .br-edge-expand"))
+        return;
       if (e.ctrlKey || e.metaKey || e.shiftKey) return;
       e.preventDefault();
       e.stopPropagation();
-      const x0 = e.clientX; const y0 = e.clientY;
+      const x0 = e.clientX;
+      const y0 = e.clientY;
       const startEv = {
         button: e.button, pointerId: e.pointerId, clientX: x0, clientY: y0,
         ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, altKey: e.altKey,
         preventDefault() {}, stopPropagation() {},
       };
-      let ghost = null; let dropTarget = null; let handedOff = false;
+      let ghost = null;
+      let dropTarget = null;
+      let handedOff = false;
       const otherEdge = kind === "tabs" ? barLayout.addrEdge : barLayout.tabsEdge;
       const cleanup = () => {
         window.removeEventListener("pointermove", move, true);
@@ -1268,7 +1354,10 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
         window.removeEventListener("keydown", onKey, true);
         window.removeEventListener("blur", end);
         stripDragging = false;
-        if (ghost) { ghost.remove(); ghost = null; }
+        if (ghost) {
+          ghost.remove();
+          ghost = null;
+        }
         document.body.classList.remove("dock-dragging");
       };
       const move = (ev) => {
@@ -1339,7 +1428,8 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
 
   /** Load an address in the tab in front. False = the native page could not open it (never any fallback, BRW-03). */
   async function nativeLoad(url) {
-    const id = tabs.activeId; const first = view.live.size === 0;
+    const id = tabs.activeId;
+    const first = view.live.size === 0;
     try {
       // Automatic LRU eviction when active live WebView2 pages reach 24 (soft tab strip cap is 60).
       if (!view.live.has(id) && view.live.size >= T.MAX_LIVE_TABS) {
@@ -1353,22 +1443,37 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       const targetZoom = savedZoom ?? (t?.zoom || 1);
       // a page built from scratch (app start, discarded tab) resumes its saved video second / scroll offset
       if (fresh && t?.pageState && !t.private) pendingRestore.set(id, t.pageState);
-      if (!(await view.open(url, id, { muted: Boolean(t?.muted), private: Boolean(t?.private) }))) { patchTab(id, { loading: false }); return true; }
+      if (!(await view.open(url, id, { muted: Boolean(t?.muted), private: Boolean(t?.private) }))) {
+        patchTab(id, { loading: false });
+        return true;
+      }
       if (fresh) {
         if (t?.muted) view.nav("mute", { tabId: id, muted: true }).catch(() => {});
-        if (targetZoom !== 1) { patchTab(id, { zoom: targetZoom }); view.nav("zoom", { tabId: id, zoom: targetZoom }).catch(() => {}); }
+        if (targetZoom !== 1) {
+          patchTab(id, { zoom: targetZoom });
+          view.nav("zoom", { tabId: id, zoom: targetZoom }).catch(() => {});
+        }
       }
       if (tabs.activeId === id) st = { ...st, running: true };
-      render(); watchAir(); return true;
+      render();
+      watchAir();
+      return true;
     } catch (e) {
       const msg = String(e?.message || e || "Browser error");
       patchTab(id, { loading: false });
-      if (isAddressError(msg) || !first || view.live.size) { toast(msg, { error: true }); return true; }
+      if (isAddressError(msg) || !first || view.live.size) {
+        toast(msg, { error: true });
+        return true;
+      }
       // v2.2.1 (BRW-02) + v2.3 (BRW-03): fail closed — a private tab never reaches shared storage and no tab ever falls
       // back to a second hidden browser. The honest error stays on the page.
-      if (T.tabById(tabs, id)?.private) toast("Private tabs require the built-in browser view and will not fall back to shared storage.", { error: true, ms: 3600 });
+      if (T.tabById(tabs, id)?.private)
+        toast("Private tabs require the built-in browser view and will not fall back to shared storage.", { error: true, ms: 3600 });
       else toast(`The built-in Browser could not open this page: ${msg}`, { error: true, ms: 3600 });
-      if (tabs.activeId === id) { st = { ...st, error: msg }; render(); }
+      if (tabs.activeId === id) {
+        st = { ...st, error: msg };
+        render();
+      }
       return false;
     }
   }
@@ -1379,7 +1484,8 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     const desired = data.getSiteZoom(newHost) ?? 1;
     if (Math.abs((t.zoom || 1) - desired) > 0.005) {
       patchTab(id, { zoom: desired });
-      if (usesNative() && view.live.has(id)) view.nav("zoom", id === tabs.activeId ? { zoom: desired } : { tabId: id, zoom: desired }).catch(() => {});
+      if (usesNative() && view.live.has(id))
+        view.nav("zoom", id === tabs.activeId ? { zoom: desired } : { tabId: id, zoom: desired }).catch(() => {});
     }
   }
 
@@ -1394,19 +1500,29 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       if (typeof ev.url === "string" && ev.url) {
         p.url = ev.url === "about:blank" ? "" : ev.url;
         const nh = hostOf(p.url);
-        if (nh !== hostOf(t.url)) { p.favicon = ""; hostChanged = nh; }
+        if (nh !== hostOf(t.url)) {
+          p.favicon = "";
+          hostChanged = nh;
+        }
       }
       if (typeof ev.loading === "boolean") {
         p.loading = ev.loading;
-        if (ev.loading) { p.playingAudio = false; onTabGone?.(id); } // clear stale audio badge & auto-pause state on nav
+        if (ev.loading) {
+          p.playingAudio = false;
+          onTabGone?.(id);
+        } // clear stale audio badge & auto-pause state on nav
       }
-      if (typeof ev.canGoBack === "boolean") { p.canGoBack = ev.canGoBack; p.canGoForward = Boolean(ev.canGoForward); }
+      if (typeof ev.canGoBack === "boolean") {
+        p.canGoBack = ev.canGoBack;
+        p.canGoForward = Boolean(ev.canGoForward);
+      }
       patchTab(id, p);
       if (hostChanged) applyOriginZoom(id, hostChanged);
     } else if (ev.kind === "title") {
       patchTab(id, { title: String(ev.title || "") });
       const cur = T.tabById(tabs, id);
-      if (cur?.url && !cur.private) recordVisit({ url: cur.url, title: cur.title, favicon: cur.favicon, isPrivate: false });
+      if (cur?.url && !cur.private)
+        recordVisit({ url: cur.url, title: cur.title, favicon: cur.favicon, isPrivate: false });
     } else if (ev.kind === "zoom") {
       const z = Number(ev.zoom) || 1;
       patchTab(id, { zoom: z });
@@ -1423,7 +1539,8 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     else if (ev.kind === "sleeping") patchTab(id, { sleeping: Boolean(ev.sleeping) });
     else if (ev.kind === "dpi") view.sync();
     else if (ev.kind === "favicon") patchTab(id, { favicon: ev.url });
-    else if (ev.kind === "new_tab") openTab(ev.url, { afterId: id, activate: id === tabs.activeId, focusPage: true, private: Boolean(t.private) }); // a background tab never takes over
+    else if (ev.kind === "new_tab")
+      openTab(ev.url, { afterId: id, activate: id === tabs.activeId, focusPage: true, private: Boolean(t.private) }); // a background tab never takes over
     else if (ev.kind === "copy_text" && ev.text) {
       navigator.clipboard?.writeText(String(ev.text)).then(() => toast("Link copied", { ms: 1300 })).catch(() => {});
     } else if (ev.kind === "context_image" && ev.url) {
@@ -1431,7 +1548,10 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
         if (!res?.dataUrl) return;
         if (ev.action === "annotate") annotate?.(res.dataUrl);
         else if (attachShot) { await attachShot(res.dataUrl, "image.png"); toast("📷 Image attached to chat", { ms: 1800 }); }
-        else { attach?.({ name: "image.png", dataUrl: res.dataUrl }); toast("📷 Image attached to chat", { ms: 1800 }); }
+        else {
+          attach?.({ name: "image.png", dataUrl: res.dataUrl });
+          toast("📷 Image attached to chat", { ms: 1800 });
+        }
       }).catch((e) => toast(e.message || "Could not fetch image", { error: true }));
     } else if (ev.kind === "permission_request") {
       data.recordPermissionPrompt(ev.origin, ev.permission);
@@ -1440,8 +1560,13 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       else if (id === tabs.activeId) runShortcut(ev.action, { fromPage: true });
     } else if (ev.kind === "fullscreen") {
       if (id === tabs.activeId) { // v2.6.1 (BRW-11): the shell says so BEFORE it resizes the window
-        fullscreen = Boolean(ev.on); watchAir(); airspace?.look();
-        if (fullscreen && (!active || view.obscureReasons.has("modal"))) { fullscreen = false; view.nav("exit_fullscreen").catch(() => {}); }
+        fullscreen = Boolean(ev.on);
+        watchAir();
+        airspace?.look();
+        if (fullscreen && (!active || view.obscureReasons.has("modal"))) {
+          fullscreen = false;
+          view.nav("exit_fullscreen").catch(() => {});
+        }
         view.refit(); for (const w of [120, 400]) setTimeout(() => view.refit(), w); // again once the window has its final size
       }
     } else if (ev.kind === "menu_hover") {
@@ -1495,9 +1620,11 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       // write-through: the latest video second / scroll offset is in the saved tabs the moment it arrives (no render)
       const next = T.recordPageState(tabs, id, ev);
       if (next !== tabs) {
-        tabs = next; persist();
+        tabs = next;
+        persist();
         const ps = T.tabById(tabs, id)?.pageState;
-        if (pendingRestore.has(id) && ps && ps.key !== pendingRestore.get(id).key) pendingRestore.delete(id); // the user moved on
+        if (pendingRestore.has(id) && ps && ps.key !== pendingRestore.get(id).key)
+          pendingRestore.delete(id); // the user moved on
       }
     } else if (ev.kind === "page_hello") {
       const plan = T.restorePlan(pendingRestore.get(id), ev.url);
@@ -1513,9 +1640,12 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       toast(`⚠ Confirm download: ${ev.name || "file"}`, { ms: 3000 });
     } else if (ev.kind === "download") {
       const dlId = ev.id || ev.name || "dl";
-      if (ev.state === "started" || ev.state === "progress" || ev.state === "resumed") { dlTabById.set(dlId, id); downloadingIds.add(id); }
-      else if (ev.state === "done" || ev.state === "failed" || ev.state === "canceled") {
-        const owner = dlTabById.get(dlId); dlTabById.delete(dlId);
+      if (ev.state === "started" || ev.state === "progress" || ev.state === "resumed") {
+        dlTabById.set(dlId, id);
+        downloadingIds.add(id);
+      } else if (ev.state === "done" || ev.state === "failed" || ev.state === "canceled") {
+        const owner = dlTabById.get(dlId);
+        dlTabById.delete(dlId);
         if (owner && ![...dlTabById.values()].includes(owner)) downloadingIds.delete(owner);
       }
       data.recordDownloadEvent(ev, { isPrivate: Boolean(t.private) });
@@ -1525,7 +1655,9 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
         toast(ev.state === "started" ? `⬇ Downloading ${n}` : ev.state === "done" ? `✓ Saved ${n} to your Downloads folder` : `Download stopped: ${n}`, { ms: 2600, error: ev.state === "failed" });
       }
     } else if (ev.kind === "done") {
-      const a = attempts.get(id); let next = null; attempts.delete(id);
+      const a = attempts.get(id);
+      let next = null;
+      attempts.delete(id);
       if (!ev.ok && ev.unreachable && a) { // like the address bar in Chrome: try www.<domain>, then search for it
         const www = a.retryWithWww ? a.url.replace(/^https:\/\//i, "https://www.") : null;
         if (www) attempts.set(id, { ...a, retryWithWww: false });
@@ -1534,7 +1666,8 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       }
       patchTab(id, { loading: Boolean(next) });
       const cur = T.tabById(tabs, id);
-      if (ev.ok && cur?.url && !cur.private) recordVisit({ url: cur.url, title: cur.title, favicon: cur.favicon, isPrivate: false });
+      if (ev.ok && cur?.url && !cur.private)
+        recordVisit({ url: cur.url, title: cur.title, favicon: cur.favicon, isPrivate: false });
     }
   }
 
@@ -1547,42 +1680,57 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   // collapse) with groupMenu()/tabMenu() for rename / color / ungroup. No second v2 pill bar is attached to this strip.
   /** `st` for the tab in front. */
   function frontState() {
-    const t = front(); const on = isLive(t.id);
+    const t = front();
+    const on = isLive(t.id);
     return { ...st, running: on, url: t.url, title: t.title, loading: t.loading, canGoBack: on && t.canGoBack, canGoForward: on && t.canGoForward, error: null };
   }
   /** What a page reported about itself. */
   function patchTab(id, patch) {
     tabs = T.updateTab(tabs, id, patch);
-    if (id === tabs.activeId) { const t = front(); const { url, title, loading, canGoBack, canGoForward } = t; st = { ...st, url, title, loading, canGoBack, canGoForward }; }
+    if (id === tabs.activeId) {
+      const t = front();
+      const { url, title, loading, canGoBack, canGoForward } = t;
+      st = { ...st, url, title, loading, canGoBack, canGoForward };
+    }
     render();
   }
   /** Take over a new model: close gone tabs BEFORE showFront() so replacing tab #24 never hits the live cap! */
   function setTabs(next, { focusPage = false, load = true, focusUrlAfter = false, fromPage = false } = {}) {
     if (next === tabs) return Promise.resolve();
     initialDefaultHome = false;
-    const gone = tabs.tabs.filter((t) => !T.tabById(next, t.id)).map((t) => t.id); const moved = next.activeId !== tabs.activeId;
+    const gone = tabs.tabs.filter((t) => !T.tabById(next, t.id)).map((t) => t.id);
+    const moved = next.activeId !== tabs.activeId;
     tabs = T.setActiveTab(next, next.activeId, Date.now());
     for (const id of gone) {
       attempts.delete(id); downloadingIds.delete(id); beeTabIds.delete(id); watchedAgentIds.delete(id); pageDockedByTab.delete(id); pendingRestore.delete(id);
     }
     // Queue closeTab BEFORE showFront so live slots are freed first.
-    if (view) for (const id of gone) { onTabGone?.(id); view.closeTab(id).catch((e) => console.warn("[browser] close tab", e)); }
+    if (view) for (const id of gone) {
+      onTabGone?.(id);
+      view.closeTab(id).catch((e) => console.warn("[browser] close tab", e));
+    }
     for (const id of gone) if (T.isAgentTabId(id)) onAgentTabClosed?.(id); // v2.4.1: the Watch Agent pill goes away
     let done = Promise.resolve();
     if (moved) done = showFront({ focusPage, load, focusUrlAfter, fromPage }); else render();
     return done;
   }
   async function showFront({ focusPage = false, load = true, focusUrlAfter = false, fromPage = false } = {}) {
-    const t = front(); editingUrl = false; fullscreen = false; if (document.activeElement === urlInput) urlInput.blur();
+    const t = front();
+    editingUrl = false;
+    fullscreen = false;
+    if (document.activeElement === urlInput) urlInput.blur();
     if (T.isAgentTabId(t.id)) watchedAgentIds.add(t.id); // v2.4.2 (BRW-07): the user looked at it — never auto-closed
     data.hideOmnibox();
-    st = frontState(); render();
+    st = frontState();
+    render();
     if (focusUrlAfter) focusUrl(fromPage);
     if (usesNative()) {
       const on = await view.switchTab(t.id).catch(() => false);
       if (tabs.activeId !== t.id || !usesNative()) return;
       if (t.sleeping) patchTab(t.id, { sleeping: false });
-      st = frontState(); render(); watchAir();
+      st = frontState();
+      render();
+      watchAir();
       lastSuppressedKey = "";
       syncEdgeDockUi();
       if (!on && load && t.url) { if (!(await loadFront(t.url))) return; }
@@ -1600,7 +1748,8 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     if (usesNative()) return nativeLoad(url);
     // v2.2.1 (BRW-02) + v2.3 (BRW-03): no native page in this window -> fail closed (private tabs above all), never a fallback.
     patchTab(tabs.activeId, { loading: false });
-    if (front()?.private) toast("Private tabs require the native built-in browser view (blocked shared storage fallback).", { error: true, ms: 3600 });
+    if (front()?.private)
+      toast("Private tabs require the native built-in browser view (blocked shared storage fallback).", { error: true, ms: 3600 });
     else showHostOnly();
     return false;
   }
@@ -1610,11 +1759,16 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     if (!isLive(id) && front().url) return loadFront(front().url); // a click on a sleeping tab wakes it
     return Promise.resolve();
   }
-  const full = () => { if (tabs.tabs.length < T.MAX_TABS) return false; toast(`${T.MAX_TABS} tabs are open — close one first`, { error: true }); return true; };
+  const full = () => {
+    if (tabs.tabs.length < T.MAX_TABS) return false;
+    toast(`${T.MAX_TABS} tabs are open — close one first`, { error: true });
+    return true;
+  };
   function focusUrl(fromPage = false) {
     if (fromPage && usesNative()) view.nav("focus_host").catch(() => {}); // the keyboard still belongs to the page
     if (barLayout.autoHide) barReveals.get(barLayout.addrEdge)?.reveal.open();
-    urlInput.focus(); urlInput.select();
+    urlInput.focus();
+    urlInput.select();
   }
   function newTab({ afterId = null, groupId, fromPage = false, private: isPrivate = false } = {}) {
     if (full()) return;
@@ -1633,11 +1787,13 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     return setTabs(T.addTab(tabs, { url, afterId, activate, private: isPrivate, lastActiveAt: Date.now() }), { focusPage });
   }
   function muteTab(id) {
-    tabs = T.toggleMuteTab(tabs, id); render();
+    tabs = T.toggleMuteTab(tabs, id);
+    render();
     const cur = T.tabById(tabs, id);
     const mutedNow = Boolean(cur?.muted);
     onTabMuted?.(id, mutedNow, { playing: Boolean(cur?.playingAudio) });
-    if (usesNative() && view.live.has(id)) view.nav("mute", { tabId: id, muted: mutedNow }).catch((e) => toast(String(e?.message || e), { error: true }));
+    if (usesNative() && view.live.has(id))
+      view.nav("mute", { tabId: id, muted: mutedNow }).catch((e) => toast(String(e?.message || e), { error: true }));
   }
   function sleepTab(id) {
     if (!usesNative() || id === tabs.activeId || !view.live.has(id)) return;
@@ -1650,7 +1806,10 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   }
 
   async function saveCurrentPage() {
-    if (!usesNative() || !st.running) { toast("Open a page first to save it", { ms: 1600 }); return; }
+    if (!usesNative() || !st.running) {
+      toast("Open a page first to save it", { ms: 1600 });
+      return;
+    }
     const t = front();
     try {
       const mhtml = await native.invoke("browser_native_save_page", { tabId: t.id });
@@ -1660,7 +1819,10 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   }
 
   async function viewCurrentSource() {
-    if (!usesNative() || !st.running) { toast("Open a page first to view source", { ms: 1600 }); return; }
+    if (!usesNative() || !st.running) {
+      toast("Open a page first to view source", { ms: 1600 });
+      return;
+    }
     const t = front();
     try {
       const html = await native.invoke("browser_native_view_source", { tabId: t.id });
@@ -1674,16 +1836,34 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     if (action === "new_tab") newTab({ fromPage });
     else if (action === "new_private_tab") newPrivateTab({ fromPage });
     else if (action === "focus_url") focusUrl(fromPage);
-    else if (action === "close_tab") { if (front().pinned) toast("This tab is pinned — unpin it to close it", { ms: 1800 }); else after(setTabs(T.closeTab(tabs, tabs.activeId), toPage)); }
-    else if (action === "reopen_tab") { if (tabs.closed.length && !full()) after(setTabs(T.reopenClosedTab(tabs), toPage)); }
-    else if (action === "next_tab" || action === "prev_tab") after(activateTab(T.nextTabId(tabs, action === "next_tab" ? 1 : -1), toPage));
-    else if (/^tab_[1-9]$/.test(action)) { const id = T.tabIdByIndex(tabs, Number(action.slice(4))); if (id && id !== tabs.activeId) after(activateTab(id, toPage)); }
-    else if (action === "reload") reloadTab(tabs.activeId);
-    else if (action === "history") { if (fromPage && usesNative()) view.nav("focus_host").catch(() => {}); closeMoreMenu(); data.openDrawer("history"); }
-    else if (action === "bookmark") { if (fromPage && usesNative()) view.nav("focus_host").catch(() => {}); closeMoreMenu(); data.openBookmarkPopover(); }
-    else if (action === "downloads") { if (fromPage && usesNative()) view.nav("focus_host").catch(() => {}); closeMoreMenu(); data.openDrawer("downloads"); }
-    else if (action === "find") { if (fromPage && usesNative()) view.nav("focus_host").catch(() => {}); closeMoreMenu(); data.openFind(); }
-    else if (action === "print") { if (usesNative() && st.running) view.nav("print").catch(() => {}); }
+    else if (action === "close_tab") {
+      if (front().pinned) toast("This tab is pinned — unpin it to close it", { ms: 1800 });
+      else after(setTabs(T.closeTab(tabs, tabs.activeId), toPage));
+    } else if (action === "reopen_tab") {
+      if (tabs.closed.length && !full()) after(setTabs(T.reopenClosedTab(tabs), toPage));
+    } else if (action === "next_tab" || action === "prev_tab")
+      after(activateTab(T.nextTabId(tabs, action === "next_tab" ? 1 : -1), toPage));
+    else if (/^tab_[1-9]$/.test(action)) {
+      const id = T.tabIdByIndex(tabs, Number(action.slice(4)));
+      if (id && id !== tabs.activeId) after(activateTab(id, toPage));
+    } else if (action === "reload") reloadTab(tabs.activeId);
+    else if (action === "history") {
+      if (fromPage && usesNative()) view.nav("focus_host").catch(() => {});
+      closeMoreMenu();
+      data.openDrawer("history");
+    } else if (action === "bookmark") {
+      if (fromPage && usesNative()) view.nav("focus_host").catch(() => {});
+      closeMoreMenu();
+      data.openBookmarkPopover();
+    } else if (action === "downloads") {
+      if (fromPage && usesNative()) view.nav("focus_host").catch(() => {});
+      closeMoreMenu();
+      data.openDrawer("downloads");
+    } else if (action === "find") {
+      if (fromPage && usesNative()) view.nav("focus_host").catch(() => {});
+      closeMoreMenu();
+      data.openFind();
+    } else if (action === "print") { if (usesNative() && st.running) view.nav("print").catch(() => {}); }
     else if (action === "save_page") saveCurrentPage();
     else if (action === "view_source") viewCurrentSource();
     else if (action === "devtools") { if (usesNative() && st.running) view.nav("devtools").catch(() => {}); }
@@ -1701,29 +1881,56 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   let pointerInside = false;
   document.addEventListener("pointerdown", (e) => {
     pointerInside = root.contains(e.target);
-    if (moreCtxOpen && e.target.closest('[data-br="more"]')) { moreCtxOpen = false; moreCtxJustClosed = true; }
-    if (profileCtxOpen && e.target.closest('[data-br="profile"]')) { profileCtxOpen = false; profileCtxJustClosed = true; }
-    if (moreOpen && !morePop.contains(e.target) && !e.target.closest('[data-br="more"]') && !e.target.closest('[data-br="profile"]')) closeMoreMenu();
+    if (moreCtxOpen && e.target.closest('[data-br="more"]')) {
+      moreCtxOpen = false;
+      moreCtxJustClosed = true;
+    }
+    if (profileCtxOpen && e.target.closest('[data-br="profile"]')) {
+      profileCtxOpen = false;
+      profileCtxJustClosed = true;
+    }
+    if (moreOpen && !morePop.contains(e.target) && !e.target.closest('[data-br="more"]') && !e.target.closest('[data-br="profile"]'))
+      closeMoreMenu();
   }, { capture: true, passive: true });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && active && moreOpen) { e.preventDefault(); e.stopPropagation(); closeMoreMenu(); return; }
-    if (e.key === "Escape" && active && data.activeDrawer) { e.preventDefault(); e.stopPropagation(); data.closeAllOverlays({ keepFind: true }); return; }
+    if (e.key === "Escape" && active && moreOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeMoreMenu();
+      return;
+    }
+    if (e.key === "Escape" && active && data.activeDrawer) {
+      e.preventDefault();
+      e.stopPropagation();
+      data.closeAllOverlays({ keepFind: true });
+      return;
+    }
     const here = root.contains(document.activeElement) || (pointerInside && (document.activeElement === document.body || !document.activeElement));
     if (!active || !here || e.defaultPrevented) return;
-    const action = T.browserShortcutFromEvent(e, getBlockedCombos()); if (!action) return;
+    const action = T.browserShortcutFromEvent(e, getBlockedCombos());
+    if (!action) return;
     if (action === "devtools" && !(usesNative() && view.loaded)) return;
-    e.preventDefault(); e.stopPropagation(); if (!e.repeat) runShortcut(action);
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.repeat) runShortcut(action);
   }, true);
   addEventListener("storage", (e) => { // another window of this app (a pop-out) changed the tabs while this panel sleeps
     if (e.key !== T.BROWSER_TABS_KEY || !e.newValue || active || view?.live.size) return;
-    saved = e.newValue; tabs = T.normalizeTabsState(saved); st = frontState(); render();
+    saved = e.newValue;
+    tabs = T.normalizeTabsState(saved);
+    st = frontState();
+    render();
   });
 
-  const sep = "-"; const COLOR_NAME = (c) => c[0].toUpperCase() + c.slice(1);
+  const sep = "-";
+  const COLOR_NAME = (c) => c[0].toUpperCase() + c.slice(1);
   /** Right-click menu of a tab (shown by the app's context menu). */
   function tabMenu(id) {
-    const t = T.tabById(tabs, id); if (!t) return null;
-    const at = tabs.tabs.indexOf(t); const isFull = tabs.tabs.length >= T.MAX_TABS; const others = tabs.groups.filter((g) => g.id !== t.groupId);
+    const t = T.tabById(tabs, id);
+    if (!t) return null;
+    const at = tabs.tabs.indexOf(t);
+    const isFull = tabs.tabs.length >= T.MAX_TABS;
+    const others = tabs.groups.filter((g) => g.id !== t.groupId);
     return [
       { label: "New tab to the right", icon: "+", disabled: isFull, action: () => newTab({ afterId: id }) },
       { label: "Reload", icon: "↻", disabled: !t.url, action: () => reloadTab(id) },
@@ -1742,7 +1949,8 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   }
   /** Right-click menu of a group pill. */
   function groupMenu(id) {
-    const g = T.groupById(tabs, id); if (!g) return null;
+    const g = T.groupById(tabs, id);
+    if (!g) return null;
     const isCustom = !T.GROUP_COLORS.includes(g.color);
     const curHex = T.groupColorHex(g.color);
     return [
@@ -1784,7 +1992,10 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       sep,
       { label: "Auto-Hide Browser Bar", icon: "⇥", checked: barLayout.autoHide, action: () => setBarLayout({ autoHide: !barLayout.autoHide }) },
       ...(toggleTopBarAutoHide ? [{ label: "Auto-Hide HMD Top Bar", icon: "⇥", checked: topAh, action: () => toggleTopBarAutoHide() }] : []),
-      ...(paneMenu ? (() => { const pm = paneMenu(); return Array.isArray(pm) && pm.length ? [sep, { label: "Browser pane", icon: "▭", submenu: pm }] : []; })() : []),
+      ...(paneMenu ? (() => {
+        const pm = paneMenu();
+        return Array.isArray(pm) && pm.length ? [sep, { label: "Browser pane", icon: "▭", submenu: pm }] : [];
+      })() : []),
     ];
   }
 
@@ -1797,8 +2008,10 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
 
   // ---- render
   function render() {
-    const nat = usesNative(); const tab = front();
-    strip.render({ live: nat ? view.live : null, canMute: nat }); persist();
+    const nat = usesNative();
+    const tab = front();
+    strip.render({ live: nat ? view.live : null, canMute: nat });
+    persist();
     if (view) { // these controls only exist in the desktop app
       for (const el of root.querySelectorAll(".br-native-only")) el.hidden = !nat;
       for (const k of ["zoom-out", "zoom-reset", "zoom-in"]) if (btn(k)) btn(k).disabled = !st.running;
@@ -1819,7 +2032,8 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     idle.hidden = st.running || !nat;
     hostOnly.hidden = nat; // v2.3 (BRW-03): no native page here -> the honest notice, never a hidden-browser picture
     syncHome();
-    btn("resume").hidden = !tab.url; btn("resume").textContent = `Open ${tabTitle(tab)}`;
+    btn("resume").hidden = !tab.url;
+    btn("resume").textContent = `Open ${tabTitle(tab)}`;
     root.dataset.native = nat ? "1" : "0";
     progress.hidden = !st.loading;
     errBox.hidden = !st.error;
@@ -1841,40 +2055,86 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
 
   // ---- native page off / on
   async function closeNative() {
-    airspace.stop(); fullscreen = false; attempts.clear(); downloadingIds.clear(); dlTabById.clear();
-    for (const t of tabs.tabs) tabs = T.updateTab(tabs, t.id, { loading: false, playingAudio: false, canGoBack: false, canGoForward: false, sleeping: false });
-    view.live.clear(); st = frontState(); render(); // the tabs stay, asleep
+    airspace.stop();
+    fullscreen = false;
+    attempts.clear();
+    downloadingIds.clear();
+    dlTabById.clear();
+    for (const t of tabs.tabs)
+      tabs = T.updateTab(tabs, t.id, { loading: false, playingAudio: false, canGoBack: false, canGoForward: false, sleeping: false });
+    view.live.clear();
+    st = frontState();
+    render(); // the tabs stay, asleep
     await view.close().catch(() => {});
-    dropStill(); render();
+    dropStill();
+    render();
   }
   // ---- toolbar
   async function go(raw, { ctrlEnter = false, focus = true } = {}) {
-    const url = String(raw || "").trim(); if (!url) { urlInput.focus(); return; }
+    const url = String(raw || "").trim();
+    if (!url) {
+      urlInput.focus();
+      return;
+    }
     initialDefaultHome = false;
-    editingUrl = false; urlInput.blur(); data.hideOmnibox(); closeMoreMenu();
-    if (!usesNative()) { showHostOnly(); return; } // v2.3 (BRW-03): never a hidden-browser fallback
+    editingUrl = false;
+    urlInput.blur();
+    data.hideOmnibox();
+    closeMoreMenu();
+    if (!usesNative()) {
+      showHostOnly();
+      return;
+    } // v2.3 (BRW-03): never a hidden-browser fallback
     {
       let target;
-      try { target = resolveAddressInput(url, { ctrlEnter: Boolean(ctrlEnter), searchEngine: data.settings.searchEngine, customSearchUrl: data.settings.customSearchUrl }); }
-      catch (e) { toast(e.message, { error: true }); return; }
-      const id = tabs.activeId; attempts.set(id, target); st = { ...st, error: null };
+      try {
+        target = resolveAddressInput(url, { ctrlEnter: Boolean(ctrlEnter), searchEngine: data.settings.searchEngine, customSearchUrl: data.settings.customSearchUrl });
+      }
+      catch (e) {
+        toast(e.message, { error: true });
+        return;
+      }
+      const id = tabs.activeId;
+      attempts.set(id, target);
+      st = { ...st, error: null };
       patchTab(id, { url: target.url, title: "", loading: true, ...(hostOf(target.url) === hostOf(front().url) ? {} : { favicon: "" }) });
-      if (await nativeLoad(target.url)) { if (focus && tabs.activeId === id && view.shown) view.nav("focus").catch(() => {}); }
+      if (await nativeLoad(target.url)) {
+        if (focus && tabs.activeId === id && view.shown) view.nav("focus").catch(() => {});
+      }
     }
   }
   async function shot() {
     if (!st.running || !usesNative()) return null;
-    let host = "page"; try { host = new URL(st.url).hostname.replace(/^www\./, "") || host; } catch { /* blank page */ }
-    try { return { dataUrl: await view.capture(), url: st.url, title: st.title, name: `${host}.png` }; } catch (e) { toast(String(e?.message || e || "Screenshot failed"), { error: true }); return null; }
+    let host = "page";
+    try { host = new URL(st.url).hostname.replace(/^www\./, "") || host; } catch { /* blank page */ }
+    try {
+      return { dataUrl: await view.capture(), url: st.url, title: st.title, name: `${host}.png` };
+    } catch (e) {
+      toast(String(e?.message || e || "Screenshot failed"), { error: true });
+      return null;
+    }
   }
-  addrBarEl.querySelector(".br-form").addEventListener("submit", (e) => { e.preventDefault(); go(urlInput.value); });
-  urlInput.addEventListener("focus", () => { editingUrl = true; urlInput.select(); });
-  urlInput.addEventListener("blur", () => { editingUrl = false; setTimeout(() => data.hideOmnibox(), 120); });
+  addrBarEl.querySelector(".br-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    go(urlInput.value);
+  });
+  urlInput.addEventListener("focus", () => {
+    editingUrl = true;
+    urlInput.select();
+  });
+  urlInput.addEventListener("blur", () => {
+    editingUrl = false;
+    setTimeout(() => data.hideOmnibox(), 120);
+  });
   urlInput.addEventListener("input", () => { data.updateOmnibox(urlInput.value); });
   urlInput.addEventListener("keydown", (e) => {
     if (data.handleOmniboxKey(e)) return;
     if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); go(urlInput.value, { ctrlEnter: Boolean(e.ctrlKey) }); return; }
-    if (e.key === "Escape") { urlInput.value = st.url || front().url; data.hideOmnibox(); urlInput.blur(); }
+    if (e.key === "Escape") {
+      urlInput.value = st.url || front().url;
+      data.hideOmnibox();
+      urlInput.blur();
+    }
   });
 
   // ---- v2.3 (GPU-12) Ad & Tracker Blocker: the server owns the rules; Rust gets them through browser_native_configure
@@ -1887,13 +2147,21 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     } catch { /* offline / older shell: the page simply runs unfiltered */ }
   }
   const pageSiteHost = () => {
-    try { const u = new URL(st.url || front()?.url || ""); return /^https?:$/.test(u.protocol) ? u.hostname.toLowerCase().replace(/\.$/, "") : ""; } catch { return ""; }
+    try {
+      const u = new URL(st.url || front()?.url || "");
+      return /^https?:$/.test(u.protocol) ? u.hostname.toLowerCase().replace(/\.$/, "") : "";
+    } catch {
+      return "";
+    }
   };
   /** The allowlist entry covering `host` (itself or a parent site), or "". */
   const siteAllowEntry = (host) => (host && (adblockCfg?.allowlist || []).find((a) => host === a || host.endsWith(`.${a}`))) || "";
   async function toggleSiteAds() {
     const host = pageSiteHost();
-    if (!host) { toast("Open a web page first", { ms: 1500 }); return; }
+    if (!host) {
+      toast("Open a web page first", { ms: 1500 });
+      return;
+    }
     const entry = siteAllowEntry(host);
     const allow = !entry;
     try {
@@ -1907,7 +2175,10 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
 
   // ---- v2.3 universal Fill-Pane Theater: any site's main video fills the Browser pane (in-page CSS, Esc restores)
   async function toggleFillPane() {
-    if (!usesNative() || !st.running || !native?.invoke) { toast("Open a page with a video first", { ms: 1600 }); return; }
+    if (!usesNative() || !st.running || !native?.invoke) {
+      toast("Open a page with a video first", { ms: 1600 });
+      return;
+    }
     try {
       await native.invoke("browser_native_toggle_theater", { tabId: tabs.activeId });
       toast("Fill-Pane Video — press Esc or choose it again to restore", { ms: 1800 });
@@ -1922,61 +2193,148 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
   }
 
   async function runBrAction(k) {
-    if (k === "focus-main") { focusMainBrowser?.(); return; }
-    if (k === "resume") { activateTab(tabs.activeId); return; }
-    if (k === "home") { go(data.settings.homepage || DEFAULT_HOMEPAGE); return; }
-    if (k === "bookmark") { data.openBookmarkPopover(); return; }
-    if (k === "toggle-bbar") { await data.toggleBookmarksBar(); renderMoreMenu(); return; }
-    if (k === "toggle-page-dock") { await data.togglePageBarDocking(); renderMoreMenu(); return; }
+    if (k === "focus-main") {
+      focusMainBrowser?.();
+      return;
+    }
+    if (k === "resume") {
+      activateTab(tabs.activeId);
+      return;
+    }
+    if (k === "home") {
+      go(data.settings.homepage || DEFAULT_HOMEPAGE);
+      return;
+    }
+    if (k === "bookmark") {
+      data.openBookmarkPopover();
+      return;
+    }
+    if (k === "toggle-bbar") {
+      await data.toggleBookmarksBar();
+      renderMoreMenu();
+      return;
+    }
+    if (k === "toggle-page-dock") {
+      await data.togglePageBarDocking();
+      renderMoreMenu();
+      return;
+    }
     if (k === "restore-page-bars") {
-      if (usesNative() && st.running) view.nav("restore_page_bars").catch((err) => toast(String(err?.message || err), { error: true }));
+      if (usesNative() && st.running)
+        view.nav("restore_page_bars").catch((err) => toast(String(err?.message || err), { error: true }));
       toast("Restored hidden page bars", { ms: 1500 });
       return;
     }
-    if (k === "history") { data.openDrawer("history"); return; }
-    if (k === "downloads") { data.openDrawer("downloads"); return; }
-    if (k === "find") { data.openFind(); return; }
-    if (k === "settings") { data.openDrawer("settings"); return; }
-    if (k === "private") { newPrivateTab(); return; }
-    if (k === "unshut-tabs") { setBarLayout({ tabsDockedShut: false }); return; }
-    if (k === "unshut-addr") { setBarLayout({ addrDockedShut: false }); return; }
-    if (k === "reset-bar") { resetBarLayout(); return; }
-    if (k === "toggle-bar-autohide") { setBarLayout({ autoHide: !barLayout.autoHide }); return; }
-    if (k === "toggle-top-autohide") { toggleTopBarAutoHide?.(); renderMoreMenu(); return; }
-    if (k === "save-page") { saveCurrentPage(); return; }
-    if (k === "fill-pane") { toggleFillPane(); return; }
-    if (k === "site-ads") { toggleSiteAds(); return; }
-    if (k === "view-source") { viewCurrentSource(); return; }
+    if (k === "history") {
+      data.openDrawer("history");
+      return;
+    }
+    if (k === "downloads") {
+      data.openDrawer("downloads");
+      return;
+    }
+    if (k === "find") {
+      data.openFind();
+      return;
+    }
+    if (k === "settings") {
+      data.openDrawer("settings");
+      return;
+    }
+    if (k === "private") {
+      newPrivateTab();
+      return;
+    }
+    if (k === "unshut-tabs") {
+      setBarLayout({ tabsDockedShut: false });
+      return;
+    }
+    if (k === "unshut-addr") {
+      setBarLayout({ addrDockedShut: false });
+      return;
+    }
+    if (k === "reset-bar") {
+      resetBarLayout();
+      return;
+    }
+    if (k === "toggle-bar-autohide") {
+      setBarLayout({ autoHide: !barLayout.autoHide });
+      return;
+    }
+    if (k === "toggle-top-autohide") {
+      toggleTopBarAutoHide?.();
+      renderMoreMenu();
+      return;
+    }
+    if (k === "save-page") {
+      saveCurrentPage();
+      return;
+    }
+    if (k === "fill-pane") {
+      toggleFillPane();
+      return;
+    }
+    if (k === "site-ads") {
+      toggleSiteAds();
+      return;
+    }
+    if (k === "view-source") {
+      viewCurrentSource();
+      return;
+    }
 
     if (usesNative()) {
       const run = (action, extra) => view.nav(action, extra).catch((err) => toast(String(err?.message || err), { error: true }));
-      if (k === "back" || k === "forward" || k === "devtools" || k === "pip" || k === "print") { run(k); return; }
-      if (k === "reload") { run(st.loading ? "stop" : "reload"); if (st.loading) patchTab(tabs.activeId, { loading: false }); return; }
+      if (k === "back" || k === "forward" || k === "devtools" || k === "pip" || k === "print") {
+        run(k);
+        return;
+      }
+      if (k === "reload") {
+        run(st.loading ? "stop" : "reload");
+        if (st.loading) patchTab(tabs.activeId, { loading: false });
+        return;
+      }
       if (k.startsWith("zoom-")) {
         const zoom = k === "zoom-reset" ? 1 : nextZoom(front().zoom, k === "zoom-in" ? 1 : -1);
-        patchTab(tabs.activeId, { zoom }); run("zoom", { zoom });
+        patchTab(tabs.activeId, { zoom });
+        run("zoom", { zoom });
         if (!front().private && st.url) data.saveSiteZoom(hostOf(st.url), zoom);
         return;
       }
-      if (k === "stop") { await closeNative(); toast("Built-in browser stopped", { ms: 1400 }); return; }
+      if (k === "stop") {
+        await closeNative();
+        toast("Built-in browser stopped", { ms: 1400 });
+        return;
+      }
     }
     if (k === "back" || k === "forward" || k === "reload" || k === "stop") { if (!usesNative()) showHostOnly(); }
     else if (k === "print") toast("Open a page in the desktop app to print", { ms: 1800 });
     else if (k === "external") { if (st.url) openExternal?.(st.url); }
     else if (k === "capture") {
-      const s = await shot(); if (!s?.dataUrl) return;
-      if (attachShot) await attachShot(s.dataUrl, s.name); else attach?.({ name: s.name || "browser.png", dataUrl: s.dataUrl });
+      const s = await shot();
+      if (!s?.dataUrl) return;
+      if (attachShot) await attachShot(s.dataUrl, s.name);
+      else attach?.({ name: s.name || "browser.png", dataUrl: s.dataUrl });
       toast(`📷 Screenshot of ${s.title || s.url || "the page"} attached to chat`, { ms: 2000 });
     } else if (k === "annotate") {
-      const s = await shot(); if (!s) return;
+      const s = await shot();
+      if (!s) return;
       annotate?.(s.dataUrl);
     }
   }
 
   root.addEventListener("click", async (e) => {
     const chip = e.target.closest("[data-br-go]"); if (chip) { urlInput.value = chip.dataset.brGo; go(chip.dataset.brGo); return; }
-    const te = e.target.closest("[data-br-tabs-edge]"); if (te) { setBarLayout({ tabsEdge: te.dataset.brTabsEdge }); return; }
-    const ae = e.target.closest("[data-br-addr-edge]"); if (ae) { setBarLayout({ addrEdge: ae.dataset.brAddrEdge }); return; }
+    const te = e.target.closest("[data-br-tabs-edge]");
+    if (te) {
+      setBarLayout({ tabsEdge: te.dataset.brTabsEdge });
+      return;
+    }
+    const ae = e.target.closest("[data-br-addr-edge]");
+    if (ae) {
+      setBarLayout({ addrEdge: ae.dataset.brAddrEdge });
+      return;
+    }
     const stk = e.target.closest("[data-br-stack]");
     if (stk) {
       const wantStack = stk.dataset.brStack === "1";
@@ -1992,17 +2350,28 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       it?.action?.();
       return;
     }
-    const b = e.target.closest("[data-br]"); if (!b || b.disabled || b.type === "submit") return;
+    const b = e.target.closest("[data-br]");
+    if (!b || b.disabled || b.type === "submit") return;
     const k = b.dataset.br;
-    if (k === "more") { openMoreMenu(); return; }
-    if (k === "profile") { openProfileMenu(); return; }
+    if (k === "more") {
+      openMoreMenu();
+      return;
+    }
+    if (k === "profile") {
+      openProfileMenu();
+      return;
+    }
     if (k === "vault-fill") {
-      if (originLogins.length === 1) { autofillLoginById(originLogins[0].id); return; }
+      if (originLogins.length === 1) {
+        autofillLoginById(originLogins[0].id);
+        return;
+      }
       openProfileMenu();
       return;
     }
     const fromMore = morePop.contains(b);
-    if (fromMore && k !== "toggle-bbar" && k !== "toggle-bar-autohide" && k !== "toggle-top-autohide" && k !== "toggle-page-dock" && k !== "reset-bar" && k !== "unshut-tabs" && k !== "unshut-addr") closeMoreMenu();
+    if (fromMore && k !== "toggle-bbar" && k !== "toggle-bar-autohide" && k !== "toggle-top-autohide" && k !== "toggle-page-dock" && k !== "reset-bar" && k !== "unshut-tabs" && k !== "unshut-addr")
+      closeMoreMenu();
     await runBrAction(k);
   });
 
@@ -2020,7 +2389,8 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     if (tabs.tabs.length >= T.MAX_TABS) return false;
     tabs = T.addTab(tabs, { agentId: tabId, url, title: "AI browsing", activate: false, private: false, muted: true, lastActiveAt: Date.now() });
     if (!T.tabById(tabs, tabId)) return false;
-    beeTabIds.add(tabId); render();
+    beeTabIds.add(tabId);
+    render();
     return true;
   }
   const AGENT_ARG_KEYS = ["selector", "text", "key", "dx", "dy", "ms", "url", "screenshot", "expectedOrigin"];
@@ -2038,11 +2408,13 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     const action = String(req?.action || "");
     const run = (name, extra = {}) => native.invoke("browser_native_agent_action", { tabId, action: name, ...extra });
     const opened = (res, url) => {
-      view.live.add(tabId); beeTabIds.add(tabId);
+      view.live.add(tabId);
+      beeTabIds.add(tabId);
       patchTab(tabId, { url: String(res?.url || url || ""), title: String(res?.title || T.tabById(tabs, tabId)?.title || ""), loading: false });
     };
     if (action === "open_and_snapshot") {
-      if (!ensureAgentTab(tabId, req.url)) throw new Error(`${T.MAX_TABS} tabs are open in the Browser — close one first`);
+      if (!ensureAgentTab(tabId, req.url))
+        throw new Error(`${T.MAX_TABS} tabs are open in the Browser — close one first`);
       try {
         const nav = await run("navigate", { url: String(req.url || "") });
         opened(nav, req.url);
@@ -2054,12 +2426,15 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
         capIdleAgentTabs();
       }
     }
-    if (action !== "navigate" && !view.live.has(tabId)) throw new Error("the agent tab has no page yet — navigate first");
-    if (action === "navigate" && !ensureAgentTab(tabId, req.url)) throw new Error(`${T.MAX_TABS} tabs are open in the Browser — close one first`);
+    if (action !== "navigate" && !view.live.has(tabId))
+      throw new Error("the agent tab has no page yet — navigate first");
+    if (action === "navigate" && !ensureAgentTab(tabId, req.url))
+      throw new Error(`${T.MAX_TABS} tabs are open in the Browser — close one first`);
     const extra = {};
     for (const k of AGENT_ARG_KEYS) if (req[k] !== undefined && req[k] !== null) extra[k] = req[k];
     if (req.approvedSensitive === true) extra.approvedSensitive = true;
-    if (typeof req.approvedSensitiveKind === "string" && req.approvedSensitiveKind) extra.approvedSensitiveKind = req.approvedSensitiveKind;
+    if (typeof req.approvedSensitiveKind === "string" && req.approvedSensitiveKind)
+      extra.approvedSensitiveKind = req.approvedSensitiveKind;
     const res = await run(action, extra);
     if (action === "navigate") opened(res, req.url);
     return { ...(res && typeof res === "object" ? res : {}), tabId, pageUrl: T.tabById(tabs, tabId)?.url || res?.url || "" };
@@ -2115,13 +2490,26 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
         lastVaultOrigin = "";
         refreshVaultForCurrentUrl(st.url || front()?.url);
       } else delete document.body.dataset.browserVisible;
-      if (!active && fullscreen && usesNative()) { fullscreen = false; view.nav("exit_fullscreen").catch(() => {}); }
-      if (!active) { closeMoreMenu(); data.closeAllOverlays(); }
+      if (!active && fullscreen && usesNative()) {
+        fullscreen = false;
+        view.nav("exit_fullscreen").catch(() => {});
+      }
+      if (!active) {
+        closeMoreMenu();
+        data.closeAllOverlays();
+      }
       if (view) view.setActive(active);
-      if (usesNative()) { watchAir(); if (active && waiting) openFromOutside(waiting, { focus: false }); waiting = active ? "" : waiting; }
+      if (usesNative()) {
+        watchAir();
+        if (active && waiting) openFromOutside(waiting, { focus: false });
+        waiting = active ? "" : waiting;
+      }
     },
     /** Open a URL (chat link "Open in Built-in Browser", agent browsing). */
-    open(url) { urlInput.value = url; return openFromOutside(url); },
+    open(url) {
+      urlInput.value = url;
+      return openFromOutside(url);
+    },
     /** An agent opened a page in a background agent tab of this signed-in Browser: the strip already shows it. */
     noteOpened(info) { if (info?.tabId && T.tabById(tabs, info.tabId)) render(); },
     /** v2.3 (BRW-03/04): run one "agent_browser_request" on the native Browser; resolves with the result for the server. */
@@ -2151,7 +2539,13 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     /** Where the page goes, in window px. */
     getBounds: () => stageBounds(),
     /** The dock or the UI scale changed. */
-    syncBounds() { positionOverlays(); if (view?.loaded) { airspace.soon(); view.sync(); } },
+    syncBounds() {
+      positionOverlays();
+      if (view?.loaded) {
+        airspace.soon();
+        view.sync();
+      }
+    },
     /** The pointer left this document into the native page inside `host` (an auto-hidden column stays out for it). */
     holds: (host) => Boolean(view?.shown && pointerGone && host?.contains?.(root)),
     /** Stack coordination when BOTH HMD Top Bar and Browser Bar are auto-hidden on the top edge. */
@@ -2170,7 +2564,9 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
       const topEdge = edgeEls.top;
       return Boolean(topEdge.matches(":hover") || hasDataOverlayOpen() || stripDragging || strip.isDragging());
     },
-    get nativeState() { return view ? { loaded: view.loaded, shown: view.shown, reasons: [...view.obscureReasons], zoom: front().zoom, live: [...view.live], fullscreen } : null; },
+    get nativeState() {
+      return view ? { loaded: view.loaded, shown: view.shown, reasons: [...view.obscureReasons], zoom: front().zoom, live: [...view.live], fullscreen } : null;
+    },
     /** v1.3.0 Wave 6: Dockable Browser bar layout, overflow menu & Auto-Hide API. */
     get barLayout() { return normalizeBarLayout(barLayout); },
     setBarLayout,
@@ -2193,11 +2589,20 @@ export function createBrowserPanel(root, { api, apiPatch = null, apiDelete = nul
     hideOverlayMenu,
     barMenu,
     /** v2.2.0 Single-Audio-Source Auto-Pause hooks for native Browser tabs. */
-    pauseTabMedia: (id) => { if (usesNative() && view.live.has(id)) view.nav("media_pause", { tabId: id }).catch(() => {}); },
-    resumeTabMedia: (id) => { if (usesNative() && view.live.has(id)) view.nav("media_resume", { tabId: id }).catch(() => {}); },
-    isTabAudioEligible: (id) => { const t = T.tabById(tabs, id); return Boolean(t && !t.muted && !t.sleeping && usesNative() && view.live.has(id)); },
+    pauseTabMedia: (id) => {
+      if (usesNative() && view.live.has(id)) view.nav("media_pause", { tabId: id }).catch(() => {});
+    },
+    resumeTabMedia: (id) => {
+      if (usesNative() && view.live.has(id)) view.nav("media_resume", { tabId: id }).catch(() => {});
+    },
+    isTabAudioEligible: (id) => {
+      const t = T.tabById(tabs, id);
+      return Boolean(t && !t.muted && !t.sleeping && usesNative() && view.live.has(id));
+    },
     /** v1.3.0 tabs + Wave 3 menus & helpers. */
-    get tabs() { return tabs; }, tabMenu, groupMenu, newTabMenu, bookmarkMenu: (id) => data.bookmarkMenu(id), openTab, newPrivateTab, sleepTab, runShortcut, data,
+    get tabs() {
+      return tabs;
+    }, tabMenu, groupMenu, newTabMenu, bookmarkMenu: (id) => data.bookmarkMenu(id), openTab, newPrivateTab, sleepTab, runShortcut, data,
     get state() { return { ...st }; },
     /** v2.3: true only in the window that hosts the native signed-in Browser (it answers agent requests). */
     get hostsNativeBrowser() { return Boolean(view); },
