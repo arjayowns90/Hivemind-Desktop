@@ -1,4 +1,9 @@
 // Standalone app state + optional "Sync Antigravity" bridge + deterministic planned.md updater.
+//
+// Does NOT own: tables and SQL (db_store.mjs, studio_store.mjs), backups (storage_hygiene.mjs), or what a protocol means (router.mjs).
+// Data flow: load -> repair and normalize -> change in memory -> save only the changed rows -> emit -> server -> UI.
+// Partners: db_migrate.mjs (state.json to database), chat_import.mjs and live_sync.mjs (CLI chats), handoff.mjs, backgrounds.mjs.
+// Rules: DAT-01 (never lose messages), DAT-02 (flush on exit), DAT-04, DAT-06 (row saves), DAT-08 (slim snapshots), HST-06.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -32,12 +37,14 @@ import { normalizeBrowserApprovals } from "./browser_approvals.mjs"; // v2.4.4 (
 
 export { STYLES, normalizeAppearance, migrateAppearance, DEFAULT_APPEARANCE, normalizeLayout, migrateLayout, defaultLayout, normalizeKeybinds, migrateKeybinds };
 
+// ==== Window and import defaults ====
 /** v1.2.3 Wave 2 window / tray / startup switches (booleans; closeToTray, trayNotifications & hardwareAcceleration default ON — × hides to the tray). */
 export const DEFAULT_WINDOW_SETTINGS = Object.freeze({ closeToTray: true, trayNotifications: true, startWithWindows: false, hardwareAcceleration: true });
 
 /** v1.2.3 Wave 3: custom chat-import folders per CLI ("" = use only the CLI's default folder). */
 export const DEFAULT_CHAT_IMPORT_DIRS = Object.freeze({ claude: "", codex: "", antigravity: "" });
 
+// ==== Imported chats — clean their messages, and the one-time cleanups of older imports ====
 // ------------------------------------------------ v1.2.3 imported-chat messages + one-time importCleanupV2 migration
 
 const IMPORT_STEP_KINDS = new Set(["command", "edit", "read", "search", "agent", "thinking", "tool", "note"]);
@@ -171,6 +178,7 @@ export function migrateImportCleanupV2(state, { cleanText = cleanUserTurn, tmpDi
   const drop = new Set();
   for (const t of imported) {
     const list = Array.isArray(msgs[t.id]) ? msgs[t.id] : [];
+    // One message written in Hivemind makes the chat the user's own work, so it is cleaned but never dropped.
     const untouched = list.every((m) => m?.meta?.imported === true);
     if (untouched && !t.pinned) {
       drop.add(t.id);
@@ -427,7 +435,7 @@ export function migrateChatImportDirs(v) {
   return out;
 }
 
-// ------------------------------------------------ v1.2.8 Live CLI Folder Sync (config + merge rules)
+// ==== Live sync rules — merge a CLI's transcript with what was written here ====
 
 /** Sources whose Hivemind replies are written back to the CLI's own log by --resume (two-way); Antigravity is one-way. */
 export const LIVE_SYNC_TWO_WAY = Object.freeze(["claude", "codex"]);
@@ -563,6 +571,7 @@ export function stableStringify(v) {
   return JSON.stringify(norm(v, ""));
 }
 
+// ==== Folders and paths — where data lives, and which folders are never accepted ====
 export function defaultDataDir(env = process.env, platform = process.platform) {
   if (env.HIVEMIND_DESKTOP_DATA_DIR) return env.HIVEMIND_DESKTOP_DATA_DIR;
   if (platform === "win32") return path.join(env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"), "HivemindDesktop");
@@ -702,6 +711,7 @@ function folderReason(folder, { dataDir = null, home = os.homedir(), extra = fal
   return null;
 }
 
+// ==== Read and repair — load a damaged file without losing it ====
 export function readJsonSafe(p) {
   try { return JSON.parse(fs.readFileSync(p, "utf8").replace(/^\uFEFF/, "")); } catch { return null; }
 }
@@ -718,6 +728,7 @@ export function readJsonWithRetry(p, { retries = 10, delayMs = 25, readImpl = fs
       return parsed && typeof parsed === "object" ? parsed : null;
     } catch (e) {
       if (e?.code === "ENOENT") return null;
+      // Half-written text counts as busy, not as broken: another program may be saving the file right now.
       const transient = RENAME_RETRY_CODES.includes(e?.code) || e instanceof SyntaxError;
       if (!transient || attempt > retries) return null;
       sleepImpl(delayMs);
@@ -797,6 +808,7 @@ export function repairStateShape(state) {
 
 export const STALE_WORKER_STATUSES = Object.freeze(["working", "queued", "starting"]);
 
+// ==== Bee history — how many finished bees are kept, and how much of each ====
 // ---------------------------------------------------------------- v1.2.30 unlimited finished bee history
 /**
  * Ceiling for state.workers. Finished bee history used to be cut to the newest 200 records on every upsert; v1.2.30
@@ -888,6 +900,7 @@ export function compactWorkerForDisk(w) {
   return out;
 }
 
+// ==== Work that waits — update resume, plan runs and quota pauses ====
 /** v2.1.4 pause-for-update: a persisted auto-resume payload older than this is ignored on boot (never replays stale work). */
 export const UPDATE_RESUME_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000;
 const UPDATE_RESUME_PROTOCOLS = ["full_tilt", "normal", "wind_down", "end_now"];
@@ -1031,7 +1044,7 @@ export function capWorkerHistory(state, max = WORKER_HISTORY_MAX) {
   return drop.size;
 }
 
-// ---------------------------------------------------------------- v1.2.15 short bee names
+// ---- Short bee names ----
 // Worker ids (w_mxkojsg3_0_zxrg) are for code only. Every bee gets a short readable name: the Queen's own "name"
 // (2-3 plain words, max 24 chars) or one generated from its task type plus a number ("Fix bee 2").
 export const BEE_NAME_MAX = 24;
@@ -1080,6 +1093,7 @@ export function legacyBeeName(w) {
   return idx ? `${beeNameBase(w.taskType)} ${Number(idx[1]) + 1}` : beeNameBase(w.taskType);
 }
 
+// ==== Safe writes — a power cut or a virus scanner never leaves half a file ====
 /** Transient Windows sharing violations (antivirus / indexer / another reader holding the target open). */
 export const RENAME_RETRY_CODES = Object.freeze(["EPERM", "EBUSY", "EACCES"]);
 const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
@@ -1134,7 +1148,7 @@ export function writeShellSettingsAtomic(dataDir, settings, renameOpts = { retri
   return doc;
 }
 
-// ---------------------------------------------------------------- v1.3.35 state.json size + rolling last-good backup
+// ---- state.json and its last good copy ----
 /** Suffix of the rolling last-good copy of state.json (refreshed at most once per LAST_GOOD_INTERVAL_MS). */
 export const LAST_GOOD_SUFFIX = ".last-good.bak";
 export const LAST_GOOD_INTERVAL_MS = 5 * 60 * 1000;
@@ -1181,7 +1195,7 @@ export function autoTitleFrom(text, max = AUTO_TITLE_MAX) {
 export const isPlaceholderTitle = (title) => PLACEHOLDER_TITLES.includes(String(title ?? "").trim().toLowerCase());
 const newId = (prefix) => `${prefix}_${crypto.randomBytes(5).toString("hex")}`;
 
-// ------------------------------------------------ v1.2.5 session continuity / usage / review / search helpers
+// ==== Chat helpers — sessions, pinned model, usage, reviews and search ====
 
 /** CLIs whose native session HMD resumes on the next turn of the same thread. v2.4.1 (WRK-17): agy too (its
  * `--conversation` resume already served Direct chats), so a Fast Coordinator thread stays on its own warm session. */
@@ -1191,7 +1205,7 @@ export const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{3,199}$/;
 /** v2.5.0: a model id recorded with a native CLI session (thread.cliSessionModels). */
 export const SESSION_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9_.:\/-]{0,119}$/;
 
-// ------------------------------------------------ v1.2.6 per-thread pinned Direct model
+// ---- Pinned Direct model ----
 
 /**
  * Direct model chats keep their OWN native CLI session per runner under thread.cliSessions["direct:<runner>"], apart
@@ -1253,6 +1267,7 @@ export function normalizeReview(r) {
   };
 }
 
+// ---- Studio settings and hidden department chats (HST-01, HST-06) ----
 /**
  * v2.6.0 Studio: department threads (kind "dept") hold a Lead's private conversation. They are ordinary stored threads
  * (getThread / getMessages / saving / backups see them), but never a chat the user browses: every user-facing list
@@ -1341,6 +1356,7 @@ export function searchMessages(state, q, { limit = SEARCH_MAX_RESULTS, perThread
   return out;
 }
 
+// ==== Settings rules — defaults and limits; damaged values fall back, new ones are checked ====
 // This app never sends external telemetry and never reads the Claude account file (no telemetry switch exists).
 // Data-backed defaults (Milestone 3): 6 parallel workers / 3 concurrent claude.exe / 5 s cooldown, protected by the
 // hardware anti-lockup guards (minFreeRamGb / maxGpuPct / maxVramPct / singleHeavyTask) enforced before every start.
@@ -1645,6 +1661,7 @@ export function normalizeUiSettings(patch = {}, cur = {}) {
   return out;
 }
 
+// ==== First start — the state of a brand-new profile (DAT-04) ====
 function freshState() {
   return {
     version: 1,
@@ -1731,6 +1748,7 @@ function freshState() {
   };
 }
 
+// ==== More settings rules — pictures, spelling, sign-in bar, model choices ====
 /** v2.8.4 settings.localImage: { enabled, steps, width, height }; null = use config.json. strict: throw instead of dropping. */
 export const DEFAULT_LOCAL_IMAGE_SETTINGS = Object.freeze({ enabled: true, steps: null, width: null, height: null });
 const LOCAL_IMAGE_RANGES = Object.freeze({ steps: [1, 30], width: [256, 1536], height: [256, 1536] });
@@ -1915,7 +1933,7 @@ export function normalizeTaskModels(v, { strict = false, base = null } = {}) {
   return out;
 }
 
-// ------------------------------------------------ v1.2.4 removed provider seats
+// ---- Seats that no longer exist ----
 
 /** Provider seats removed in later versions (v1.2.4: the standalone Gemini CLI). Google Gemini / Neon (`gemini`, agy) stays. */
 export const REMOVED_PROVIDER_IDS = Object.freeze(["gemini_cli"]);
@@ -1936,6 +1954,7 @@ export function stripRemovedProviders(st) {
   return st;
 }
 
+// ==== Installer choices — read once after an install ====
 // ------------------------------------------------ v1.2.1 installer preset (NSIS "Select Installed AI CLIs" page)
 
 /** File the Windows installer writes into the data folder (%APPDATA%\HivemindDesktop on Windows). */
@@ -2070,6 +2089,7 @@ export function applyInstallerPreset(store, { presetPath = path.join(store.dataD
   return { status: "applied", selectedClis: preset.selectedClis, localModels: preset.localModels, providers: keepUserRouting ? [] : [...selectedProviders], upgrade: keepUserRouting, chatImport, ...(browserImport ? { browserImport } : {}), markError };
 }
 
+// ==== State store — load, repair, change and save everything the app remembers ====
 /** v2.0 Phase 1: storage backends. The v2.0 app server defaults to "sqlite"; HIVEMIND_STORAGE=json|sqlite overrides explicitly. */
 export const STORAGE_MODES = Object.freeze(["json", "sqlite"]);
 export function resolveStorageMode(opt, env = process.env, fallback = "json") {
@@ -2170,6 +2190,7 @@ export class StateStore {
         this.bootProvenance = { ...this.bootProvenance, gcAllowed: false, reason: "restored from last-good copy" };
       }
     }
+    // The order below matters: damaged records are repaired before the one-time cleanups read them, and one save at the end keeps it all.
     const saved = loaded.data;
     const base = freshState();
     // v1.2.26 audit R4: a non-object settings value ("abc" / [1, 2]) used to be spread in character by character
@@ -2444,6 +2465,7 @@ export class StateStore {
     this.syncShellSettings();
   }
 
+  // ==== Small settings — safety, timers, context, approvals ====
   /** v2.5.1: one-time backup name for a startup cleanup, next to the file that really holds the data in this mode. */
   cleanupBackupPath(tag) {
     return `${this.storage === "sqlite" ? path.join(this.dataDir, DB_FILENAME) : this.statePath}.${tag}.bak`;
@@ -2591,6 +2613,7 @@ export class StateStore {
     return this.getSafety();
   }
 
+  // ==== Saving — remember what changed, write just that, retry what failed (DAT-06) ====
   /** Something (a whole-state write or changed rows) is still waiting to reach disk. Setting it marks a full write due. */
   get saveDirty() {
     return this.dirtyFull || this.dirtyMessages.size > 0 || this.dirtyThreads.size > 0 || this.dirtyWorkers.size > 0 || this.dirtyKv.size > 0 || this.dirtyWorkerPrune;
@@ -2765,6 +2788,7 @@ export class StateStore {
     if (err) throw err;
   }
 
+  // ==== Usage, Studio rows and work that waits for a restart or a quota reset ====
   /** v2.0 Phase 1: append one usage / cost event to the ledger (no-op in json mode; never throws). */
   recordUsage(ev) {
     if (this.storage !== "sqlite" || !this.db || !ev) return null;
@@ -2899,7 +2923,7 @@ export class StateStore {
     try { this.onChange(type, data); } catch { /* listener error */ }
   }
 
-  // ------------------------------------------------ Antigravity sync
+  // ==== Shared state with Antigravity — only while its sync is on ====
 
   get syncOn() { return Boolean(this.state.settings.syncAntigravity); }
 
@@ -2923,7 +2947,7 @@ export class StateStore {
 
   readSwarmState() { return readJsonSafe(this.swarmStatePath); }
 
-  // ------------------------------------------------ protocol / priority
+  // ==== Protocol and seat order ====
 
   getProtocol() {
     if (this.protocolOverride) return this.protocolOverride;
@@ -2934,7 +2958,7 @@ export class StateStore {
     return this.state.protocol;
   }
 
-  // ------------------------------------------------ v2.3 whole-plan Start Work (WRK-12)
+  // ---- Plan runs of Start Work (WRK-12) ----
 
   /** The plan-run record of a project (or null). */
   getPlanRun(projectId) { return (projectId && this.state.planRuns?.[projectId]) || null; }
@@ -3066,6 +3090,7 @@ export class StateStore {
     return { order: this.state.order, priorities: this.state.priorities };
   }
 
+  // ==== Settings changes — every value is checked before it is kept ====
   updateSettings(patch = {}) {
     const allowed = ["localEndpoints", "cliOverrides", "enabled"];
     // validate before any change
@@ -3286,7 +3311,7 @@ export class StateStore {
     return this.state.settings.appearance;
   }
 
-  // ------------------------------------------------ projects / threads / messages
+  // ==== Projects and chats ====
 
   normalizeExtraFolders(raw, mainPath = "") {
     if (!Array.isArray(raw)) throw new Error("extraFolders must be an array of folder paths");
@@ -3434,7 +3459,7 @@ export class StateStore {
     return next;
   }
 
-  // ------------------------------------------------ v1.2.2 thread / project context-menu actions
+  // ==== Chat and project menus — rename, pin, move, fork, delete ====
 
   /** Validated thread patch: { title?, pinned?, unread?, archived?, projectId? (null = no project) }. */
   patchThread(id, body = {}) {
@@ -3593,6 +3618,7 @@ export class StateStore {
   deleteThread(id) {
     const t = this.getThread(id);
     if (!t) throw Object.assign(new Error("unknown thread"), { status: 404 });
+    // Kept so everything can be put back: when the save fails, the chat must look as if nothing had happened.
     const msgs = this.state.messages[id];
     const qp = this.state.quotaPaused?.[id];
     const bgs = this.state.settings.threadBackgrounds;
@@ -3696,7 +3722,7 @@ export class StateStore {
     return { ok: true, id, activeProjectId: this.state.activeProjectId, unassignedThreads: before.threads.length };
   }
 
-  // ------------------------------------------------ v1.2 extensions + imported CLI chats
+  // ==== Extensions and imported CLI chats ====
 
   getExtensions() { return normalizeExtensions(this.state.settings.extensions); }
 
@@ -3795,7 +3821,7 @@ export class StateStore {
     return this.state.importRefreshV3;
   }
 
-  // ------------------------------------------------ v1.2.8 Live CLI Folder Sync
+  // ==== Live sync and new messages ====
 
   /**
    * Live Folder Sync config. Until the user changes it, it is derived (never written): ON, watching every CLI the user
@@ -3949,7 +3975,7 @@ export class StateStore {
     return msg;
   }
 
-  // ------------------------------------------------ v1.2.8 Antigravity Catch-Up Handoff
+  // ---- Catch-up file for Antigravity ----
 
   /** Schedule a non-blocking refresh of a thread's handoff file (coalesced; runs off the request path). */
   queueHandoff(threadId) {
@@ -3986,7 +4012,7 @@ export class StateStore {
 
   getMessages(threadId) { return this.state.messages[threadId] || []; }
 
-  // ------------------------------------------------ v1.2.5 CLI session continuity, Edit & Resend, full-text search
+  // ==== Rewriting history — sessions, edit and resend, compaction (DAT-01) ====
 
   /** Remember the real CLI session id (Claude Code session_id / Codex thread_id) for this thread + runner. */
   setCliSession(threadId, runner, sessionId, model = undefined) {
@@ -4204,7 +4230,7 @@ export class StateStore {
     return [...legacy, ...readCompactedArchives(this.db, threadId)];
   }
 
-  // ------------------------------------------------ workers
+  // ==== Bees and snapshots — bee records, and what the UI loads (DAT-08) ====
 
   upsertWorker(w, { defer = null } = {}) {
     const i = this.state.workers.findIndex((x) => x.id === w.id);
@@ -4212,6 +4238,7 @@ export class StateStore {
     const rec = { ...(i >= 0 ? this.state.workers[i] : {}), ...w, updatedAt: Date.now() };
     if (i >= 0) this.state.workers[i] = rec; else this.state.workers.push(rec);
     const dropped = capWorkerHistory(this.state); // v1.2.30: finished history is kept (the old 200-record cut is gone)
+    // A new status is written at once, so a crash never brings back a bee that had already finished. Progress ticks may wait.
     const statusChanged = i < 0 || (w.status !== undefined && w.status !== prevStatus);
     const immediate = defer === false || (defer !== true && statusChanged);
     // v2.4.2 (DAT-06): only this worker's row (plus a prune when the history cap dropped records), never all 500
@@ -4302,7 +4329,7 @@ export function compactWorkersForState(workers) {
   return list.map((w) => (STALE_WORKER_STATUSES.includes(w?.status) || recent.has(w) ? w : compactWorkerOutput(w)));
 }
 
-// ------------------------------------------------ deterministic planned.md updater
+// ==== planned.md — change single lines, and never guess which one was meant ====
 
 /**
  * Apply structured ops from the Queen Bee to a planned.md file.

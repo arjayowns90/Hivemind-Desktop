@@ -1,4 +1,9 @@
 // Direct Queen Bee orchestrator: Queen (read-only) plans -> code-enforced routing -> workers -> mandatory Queen review.
+//
+// Does NOT own: processes (runners.mjs), seat rules (router.mjs), saved state (state_store.mjs), Studio jobs (studio.mjs).
+// Data flow: message -> queue -> Queen plan -> waves of bees -> one Queen review -> rework or done. Every step tells the UI through emit.
+// Partners: wave_planner.mjs (order and claims), context_meter.mjs (prompt size), git_worktrees.mjs, checkpoints.mjs, permission cards.
+// Rules: WRK-10 to WRK-13, WRK-17, WRK-19, WRK-21, WRK-22, WRK-24, HST-03, HST-08, HST-10, CTX-02 and MTH-04.
 import { randomUUID, createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -30,6 +35,7 @@ import { productionGateOf } from "./production_gate.mjs";
 import { STUDIO_ISOLATION_LOST, directiveBlock, isInPlace, parseQueenDispatch, studioOn, verifyDirective } from "./studio.mjs"; // v2.6.0 Hive Studio
 import { createActivityState, noteActivity, shouldPersistActivity, formatWorkerActivityLine, WORKER_STALL_SEC } from "../web/worker_activity.js"; // v2.1.7 live bee activity + stall flag
 
+// ==== Plan runs and steering — limits, and the one prompt every wave starts with ====
 /** v2.3 whole-plan Start Work (WRK-12): hard caps on one wave before the plan run stops and asks the user. */
 export const PLAN_RUN_MAX_ATTEMPTS = 3;
 export const PLAN_RUN_MAX_ZERO_PASSES = 2;
@@ -65,6 +71,7 @@ const USER_STOPPED_MAX = 2000;
 /** v1.2.5: messages a thread can hold while its Queen is busy (FIFO). */
 export const MESSAGE_QUEUE_MAX = 20;
 
+// ==== Failed runs — what went wrong, and is it worth another try ====
 /**
  * v1.2.5: did a `--resume <id>` / `exec resume <id>` run fail because the CLI could not open that session (deleted /
  * moved session file, other machine, ...)? Then the orchestrator retries once as a fresh session with the handoff.
@@ -233,6 +240,7 @@ function createPersistedQuotaMap(store) {
   return map;
 }
 
+// ==== Write keys and read-only rules — which folder a bee edits, and whether it may ====
 export const projectWriteKey = (project) => {
   if (!project?.path) return null;
   const norm = path.resolve(String(project.path)).replace(/[\\/]+$/, "");
@@ -278,6 +286,7 @@ export function queenFailureReason(res) {
   return err ? `failed (${err})` : what;
 }
 
+// ==== Prompt building blocks — answer formats and standing rules for Queen and bees ====
 /** Review Council scorecards the Queen adds after reviewing worker results (parsed from REVIEW_SCORES). */
 export const REVIEW_SCORES_FORMAT = `Also score every worker you reviewed (append this section at the end):
 
@@ -437,6 +446,7 @@ export const NO_PREREAD_RULE = `${NO_PREREAD_MARK} (Fast Coordinator): on straig
 export const CONSOLIDATED_REVIEW_MARK = "CONSOLIDATED BATCH REVIEW";
 export const CONSOLIDATED_REVIEW_RULE = `${CONSOLIDATED_REVIEW_MARK}: Hivemind waits until every bee of a batch has finished and then asks you for ONE review of the whole batch; a bee that fails or hits a hard block wakes you early so the problem is never delayed.`;
 
+// ==== Queen tiers — Fast Coordinator for routine turns, Deep Queen for the hard ones (WRK-19) ====
 /**
  * v1.2.32 Fast Coordinator vs Deep Queen. Deep Queen (Fable 5.2 High) is kept for explicit /queen (/deep), multi-step
  * architecture / complex design, tough root-cause debugging, worker failure recovery and release / wave sign-off;
@@ -552,6 +562,7 @@ export function scoutRule(on = true, label = "Sonnet 5.5 Medium") {
     : `Scouts available: for very large reads you MAY dispatch a read-only scout bee ({"role": "scout", "taskType": "scout"}, routed to ${label}) for a compact brief; auto-delegation is off, so reading yourself is allowed.`;
 }
 
+// ==== Activity and scrubbing — what the chat shows of a run, without secrets ====
 /** Minimum gap between two worker launches in production (tests inject 0..50 ms). */
 export const DEFAULT_LAUNCH_STAGGER_MS = 3000;
 
@@ -634,6 +645,7 @@ export const QUEEN_THREAD_INDEX_LIMIT = 25;
 const SOURCE_LABELS = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity", qwen: "Qwen Code", copilot: "GitHub Copilot CLI", aider: "Aider", opencode: "OpenCode" };
 const oneLine = (v, max) => String(v || "").replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim().slice(0, max);
 
+// ==== Queen context — the frame in front of every Queen prompt ====
 /**
  * v1.2.5 Queen cross-thread awareness: a compact, read-only index of the newest workspace threads (every CLI import
  * source plus native Hivemind chats). Metadata only (title, source, message count, updated date, id); never message
@@ -811,6 +823,7 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
   return lines.join("\n");
 }
 
+// ==== Queen replies — cut the answer into reply, plan, cards and actions ====
 function sectionAfter(text, marker, nextMarkers) {
   const re = new RegExp(`^\\s*(?:#+\\s*)?\\**${marker}\\**\\s*:?\\s*$|^\\s*(?:#+\\s*)?\\**${marker}\\**\\s*:\\s*`, "m");
   const m = re.exec(text);
@@ -982,6 +995,7 @@ export function formatQuestionAnswers(items, answers) {
   return lines.join("\n");
 }
 
+// ==== Permission requests — what a Queen may ask for, and which folders are never offered ====
 /**
  * v1.2.15: sanitise PERMISSION_REQUESTS items -> [{ kind, label, detail, path? }] (known kinds only, short plain text,
  * absolute folder paths without control characters / device prefixes, deduped by kind + path, at most
@@ -1095,6 +1109,7 @@ export function absolutePathsIn(text) {
  *  runners: { startRun(opts) -> { runId, pid, promise } }
  *  emit(type, data)
  */
+// ==== Batches and handoff notes — many targets at once, short notes between bees ====
 /**
  * v2.0.0 Int 5A: turn a `/batch <template> :: a, b, c` message into planWave-ready dispatch items (one isolated-worktree
  * bee per target, `owns` = its path claim, plus a final `type: "build"` integration step that needs every item).
@@ -1137,6 +1152,7 @@ export function extractHandoffNoteLines(text, { max = HANDOFF_NOTE_MAX_PER_WORKE
   return out;
 }
 
+// ==== Orchestrator — one instance per server; it holds every live turn, bee and queue ====
 export class Orchestrator {
   // v2.0.0 Int 5A: unified claim registry + one-way read-only handoff note board (read-only accessors below)
   #claimRegistry = createClaimRegistry();
@@ -1288,7 +1304,7 @@ export class Orchestrator {
     this.updateHold = null; this.updateHeld = new Map();
   }
 
-  // ------------------------------------------------ v1.2.5 per-thread Queen busy state + message queue
+  // ==== Message queue — one Queen turn per chat, later messages wait in order ====
 
   isThreadBusy(threadId) { return this.activeQueenByThread.has(threadId); }
   /** v1.2.26 audit R4: every thread with a live Queen / Direct turn (GET /api/state `queenBusy`; the UI re-syncs its
@@ -1531,6 +1547,7 @@ export class Orchestrator {
   async stopThread(threadId) {
     if (!this.store.getThread(threadId)) throw Object.assign(new Error("unknown thread"), { status: 404 });
     const turns = [...(this.turns.get(threadId) || [])];
+    // Mark the turns first, then stop the runs: a turn that wakes up in between must already see that it is over.
     for (const t of turns) t.stopped = true;
     this.abortImages(threadId);
     if (this.messageQueues.get(threadId)?.length) {
@@ -1595,7 +1612,7 @@ export class Orchestrator {
     }
   }
 
-  // ------------------------------------------------ v1.2.15 one-click Stop (sticky per-worker flag)
+  // ==== Stop one bee — the flag stays, so nothing starts it again ====
 
   isUserStopped(workerId) { return this.userStopped.has(workerId); }
 
@@ -1644,6 +1661,7 @@ export class Orchestrator {
     return { ok: false, workerId, runId, error: `Could not stop ${w?.name || "this bee"}: ${r.error || "the process did not exit"}` };
   }
 
+  // ==== Shared launch state — quota rests, project write slots, live bees ====
   async routerState() {
     const st = await this.getRouterState();
     if (st?.providers && typeof st.providers === "object") this.lastProviders = st.providers;
@@ -1872,6 +1890,7 @@ export class Orchestrator {
     return results;
   }
 
+  // ==== Slots and the launch lock — how many bees run, and one launch decision at a time ====
   /** Wait until a worker finishes, retryMs passes, or cancelQueued() runs (rejects). */
   waitForGuard(info) {
     return new Promise((resolve, reject) => {
@@ -1952,7 +1971,7 @@ export class Orchestrator {
     return true;
   }
 
-  // ------------------------------------------------ v1.2.2 Direct Bee Steering
+  // ==== Steering — add to, follow up or interrupt a bee ====
 
   /**
    * Steer a bee. append: add instructions to a QUEUED bee's brief before it starts. followup: queue a follow-up run
@@ -2020,7 +2039,7 @@ export class Orchestrator {
     return null;
   }
 
-  // ------------------------------------------------ v1.2.2 Context meter / auto-compact
+  // ==== Context meter — how full a chat is, and when it is shortened ====
 
   async threadContext(threadId, { project = null } = {}) {
     let inputs = {};
@@ -2115,7 +2134,7 @@ export class Orchestrator {
     return { ...notice, context: after };
   }
 
-  // ------------------------------------------------ v1.2.2 Draft to notes.md relay (zero Queen tokens)
+  // ---- Draft to notes.md: a cheap model writes the note, the Queen is not asked ----
 
   /**
    * A non-Queen worker answers / structures the note read-only; HMD appends a timestamped entry to
@@ -2184,6 +2203,7 @@ export class Orchestrator {
     return { ok: true, draftToNotes: true, providerId, notesPath: saved.path, pending: saved.pending, workerOk: Boolean(r.ok) };
   }
 
+  // ==== One run — a single process from start to saved result ====
   /** Cancel every dispatch still waiting for a worker slot (END NOW). Returns how many were cancelled. */
   cancelQueued(reason = "cancelled") {
     const ws = this.slotWaiters.splice(0);
@@ -2438,6 +2458,7 @@ export class Orchestrator {
     const probe = selectRunAccount(providerId, pool, {});
     if (!probe) return null;
     const key = threadId ? `${threadId}:${probe.provider}` : null;
+    // A saved CLI session lives inside one account's folder, so a resumed chat must go back to that same account.
     const sticky = resuming && key ? this.runAccounts.get(key) : null;
     const pick = sticky ? (selectRunAccount(providerId, pool, { stickyAccountId: sticky }) || probe) : probe;
     if (key) {
@@ -2455,6 +2476,7 @@ export class Orchestrator {
     try { runAccount.pool.noteUsage(runAccount.account.id, { limited }); } catch { /* removed meanwhile */ }
   }
 
+  // ==== Queen runs — her session, her seat, and who takes over when she cannot answer ====
   /**
    * Run the Queen for a thread. v1.2.5 true CLI session continuity: when the picked seat is Claude Code or Codex and the
    * thread has a stored session (thread.cliSessions[runner], or an imported Claude / Codex chat's resumeSessionId), the
@@ -2477,6 +2499,7 @@ export class Orchestrator {
     const prev = this.queenLocks.get(threadId) || Promise.resolve();
     let release;
     const mine = new Promise((r) => { release = r; });
+    // The map holds the end of the line, so whoever comes next waits for everybody already in it.
     const tail = prev.then(() => mine);
     this.queenLocks.set(threadId, tail);
     return prev.then(fn).finally(() => {
@@ -2666,6 +2689,7 @@ export class Orchestrator {
     return false;
   }
 
+  // ==== Seats — which model answers for the Queen, the scout and each bee (WRK-13) ====
   /** v1.2.32: settings.fastCoordinatorEnabled (default ON). */
   fastCoordinatorOn() { return this.store.state?.settings?.fastCoordinatorEnabled !== false; }
 
@@ -2763,6 +2787,7 @@ export class Orchestrator {
     return rework === true || item?.loop === true || item?.isLoop === true;
   }
 
+  // ==== Bee prompts — the final text a bee starts with, first run and relaunch ====
   /**
    * Start one worker NOW (called inside the launch lock). runProvider calls runners.startRun synchronously before its
    * first await, so the process exists by the time the lock is released. Returns the completion promise.
@@ -2910,6 +2935,7 @@ export class Orchestrator {
     return ["claude", "codex", "agy"].includes(p.runner) ? "medium" : null;
   }
 
+  // ==== Waves — run a batch of bees: isolation, waiting, retries and failover ====
   async runWorkers({ threadId, items, project, manual = false, unattended = false, approved = false, rework = false, turn = null, onSettled = null, steps = null, baseRef = null, reuseWorktree = null }) {
     this.queenIdle(threadId); // v2.6.2: from here on the bees work, not the Queen
     const results = [];
@@ -2923,6 +2949,7 @@ export class Orchestrator {
     items = wave.planned;
     const singleWritableReuse = Boolean(reuseWorktree?.path && items.filter((it) => it && it.readOnly !== true).length === 1);
     // Per-planned-index completion signal so a read-only reviewer can wait for its writer BEFORE taking a worker slot.
+    // Settled in every case, also when a bee is refused or crashes. A signal left open would keep its reviewer waiting forever.
     const settledSignals = items.map(() => {
       let resolve;
       let done = false;
@@ -3008,6 +3035,7 @@ export class Orchestrator {
       stepDone(workerId);
       settled(results[results.length - 1]);
     };
+    // ---- One bee, before its launch: gate, name, and waiting for the bee it depends on ----
     const runOne = async (item, idx) => {
       const workerId = item.studio?.workerId || `w_${Date.now().toString(36)}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
       stepOf.set(workerId, idx);
@@ -3039,6 +3067,7 @@ export class Orchestrator {
       };
       // v1.2.15: cancelled (Bees ×), stopped (■ / chat-box Stop) or the whole turn stopped -> never launched
       const stopRequested = () => this.cancelledIds.has(workerId) || this.userStopped.has(workerId) || Boolean(turn?.stopped);
+      // Folders with edits survive this (WRK-10): the safe removal refuses anything that is not empty.
       const cleanupWorktree = async ({ forceDiscard = false } = {}) => {
         if (!worktree || !this.worktrees || !project?.path) return { removed: false };
         // v1.3.20 / v2.2.1 (WRK-10): never auto-delete a reused, non-empty, or uninspectable worktree.
@@ -3143,6 +3172,7 @@ export class Orchestrator {
           blocked(item, workerId, "held for the update restart: resumes automatically", false, { woundDown: true, updateHeld: true });
           return;
         }
+        // ---- The launch decision: every check below runs again for each bee, right before its start ----
         // Launch lock: one launch decision at a time, so parallel (full_tilt) items can never all pass the RAM check
         // before any of them has allocated memory.
         const unlock = await this.acquireLaunchLock();
@@ -3361,6 +3391,7 @@ export class Orchestrator {
       // every early return above already ran done(); a launched bee is no longer queued
       this.cancelledIds.delete(workerId);
       try {
+        // ---- The bee ran: one more try on the same seat, then another seat, then steering ----
         let res = await launch;
         // v2.1.1: Classified failure recovery (never guesses or treats a stall like out-of-quota):
         // - "stall" / "spawn_error": retry ONCE on the SAME provider first (if still eligible & non-SAVE),
@@ -3369,6 +3400,7 @@ export class Orchestrator {
         // - "timeout" (v2.8.3, WRK-24): one corrective retry on the SAME provider, never a failover: the script hung, not the model.
         // - "error": do not retry or switch models — report back to Queen Bee.
         // v2.6.0: Studio counts and repeats its own attempts, so this second retry layer stays out of the way
+        // Asked again after every wait: the user may have stopped the bee, or END NOW may have come, while the last try ran.
         const canAutoRecover = () => !item.studio && !this.updateHold && !manual && !turn?.stopped && !this.userStopped.has(workerId) && ["full_tilt", "normal"].includes(this.store.getProtocol());
         let retryAttempt = 0;
         let keptAttempt = null; // v2.8.3: the failed attempt's own worktree, when it holds edits
@@ -3533,6 +3565,7 @@ export class Orchestrator {
       for (const sig of settledSignals) sig.resolve(null);
       steps?.finish(results);
     } // bees that never started are shown as skipped; nothing keeps spinning
+    // ---- The batch is over: checks that cost no AI call ----
     // v1.3.20: zero-token post-batch overlap & out-of-claim audit (never auto-merges).
     const audit = auditBatchChanges(results, this.studio?.ownership && project?.id && items.some((it) => it?.deptId) ? { studio: this.studio.ownership(project) } : {});
     results.audit = audit;
@@ -3578,13 +3611,14 @@ export class Orchestrator {
     return results;
   }
 
-  // ------------------------------------------------ v2.1.4 pause-for-update (top-bar Update with bees still working)
+  // ==== Pause for an update — hold new work, remember it, and go on after the restart ====
 
   /**
    * How many runs are working right now (bees, Queen and Direct runs alike, the same count the top-bar Update button
    * reads). The update gate waits for this to reach 0.
    */
   workingCount() {
+    // The larger count wins: a bee between two runs is still in flight although its record may already look finished.
     const working = (this.store.state?.workers || []).filter((w) => w?.status === "working").length;
     return Math.max(working, this.inFlight.size);
   }
@@ -3746,7 +3780,7 @@ export class Orchestrator {
     return { resumed };
   }
 
-  // ------------------------------------------------ v1.2.15 inline permission requests (Hivemind's own gates only)
+  // ==== Cards — permissions and questions the user answers in the chat (WRK-21) ====
 
   /**
    * v1.2.24 END NOW hard stop: mark EVERY in-flight Queen/review turn across every thread as stopped, mark every
@@ -4041,6 +4075,7 @@ export class Orchestrator {
     return { ok: true, status: "allowed", scope: decision, retried };
   }
 
+  // ---- Question cards: the Queen asks, the user picks, and the queue waits for the answer ----
   /** v1.2.24: true while any Queen Bee clickable choice card in this thread is still waiting for the user's answer. */
   hasPendingQuestions(threadId) {
     const list = this.store.getMessages?.(threadId) || [];
@@ -4204,6 +4239,7 @@ export class Orchestrator {
     };
   }
 
+  // ==== Review prompt — the capped digest of a finished batch ====
   /** v1.2.5 Wave 3: tie a turn's checkpoint to the message that shows its "↩ Undo changes" / "View turn diff" pills. */
   linkCheckpoint(threadId, cp, msg) {
     if (!cp || !msg?.id) return;
@@ -4327,6 +4363,7 @@ export class Orchestrator {
     return fitPromptBytes(ctxPart, rest.join("\n"), maxBytes, "\n");
   }
 
+  // ==== Turns and approvals — permission mode, pending plans, project folder, typed protocol words ====
   applyOps(project, plannedOps, threadId) {
     if (!project?.plannedPath || !plannedOps?.ops?.length) return null;
     if (plannedOps.ops.some((o) => o?.op === "tick") && !productionGateOf(this.store).isOpen(project.id)) { // v2.9.0 (MTH-08): nothing counts as finished while the production gate is closed
@@ -4568,7 +4605,7 @@ export class Orchestrator {
    * Entry point for a user chat message. v1.2.5: the thread is marked busy for the whole Queen turn (plan, workers,
    * review), and the next queued message is dispatched as soon as it finishes.
    */
-  // ------------------------------------------------ v2.3 whole-plan Start Work (WRK-12)
+  // ==== Start Work — run the whole plan wave by wave, behind every safety gate (WRK-12) ====
 
   /** planned.md waves of a project ([{ title, done, total }]), [] when the file is missing, null when unreadable. */
   planWaves(projectId) {
@@ -4772,6 +4809,7 @@ export class Orchestrator {
     return true;
   }
 
+  // ==== Message turns — from the user's text to a plan, a direct answer or a batch ====
   async handleMessage(threadId, text, options = {}) {
     if (options.draftToNotes === true) return this.handleMessageTurn(threadId, text, options);
     // v2.1.4 pause-for-update: a turn started meanwhile (scheduler, timers) waits and runs after the restart
@@ -5075,7 +5113,7 @@ export class Orchestrator {
     return this.finish(threadId, project, results, slash.text, ctxFor, options.deepResearch === true, turn, { text: originalText, options: retryOptions(options), deferredQuestions, withBrief });
   }
 
-  // ------------------------------------------------ v2.6.0 Hive Studio
+  // ==== Studio bridge — hand a plan to the departments, and run their Leads and seats ====
 
   /** The Studio part of one Queen turn: which text she gets, and remembering what her warm session has already seen. */
   studioTurn(threadId, project) {
@@ -5181,6 +5219,7 @@ export class Orchestrator {
     // v2.7.2: a Lead that waited for a slot while its seat ran out of quota is not started there; the caller picks another seat
     const quotaOut = () => (skipQuotaOut && this.quotaExcluded().includes(provider.id) ? { ...drop("Not started here: this seat ran out of quota while the bee waited", true), stopped: false, blocked: true, failureKind: "quota", notStarted: true } : null);
     // `held` = a pause, not a failure: a council that already sits may finish its rounds under WIND DOWN, nothing else starts
+    // Checked before the wait for a slot, after it and once more right before the start: each wait can outlive the answer before it.
     const refuse = () => (off() ? drop("stopped", true) : this.store.getProtocol() === "end_now" ? drop("protocol end_now: no new work")
       : this.updateHold ? { ...drop("held for the update restart"), held: true }
         : this.store.getProtocol() === "wind_down" && role !== "council" ? { ...drop("protocol wind_down: running bees finish, nothing new starts"), held: true } : quotaOut());
@@ -5307,7 +5346,7 @@ export class Orchestrator {
     return res;
   }
 
-  // ------------------------------------------------ v1.2.6 Direct model chat (per-thread pinned CLI + model)
+  // ==== Direct chat — the pinned model answers itself, without the Queen ====
 
   /** Did a Direct model reply land after the Queen's last reply in this thread? (Then her native session is stale.) */
   directTurnsSinceQueen(threadId) {
@@ -5660,6 +5699,7 @@ export class Orchestrator {
     }
   }
 
+  // ==== After a batch — post the results, one review, then rework or done ====
   /**
    * v1.2.5 Review Council scorecards: put the Queen's verdict / score for every reviewed worker on its worker record
    * (Board & Graph inspector). Workers the Queen did not score explicitly get a verdict derived from the review
@@ -5951,6 +5991,7 @@ export class Orchestrator {
   }
 }
 
+// ==== Small helpers — checklists, resume text and retry options ====
 /** v1.2.34: the checklist the Queen listed herself (a batch of 3+ bees replaces it with the live one). */
 const stepsMeta = (parsed) => (parsed.steps.length ? { stepChecklist: { live: false, steps: parsed.steps } } : {});
 

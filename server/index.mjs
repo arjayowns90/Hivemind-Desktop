@@ -1,6 +1,12 @@
 import { projectFiles } from "./project_files.mjs";
 import { createScheduler, templates as SCHEDULE_TEMPLATES } from "./scheduler.mjs";
 // Local HTTP + SSE API server. Binds to 127.0.0.1 only.
+//
+// Owns: the start and stop order of every service, the request gate, and the HTTP routes outside /api/v2.
+// Does NOT own: any feature itself. A route checks its input, calls the service that owns the work, and sends the answer.
+// Data flow: request -> host, origin and token checks -> route -> service -> JSON answer. Changes reach every window as events.
+// Partners: orchestrator.mjs, state_store.mjs, runners.mjs, studio_services.mjs, v2_routes.mjs (all /api/v2 routes).
+// Rules: HST-08 (stop jobs before processes), DAT-02 (flush on exit), BRW-03, BRW-04, WRK-26 (scoped tokens), V2M-04 (CLI lock).
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -69,6 +75,7 @@ import { createUiMemory } from "./ui_memory.mjs"; // v1.2.34
 import { createV2Router, PLUGIN_FRAME_CSP, PRODUCTION_GATE_PATH, METHODS_UPGRADE_PATH } from "./v2_routes.mjs";
 import { createAccountStore } from "./account_pool.mjs"; // v2.4 Wave C2: one shared multi-account pool (runs + Options) // v2.0 Integration Pass 1: all /api/v2/* routes (lazy)
 
+// ==== HTTP helpers — limits, file sending, uploads and body reading ====
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
 const PKG = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
@@ -243,6 +250,7 @@ export function resolveLocalAttachmentPaths(rawPaths) {
   return items;
 }
 
+// ==== Access checks and small readers — token, origin, git, planned.md ====
 /** Constant-time token comparison. */
 function tokenMatches(given, expected) {
   if (typeof given !== "string" || !given || !expected) return false;
@@ -337,6 +345,7 @@ export function parsePlannedDetailed(text) {
   return waves.filter((w) => w.total > 0);
 }
 
+// ==== Start-up — build every service once and connect them, then listen ====
 /**
  * Start the server. All dependencies are injectable for tests.
  * Returns { server, url, port, store, close() }.
@@ -514,7 +523,7 @@ export async function startServer({
     return { ...s, apiKeyModeActive: apiKey, claudeMaxConcurrent: apiKey ? Infinity : s.claudeMaxConcurrent };
   };
 
-  // ---- discovery (cached) ----
+  // ==== What this PC has — CLIs, models, quota, hardware and keys ====
   let disc = null;
   let discAt = 0;
   let discInflight = null;
@@ -547,6 +556,7 @@ export async function startServer({
   const runDiscover = discover || ((settings, { verify, telemetry: tel = null, authFailedClis: failed = null } = {}) => discoverAll({ overrides: settings.cliOverrides || {}, localEndpoints: settings.localEndpoints || [], localModel: settings.localModel || "", verify, hasStoredKey: storedKeyPresent(), telemetry: tel, authFailedClis: failed, hmdPort: boundPort }));
   const getDiscovery = async ({ force = false } = {}) => {
     if (!force && disc && Date.now() - discAt < discoveryTtlMs) return disc;
+    // Whoever asks while a scan runs gets that same scan. A second one would start every CLI again.
     if (discInflight) return discInflight;
     discInflight = (async () => {
       try {
@@ -695,7 +705,7 @@ export async function startServer({
       try { updateGate?.check(); } catch { /* not ready */ }
     }
   };
-  // ---- v1.2 Plugins / Skills / Rules / MCP (filesystem scans are cached for a few seconds) ----
+  // ==== Extensions, app updates and model lists ====
   const activeProjectPath = () => { const pr = store.state.activeProjectId ? store.getProject(store.state.activeProjectId) : null; return pr?.path || null; };
   let extCache = null;
   const extOpts = (projectPath = activeProjectPath()) => ({ homeDir, dataDir, projectPath, extensions: store.getExtensions() });
@@ -956,6 +966,7 @@ export async function startServer({
     return { updatedAt: Date.now(), providers };
   };
 
+  // ==== Orchestrator wiring — the services a turn needs, handed in once ====
   // v2.6.0: one job registry for Studio / 🍯 Honey Climb / 🐝 Ever-Buzz, plus the Review Council. Jobs that were running when
   // the app closed are parked before anything can start.
   const hive = createStudioServices({ store, dataDir, orchestrator: () => orchestrator, runners, worktrees, emit: (type, data) => broadcast(type, data), getRouterState, getTelemetry: freshTelemetry, localImage: () => localImage.status(),
@@ -1030,6 +1041,7 @@ export async function startServer({
     // v2.4 Wave C1: a task linked to a saved workflow runs it through the v2 router (same engine, no second daemon)
     runWorkflow: (workflowId, opts) => v2.runWorkflow(workflowId, opts),
   });
+  // ==== Schedules go live, and END NOW — stop first, save second (HST-08) ====
   if (startScheduler) scheduler.start();
 
   /**
@@ -1113,7 +1125,7 @@ export async function startServer({
     refreshSignIn("auth_error", cli);
   };
 
-  // ---- v1.2.29 Plan / subscription tier per seat (only non-secret plan fields are read; 60 s cache, overrides live)
+  // ==== Seats for the UI — sign-in state, plans and usage; then voice and storage services ====
   const planPath = (key, fallback) => {
     if (planPaths[key] !== undefined) return planPaths[key] || null;
     if (process.env.NODE_TEST_CONTEXT && homeDir === os.homedir())
@@ -1249,6 +1261,7 @@ export async function startServer({
 
   const uiMemory = createUiMemory(dataDir); // v1.2.34 Full State Memory (hmd_* interface state, survives a port change)
 
+  // ==== Files, links and git — what may be opened, read, compared and undone ====
   // ---- v1.2.2 smart chat links: open in browser / Explorer / default app (argv only, never a shell)
   // launchDesktop (subprocess.mjs) only starts explorer.exe / rundll32.exe / open / xdg-open, never a shell.
   const launchOpen = openLocal || ((cmd) => new Promise((resolve) => {
@@ -1508,6 +1521,7 @@ export async function startServer({
     throw httpErr("not found", 404);
   }
 
+  // ==== Browser, Plan panel and Start Work ====
   let boundPort = port;
   // ---- v2.3 (BRW-03) ONE browser engine: the user's native, signed-in WebView2 Browser in the main window. Agent browsing
   // and bee actions go to it over the SSE bridge (server/agent_browser.mjs); there is no hidden Chrome and no fallback.
@@ -1802,6 +1816,7 @@ export async function startServer({
   // v2.5.0: online model auto-refresh (default ON, its own unref'd timer — independent of CLI auto-update; reads the
   // autoRefreshModels / autoReconcileLocal toggles on every tick and does nothing while both are off)
   const modelAutoRefresh = startScheduler ? startModelAutoRefresh({ request: (s) => modelRefresh.request(s), getToggles: () => store.state.settings }) : null;
+  // ==== Requests — every call passes the gate below before any route may run ====
   const server = http.createServer(async (req, res) => {
     try {
       // DNS-rebinding guard: only loopback Host headers.
@@ -1883,6 +1898,7 @@ export async function startServer({
         const openIds = compact ? url.searchParams.getAll("threadId").flatMap((v) => String(v).split(",")).map((v) => v.trim()).filter((v) => /^[\w-]{1,80}$/.test(v)).slice(0, 16) : [];
         return send(res, 200, { ...(compact ? store.compactSnapshot({ threadIds: openIds }) : store.snapshot()), activeRuns: runners.listRuns ? runners.listRuns() : [], sharedBoard: store.sharedBoard(), slashCommands: slashCommandTable(slashProviders), providerMeta: providerMetaPayload(), machineQuotas: v2.machineQuotas(), modelCatalog: slashProviders ? buildModelCatalog(slashProviders) : [], claudeGate: runners.claudeStatus ? runners.claudeStatus() : null, localGate: runners.localStatus ? runners.localStatus() : null, workerSlots: orchestrator.workerSlots(), queenBusy: orchestrator.busyThreadIds?.() || [], recovery: store.recovery, metricsEnabled: metrics.enabled, terminal: terminal.info() });
       }
+      // ==== Routes: setup, tools and terminal ====
       // ---- v1.3.18 First-Time Launch / Quick Setup: live detection + rankings-chart Smart Default (never a fixed preset)
       if (m === "GET" && p === "/api/onboarding") {
         const d = await getDiscovery({ force: url.searchParams.get("refresh") === "1" });
@@ -1991,6 +2007,7 @@ export async function startServer({
         const body = await readBody(req);
         return send(res, 200, await terminal.stop({ id: body.id }));
       }
+      // ==== Routes: plan, providers, protocol and seat order ====
       if (m === "GET" && p === "/api/planned") {
         const target = plannedTarget(url.searchParams.get("projectId"));
         return send(res, 200, plannedPayload(target));
@@ -2146,6 +2163,7 @@ export async function startServer({
           broadcast("providers", { reason: "plan_labels" }); // v1.2.29: tooltips redraw
         return send(res, 200, s);
       }
+      // ==== Routes: look, voice, safety and app updates ====
       // ---- v1.1 custom background image (same-origin, size + MIME checked, stored as <dataDir>/bg_image.<ext>)
       if (m === "GET" && p === "/api/appearance/background") {
         const bg = findBackground(dataDir);
@@ -2327,6 +2345,7 @@ export async function startServer({
         if (!st.url) return send(res, 409, { error: "no release page known yet — run the update check first" });
         return runOpen(res, openCommand("external", validateWebUrl(st.url)), { url: st.url });
       }
+      // ==== Routes: projects, links and files ====
       if (m === "POST" && p === "/api/projects") {
         const body = await readBody(req);
         return send(res, 201, store.addProject(body));
@@ -2498,6 +2517,7 @@ export async function startServer({
       // v2.6.0: a department's own thread is written by its Lead only (it is read through the Studio detail endpoint)
       if (m !== "GET" && (mm = p.match(/^\/api\/threads\/([\w-]+)(?:\/|$)/)) && store.getThread(mm[1])?.kind === "dept")
         return send(res, 409, { error: "This is a department's own thread. Talk to Queen Bee instead." });
+      // ==== Routes: chats, schedules, messages and the queue ====
       // ---- v1.2.2 thread / project context-menu actions
       // v1.2.6: PATCH /api/threads/:id (same validated fields as /update, plus directModel checked against the live catalog)
       if ((m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/update$/))) || (m === "PATCH" && (mm = p.match(/^\/api\/threads\/([\w-]+)$/)))) {
@@ -2852,6 +2872,7 @@ export async function startServer({
         }
         return send(res, r.ok ? 200 : 500, r);
       }
+      // ==== Routes: git, rules, cards and extensions ====
       // ---- v1.2.5 Wave 3: worktrees, per-turn checkpoints, diff view modes, Commit / Push / Open PR
       // Every mutating call needs an explicit { confirm: true } (DELETE: ?confirm=1) from the user's click.
       if ((mm = p.match(/^\/api\/projects\/([\w-]+)\/(worktrees|diff|git)(?:\/(.*))?$/))) {
@@ -3080,6 +3101,7 @@ export async function startServer({
         extChanged();
         return send(res, 200, { dryRun: false, ...r });
       }
+      // ==== Routes: chat sync, chat import and the browser ====
       // ---- v1.2.8 Live CLI Folder Sync
       if (m === "GET" && p === "/api/sync/status") return send(res, 200, liveSync ? liveSync.status() : liveSyncOff());
       if (m === "POST" && p === "/api/sync/now") {
@@ -3396,6 +3418,7 @@ export async function startServer({
         }
         return send(res, 404, { error: "not found" });
       }
+      // ==== Routes: shutdown, storage, backup, live events and the web files ====
       // ---- v2.2.1 (DAT-02): authenticated bounded flush endpoint called by the desktop shell before process-tree exit
       if (m === "POST" && p === "/api/shutdown") {
         try { hygiene.stop(); } catch { /* v2.4.3: storage hygiene never runs on shutdown */ }
@@ -3461,6 +3484,7 @@ export async function startServer({
       // ---- static web/ ----
       if (m !== "GET" && m !== "HEAD") return send(res, 405, { error: "method not allowed" });
       const rel = decodeURIComponent(p === "/" ? "/index.html" : p);
+      // The path is resolved first and compared after: a crafted address must not leave the web folder.
       const full = path.resolve(webDir, "." + rel);
       if (!full.startsWith(path.resolve(webDir) + path.sep)) return send(res, 403, { error: "forbidden" });
       if (rel === "/index.html") { // v1.2.3 Wave 2: zero-flash bootstrap (public UI look + layout only, never tokens / keys)
@@ -3478,6 +3502,7 @@ export async function startServer({
     }
   });
 
+  // ==== Listen and close — resume what waited, and shut down in a safe order (DAT-02) ====
   const heartbeat = setInterval(() => {
     for (const c of clients) { try { c.write(": ping\n\n"); } catch { /* gone */ } }
   }, 15_000);
@@ -3542,6 +3567,7 @@ export async function startServer({
     try { await chatImportDone; } catch { /* never rejects */ }
     clearInterval(syncTimer);
     syncTimer = null;
+    // Writes before closes: the store may still hold unsaved changes, and it needs its open database to save them.
     try { store.flushHandoffs(); } catch { /* best effort */ }
     try { store.flush?.(); } catch { /* best effort: flush any pending debounced state write */ }
     try { browserStore.flush(); } catch { /* best effort (DAT-07): pending debounced browser_data.json write */ }
@@ -3557,6 +3583,7 @@ export async function startServer({
     for (const c of clients) { try { c.end(); } catch { /* gone */ } }
     clients.clear();
     nativeHosts.clear();
+    // Windows keep their connections open for the next request, so they are cut below. Otherwise closing would wait for them.
     const closeP = new Promise((r) => server.close(() => r()));
     server.closeIdleConnections?.();
     server.closeAllConnections?.();
@@ -3566,6 +3593,7 @@ export async function startServer({
   return { server, url, localImage, toolCooldowns, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, stagedRestore, hygiene, installerPreset, chatImportDone, hive, jobRegistry, orchestrator, worktrees, checkpoints, updates, updateInstaller, scheduler, workTimers, telemetry, metrics, terminal, hardware, keystore, voice, voiceModels, sherpa, secretsReady, endNow, getDiscovery, broadcast, syncTick, scheduleResetWake, liveSync, agentBrowser, browserStore, close };
 }
 
+// ==== Run as a program — signals, the parent watch and the last flush ====
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 if (isMain) {
   let shutdown = null;

@@ -11,6 +11,11 @@
 //  - Nothing here resumes, arms or merges by itself: those are the user's clicks.
 //
 // The orchestrator is injected as a getter, so this module never imports it.
+//
+// Does NOT own: starting processes (orchestrator.mjs), saved rows (studio_store.mjs), path rules (studio_ownership.mjs), the gate's verdict.
+// Data flow: Queen reply -> start -> departments -> tasks -> bees -> audit -> integration branch -> Wax Seal -> Queen review -> Merge or Keep.
+// Partners: cycle_engine.mjs (limits), hill_climb.mjs (climb engines), git_worktrees.mjs, production_gate.mjs, proof_capture.mjs.
+// Rules: HST-01 to HST-11 (tiers, words, writing, limits), MTH-02 to MTH-08 (gate and proof), HIL-01 to HIL-03, PST-01, WRK-11.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -33,6 +38,7 @@ import { STUDIO_ADDONS, STUDIO_ICON_PALETTE, STUDIO_PRESETS, buildDepartmentsFro
 import { cleanOwns, normalizeOwnedPath, pathsOverlap } from "./wave_planner.mjs";
 import { isObj } from "./shared_utils.mjs";
 
+// ==== Limits and states — the fixed numbers, and which status means what ====
 export const STUDIO_MAX_TIER = 3;
 export const STUDIO_MAX_ATTEMPTS = 3;
 /** v2.8.3 (WRK-24): attempts of a task once one of them hung (polling or past the run ceiling): one corrective retry. */
@@ -83,7 +89,7 @@ const httpError = (status, message, extra = {}) => Object.assign(new Error(messa
 const sha256 = (s) => crypto.createHash("sha256").update(String(s), "utf8").digest("hex");
 const newId = (prefix) => `${prefix}_${crypto.randomBytes(6).toString("hex")}`;
 
-// ------------------------------------------------------------------------------------------------ directive
+// ==== The user's words — carried unchanged, with their hash (HST-03) ====
 
 /** The user's own words, byte for byte, with their hash. Goes into every Lead and worker prompt. */
 export function directiveBlock(directive) {
@@ -99,6 +105,7 @@ export function verifyDirective(prompt, directive) {
   const at = text.indexOf(head);
   if (at < 0) return { ok: false, reason: "directive_missing" };
   const from = at + head.length;
+  // Cut by the saved length, not by searching for the end mark: the user's own text may contain that mark.
   const body = text.slice(from, from + directive.text.length);
   if (sha256(body) !== directive.sha256 || !text.startsWith("\nUSER_DIRECTIVE>>>", from + directive.text.length)) return { ok: false, reason: "directive_clipped" };
   return { ok: true, reason: null };
@@ -110,7 +117,7 @@ export function effortForAttempt(base, attempt) {
   return !base || base === "medium" ? "high" : base;
 }
 
-// ------------------------------------------------------------------------------------------------ marker parsing
+// ==== Replies and plans — read the markers, then decide what waits for what (HST-02, HST-09) ====
 
 /**
  * Take every `MARKER:` + JSON section out of a reply. Only a marker at the start of a line counts, and only whitespace
@@ -237,7 +244,7 @@ export function taskWaits(tasks) {
   return want.map((w, i) => ({ needs: ids(i, w.needs), after: ids(i, w.after), unknown: w.unknown, circular: circular.filter(([x]) => x === i).map(([, j]) => tasks[j].name) }));
 }
 
-// ------------------------------------------------------------------------------------------------ Queen prompt
+// ==== Queen prompt — what she is told about the departments ====
 
 export const studioOn = (project) => project?.studio?.enabled === true;
 export const isInPlace = (project) => studioOn(project) && project.studio.workspace === "in_place_checkpointed";
@@ -262,6 +269,7 @@ export function studioQueenBlock(departments, sharedPaths = []) {
   ].filter(Boolean).join("\n");
 }
 
+// ==== Wax Seal checks — which project checks may run, and leftover merge marks ====
 // ------------------------------------------------------------------------------------------------ Wax Seal checks
 
 const NPM_DEFAULT_TEST = /no test specified/i;
@@ -331,12 +339,13 @@ function mutex() {
   let tail = Promise.resolve();
   return (fn) => {
     const run = tail.then(fn);
+    // The next one in line runs even when this one failed. The caller still gets the error through the returned promise.
     tail = run.catch(() => {});
     return run;
   };
 }
 
-// ------------------------------------------------------------------------------------------------ Studio
+// ==== Studio service — one instance per server; everything below shares its live jobs and locks ====
 
 /**
  * deps: { store (StateStore), orchestrator: () => Orchestrator, registry (createJobRegistry), worktrees, snapshots
@@ -371,7 +380,7 @@ export function createStudio({
   const ownership = (project) => ({ departments: rows()?.listDepartments(project.id) || [], sharedPaths: sharedOf(project) });
   const memoryOn = (project, dept) => settingsOf(project).memoryEnabled !== false && dept?.memoryMode !== "off";
 
-  // ---------------------------------------------------------------------------------------------- summaries + events
+  // ==== What the UI sees — short views of jobs, queues and departments ====
   let leadState = null;
   let leadStateAt = 0;
   let leadStateBusy = false;
@@ -500,7 +509,7 @@ export function createStudio({
     }
   };
 
-  // ---------------------------------------------------------------------------------------------- job persistence
+  // ==== Saving a job — every step is written down, so a restart can park it honestly ====
   function save(ctx, patch = {}) {
     const spent = { ...(rows().getJob(ctx.id)?.spent || {}), launches: ctx.budget.used, quotaRefunds: ctx.quotaRefunds, byDept: ctx.byDept(), activeMs: ctx.activeMs + (now() - ctx.since), startedAt: ctx.startedAt, ...(patch.spent || {}) };
     rows().updateJob(ctx.id, { ...patch, spent });
@@ -591,7 +600,7 @@ export function createStudio({
       rows().updateJob(ctx.id, { limits: { ...limits, maxLaunches, maxMinutes } });
   }
 
-  // ---------------------------------------------------------------------------------------------- tasks (Pollen Queue)
+  // ---- Pollen Queue: the only way a task comes to life ----
   /** The only way to add a task. A worker (tier 3) can never create work below itself. */
   function enqueueTask({ jobId, deptId, parentId = null, brief }) {
     const parent = parentId ? rows().getTask(parentId) : null;
@@ -601,7 +610,7 @@ export function createStudio({
     return must(rows().addTask({ jobId, deptId, parentId, tier, brief: JSON.stringify(brief), status: "queued" })).task;
   }
 
-  // ---------------------------------------------------------------------------------------------- workspace
+  // ==== Workspace — where a bee may write, and what it really changed (HST-04, HST-07) ====
   const unionOwns = (projectId) => [...new Set((rows()?.listDepartments(projectId) || []).flatMap((d) => d.owns))];
 
   /** Copy the given folders before a writer starts. A refusal is final: without a snapshot nothing is launched. */
@@ -666,6 +675,7 @@ export function createStudio({
       changedFiles = cmp.changedInOwns.map((c) => ({ path: c.relPath, afterHash: c.afterHash ?? null, status: c.status }));
       outside = cmp.outsideChanges.map((c) => c.relPath);
     }
+    // The bee's own report is never asked: the changed files themselves decide whether it stayed inside its folders.
     const granted = new Set(grants);
     const audit = effectiveAuditChanges(changedFiles, dept.id, ownership(ctx.project));
     const violations = audit.violations.filter((v) => !granted.has(v.path));
@@ -707,7 +717,7 @@ export function createStudio({
     return lockFor(`merge:${ctx.id}`)(() => worktrees.integrate({ fromBranch: wt.branch, intoBranch: ctx.integration.branch, root: ctx.project.path }));
   }
 
-  // ---------------------------------------------------------------------------------------------- production gate (v2.9.0)
+  // ---- Production gate: may this task start, and does its result keep the agreed method (MTH-04) ----
   /** MTH-04: may this one task start now? A task that cannot write always may. A proof task takes one start of the server's budget. */
   function admitTask(ctx, dept, brief, readOnly) {
     if (readOnly) return { ok: true, mode: "read_only" };
@@ -747,7 +757,7 @@ export function createStudio({
     };
   }
 
-  // ---------------------------------------------------------------------------------------------- workers
+  // ==== Workers — one task from claim to integration, with bounded retries ====
   const NOT_NOW = /\b(?:protocol|wind_down|end_now|update restart|quota|cap|rate[- ]?limit|exhausted|save|no eligible)\b/i;
 
   const fullTilt = () => store.getProtocol() === "full_tilt";
@@ -784,6 +794,7 @@ export function createStudio({
     if (ctx.gateMode === "read_only") brief.readOnly = true; // MTH-04: enforced here, whatever the Lead planned
     const grants = brief.sharedGrants || [];
     const readOnly = isReadOnly(brief);
+    // Always in this order: department, shared files, project folder. Two tasks that took them the other way round could wait forever.
     return lockIf(!parallelJob(ctx), `dept:${dept.id}`)(() => lockIf(grants.length > 0, `shared:${ctx.projectId}`)(() => lockIf(!ctx.isolated && !readOnly, `write:${ctx.projectId}`)(async () => {
       if (!readOnly && !dept.owns.length && !grants.length)
         return finishTask(ctx, task, null, { status: "blocked", summary: "This department owns no folders yet, so it cannot write files." });
@@ -816,6 +827,7 @@ export function createStudio({
           ctx.claims.set(task.id, claim.claimToken);
           ctx.queued.add(workerId);
           const attempt = claim.task.attempt;
+          // Only the holder of the claim may hand the task back. A Stop takes the claim away, so a late answer cannot overwrite its status.
           const giveBack = (patch) => {
             if (ctx.claims.get(task.id) === claim.claimToken) {
               ctx.claims.delete(task.id);
@@ -859,6 +871,7 @@ export function createStudio({
             };
             const res = await orch().runWorkers({ threadId: ctx.threadId, items: [item], project: ctx.project, turn: ctx.turn, ...(ctx.isolated && !readOnly ? { baseRef: ctx.integration.branch, reuseWorktree: wt } : {}) });
             r = res[0] || { ok: false, error: "the worker did not start" };
+            // A seat without quota did no work, so its launch is given back, a limited number of times per job (HST-10).
             if (r.failureKind === "quota") refundQuota(ctx, dept.id, room.reservation);
           } catch (e) {
             r = { ok: false, error: String(e?.message || e) };
@@ -981,7 +994,7 @@ export function createStudio({
     } catch { /* kept: nothing is lost */ }
   }
 
-  // ---------------------------------------------------------------------------------------------- Leads
+  // ==== Leads — plan, start the bees, judge the results, report back ====
   function leadFrame(ctx, dept, brief) {
     const others = ownership(ctx.project).departments.filter((d) => d.id !== dept.id);
     const mem = memoryOn(ctx.project, dept) ? rows().listActiveMemory(dept.id) : [];
@@ -1143,6 +1156,7 @@ export function createStudio({
           }
           continue;
         }
+        // Asked again on every pass: the user may change the bee limit or the protocol while the department works.
         const cap = parallelJob(ctx) ? Math.max(1, orch().maxWorkers()) : 1;
         for (const { t, w } of open) {
           if (running.size >= cap) break;
@@ -1246,6 +1260,7 @@ export function createStudio({
     const out = [];
     /** Everything behind a failed department is skipped before anything starts, however the list is sorted, also while the job pauses. */
     const skipLost = () => {
+      // Repeats until nothing changes: a skipped department also takes the ones behind it along.
       for (let i; (i = state.findIndex((s, k) => s === "pending" && [...on[k]].some((d) => state[d] === "failed"))) >= 0;) {
         state[i] = "failed";
         const why = "Skipped: a department this work depends on did not finish.";
@@ -1257,6 +1272,7 @@ export function createStudio({
       }
     };
     for (;;) {
+      // Read again on every pass, so switching between Normal and Full Tilt counts from the next department on.
       const cap = fullTilt() ? entries.length : 1;
       if (!halted(ctx)) skipLost();
       if (!noMore(ctx)) {
@@ -1282,7 +1298,7 @@ export function createStudio({
     }
   }
 
-  // ---------------------------------------------------------------------------------------------- Wax Seal
+  // ==== Wax Seal and proof — run the project's own checks, then take the picture ====
   async function changedInJob(ctx) {
     if (ctx.isolated) {
       const { head } = await worktrees.commitSnapshot(ctx.project.path, ctx.integration.ownerId, "Studio integration");
@@ -1436,7 +1452,7 @@ export function createStudio({
   }
   const proofText = (p) => (p ? `${p.status}: ${p.summary}${p.pillars?.length ? `\nParts: ${p.pillars.map((x) => `${x.title}: ${x.verdict} (${x.state})`).join("; ")}` : ""}\nExceptions in force: ${p.exceptions?.length ? p.exceptions.join("; ") : "none"}` : "");
 
-  // ---------------------------------------------------------------------------------------------- Queen review
+  // ==== Queen review — evidence in, sign-off or one more round out (MTH-07) ====
   /** The job a council should audit: the one on this branch (targetHash), else the job the UI shows. */
   function auditTarget(projectId, targetHash = null) {
     const jobs = rows()?.listJobs(projectId) || [];
@@ -1503,7 +1519,7 @@ export function createStudio({
     return { ok: true, entries: d.entries };
   }
 
-  // ---------------------------------------------------------------------------------------------- job lifecycle
+  // ==== Job lifecycle — start, run, stop, resume, seal, Merge or Keep ====
   /** Match Queen entries to departments (id, else exact name). Two entries for one department become one brief. */
   function resolveEntries(projectId, entries) {
     const depts = rows().listDepartments(projectId);
@@ -1834,6 +1850,7 @@ export function createStudio({
       const gateOpen = gate().isOpen(job.projectId);
       const qualityUnproven = !gateOpen || ["missing_asset", "failed"].includes(job.spent?.proofSeal?.status);
       if (merge && qualityUnproven && confirmQualityUnproven !== true) throw httpError(409, "The production gate is closed: the hard parts of this work are not proven yet. You can still merge the code that works; the gate stays closed. Confirm that, or keep the branch.", { code: "quality_unproven" });
+      // While the gate is closed, a merge brings the code over but ticks nothing: unproven work must not look finished (MTH-08).
       const pending = rows().listPlanTicks(jobId).filter((t) => t.status === "pending");
       if (!gateOpen) for (const t of pending) rows().savePlanTick({ ...t, status: "refused" });
       const ticks = gateOpen ? pending : [];
@@ -1868,7 +1885,7 @@ export function createStudio({
     });
   }
 
-  // ---------------------------------------------------------------------------------------------- setup + departments
+  // ==== Setup — presets, departments and their memory ====
   const deptView = (d) => {
     const { modelPin, archived, ...rest } = d;
     return { ...rest, leadSlot: modelPin, archived, effectiveSpecialty: effectiveSpecialty(d) };
@@ -2018,7 +2035,7 @@ export function createStudio({
     return {};
   }
 
-  // ---------------------------------------------------------------------------------------------- snapshots
+  // ---- Snapshots: show and put back single files (HST-07) ----
   const needSnapshot = (id) => { const s = needRows().getSnapshot(id); if (!s) throw httpError(404, "unknown snapshot"); if (!s.undoAvailable) throw httpError(409, "The saved copies of this run are no longer on this PC."); return s; };
   async function snapshotDiff(id) {
     needSnapshot(id);
@@ -2046,7 +2063,7 @@ export function createStudio({
     });
   }
 
-  // ---------------------------------------------------------------------------------------------- Queen prompt hook
+  // ---- Queen prompt hook: the block the orchestrator puts in front of her message ----
   /** Text for the Queen's prompt; "" whenever Studio is off, so her prompt stays byte-identical. */
   /** v2.9.0 (MTH-04): what the Queen may still start while the production gate is closed. "" for an open gate or a legacy project. */
   function gateNote(projectId) {
@@ -2120,7 +2137,7 @@ export function climbAllowed(project, dept = null) {
   return dept?.climbMode !== "off" && project.studio.honeyClimbEnabled === true;
 }
 
-// ------------------------------------------------------------------------------------------------ Honey Climb + Ever-Buzz
+// ==== Honey Climb and Ever-Buzz — shared seats and hold reasons (HIL-01, PST-01) ====
 
 /** CycleError codes -> HTTP status. Everything the user can fix is a 409 with the engine's own words. */
 const cycleStatus = (e) => (e?.status ? e : httpError(/NOT_FOUND/.test(e?.code || "") ? 404 : e?.code ? 409 : 400, e?.message || String(e), { code: e?.code }));
@@ -2190,6 +2207,7 @@ export function climbWorkerResult(r) {
   return r.ok ? { ok: true, summary } : { ok: false, summary, error: r.timedOut ? hungRunFeedback(r) : oneLine(r.error || "the worker failed", 500) };
 }
 
+// ==== Honey Climb — measure, keep only a strict gain, wait for the user's Arm click ====
 /**
  * 🍯 Honey Climb service. A proposal is only a card: the climb starts from the user's own Arm click (HIL-01), always in
  * a worktree of its own.
@@ -2441,6 +2459,7 @@ export function createHoneyClimbService({ store, orchestrator, registry, worktre
    * on counting. Every refusal leaves it paused exactly as it was; only a changed spec sends it back to the Arm card.
    */
   async function resumeClimb(runId) {
+    // Runs three times on purpose: the reads in between take a moment, and the user may stop or switch something meanwhile.
     const check = () => {
       const run = need(runId);
       const project = store.getProject(run.projectId);
@@ -2580,6 +2599,7 @@ export function createHoneyClimbService({ store, orchestrator, registry, worktre
   } };
 }
 
+// ==== Ever-Buzz — work in cycles until the goal, the deadline or a limit is reached (PST-01) ====
 /** 🐝 Ever-Buzz (∞) service: a bounded marathon the user starts. It can propose a climb, never arm one. */
 export function createEverBuzzService({ store, orchestrator, registry, worktrees, snapshots, studio, honeyClimb, emit = () => {}, getUsage, now = Date.now, runBuzz = runEverBuzz }) {
   const orch = () => orchestrator();
@@ -2691,6 +2711,7 @@ export function createEverBuzzService({ store, orchestrator, registry, worktrees
     const quota = await createQuotaGate({ getUsage: usageFor(paused), pools: [seats.worker.id], now, saved: paused.spent.state.quota }).check();
     if (!quota.allowed)
       throw httpError(409, QUOTA_TEXT[quota.reason] || "There is no quota left for this run right now.", { code: quota.reason });
+    // The answers from before the quota check are old by now, so the run is looked up and judged once more.
     const run = check(); // the reads above took a moment; from here to the start nothing awaits
     const { state } = run.spent;
     const { hours } = run.spec.limits;

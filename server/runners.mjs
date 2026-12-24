@@ -1,6 +1,11 @@
 // Unified runners for official CLIs + local model servers, with process-tree tracking and killing.
 // Prompts go through stdin wherever the CLI supports it (never through a shell command line).
 // Full assistant output is always kept untruncated, alongside a structured step stream.
+//
+// Does NOT own: which seat runs (router.mjs), when a bee may start (orchestrator.mjs), or what an update does (cli_lock.mjs).
+// Data flow: orchestrator -> startRun -> safety gate and CLI lock -> hidden child process -> stream parser -> events -> one result.
+// Partners: subprocess.mjs (hidden launch), run_watch.mjs (awake clock, polls), keystore.mjs (scrubbing), extra_clis.mjs (more CLIs).
+// Rules: WRK-01 (prompts over stdin), WRK-24 (every run ends), V2M-04 (CLI lock), BG-01 and BG-02 (no windows, no token), BRW-04, WRK-26.
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -16,6 +21,7 @@ import { seatToCli, CLI_DISPLAY_NAMES, CLI_WAIT_TIMEOUT_MS } from "./cli_lock.mj
 
 export { stripAccessToken, isValidModelId, MODEL_ID_RE };
 
+// ==== Live runs — the one list of everything that can be stopped, and the tree kill ====
 /** runId -> { runId, pid, providerId, kind, startedAt, child?, abort?, done } */
 export const activeRuns = new Map();
 const listeners = new Set();
@@ -43,6 +49,7 @@ export function killProcessTree(pid, { timeoutMs = 5000, graceMs = 1500, platfor
     }
     let ok = false;
     const tryKill = (target, sig) => { try { killImpl(target, sig); return true; } catch { return false; } };
+    // The minus sign means the whole process group, so the programs this one started end with it.
     if (tryKill(-pid, "SIGTERM")) ok = true;
     if (tryKill(pid, "SIGTERM")) ok = true;
     const isAlive = () => tryKill(-pid, 0) || tryKill(pid, 0);
@@ -63,7 +70,7 @@ export function killProcessTree(pid, { timeoutMs = 5000, graceMs = 1500, platfor
   });
 }
 
-// ---------------------------------------------------------------- v2.5.0 shared per-CLI lock (V2M-04)
+// ==== CLI lock — no run starts on a program that is being replaced (V2M-04) ====
 // While a binary update / plugin install holds a CLI (server/cli_lock.mjs), a new run of that CLI waits visibly instead
 // of spawning a binary that is being replaced. The FINAL holder() check and the spawn (+ activeRuns.set inside
 // spawnTracked) happen in ONE synchronous tick, so an update can never start in between.
@@ -115,6 +122,7 @@ export function permissionRevalidator(checkPermission, readOnly) {
   };
 }
 
+// ==== Stop — one run, or every run at once ====
 /** v1.2.15: is this run still tracked (its process tree not yet closed)? */
 export function isRunActive(runId) { return activeRuns.has(runId); }
 
@@ -177,7 +185,7 @@ export async function killAll({ confirm = false, confirmMs = 4000 } = {}) {
   return [...first.filter((r) => !again.some((x) => x.runId === r.runId)), ...again];
 }
 
-// ---------------------------------------------------------------- Claude account safety guard
+// ==== Claude account safety — how many Claude runs at once, how far apart, and which keys they see ====
 // Consumer-login claude.exe: cap simultaneous processes and space out headless `claude -p` starts.
 // API-key mode (opt-in AND an API key present in the environment) bypasses both limits.
 // The clock/timer are injectable so tests can drive cooldowns deterministically without real waits.
@@ -287,6 +295,7 @@ function pumpClaude() {
   while (claudeGate.waiters.length) {
     const { maxConcurrent, cooldownMs } = claudeLimits();
     if (claudeGate.active >= maxConcurrent) return; // woken again by release()
+    // The pause counts from the last start, not from the last finish: starts close together are what the account limit is about.
     const wait = claudeGate.lastStartAt ? claudeGate.lastStartAt + cooldownMs - clock.now() : 0;
     if (wait > 0) { claudeGate.timer = clock.setTimer(pumpClaude, wait); claudeGate.timer?.unref?.(); return; }
     const w = claudeGate.waiters.shift();
@@ -347,7 +356,7 @@ export function claudeChildEnv(baseEnv = process.env) {
   return env;
 }
 
-// ---------------------------------------------------------------- local model concurrency gate
+// ==== Local model gate — how many local models may answer at once ====
 // Only settings.safety.localMaxConcurrent local inferences (Ollama / LM Studio / custom) run at once, so parallel
 // workers cannot exhaust VRAM / RAM. Extra local runs wait in FIFO order and can be stopped while waiting.
 
@@ -401,6 +410,7 @@ export function resetLocalGate() {
   localGate.waiters.length = 0;
 }
 
+// ==== Spawn and watchdogs — start one child, notice when it hangs, end it once (WRK-24) ====
 /** v1.2.34: a watchdog that fires this much later than planned means the PC slept: the run gets a fresh window instead. */
 const STALL_SLEEP_GRACE_MS = 30_000;
 
@@ -498,6 +508,7 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
   const extra = r.viaCmd ? { windowsVerbatimArguments: true } : {};
   const childEnv = withZeroFlashEnv(stripAccessToken(env));
   delete childEnv.HIVEMIND_EXEC_HELPER;
+  // Its own process group outside Windows, so a tree kill reaches the grandchildren too. On Windows the job object above does that.
   const child = spawn(r.file, r.args, { cwd, env: childEnv, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: !isWin, ...extra });
   const runId = givenRunId || `run_${crypto.randomBytes(6).toString("hex")}`;
   const rec = { runId, pid: child.pid, providerId, kind, label, startedAt: Date.now(), child, stopped: false, ...(workerId ? { workerId } : {}) };
@@ -620,6 +631,7 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
     };
     onStall = async () => {
       if (finished()) return;
+      // A timer this late means the PC was asleep. The bee was not silent, so it gets a fresh window.
       if (Date.now() - stallDueAt > STALL_SLEEP_GRACE_MS) {
         alive();
         return;
@@ -628,6 +640,7 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
       // (e.g. a quiet multi-drive scan or long build). Only runs for real timeouts (>= 10s) or injected checkActivity.
       const probe = typeof checkActivity === "function" ? checkActivity : (stallMs >= STALL_ACTIVITY_MIN_MS ? sampleProcessTreeActivity : null);
       if (probe && stallExtensions < maxExt && child.pid) {
+        // Remembered first: output that arrives while the probe runs moves this time, and that proves the bee is alive.
         const dueBeforeProbe = stallDueAt;
         let busy = false;
         try { busy = Boolean(await probe(child.pid)); } catch { busy = false; }
@@ -695,7 +708,7 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
   return { runId, pid: child.pid, child, done, markResult, markPoll, markProgress };
 }
 
-// ---------------------------------------------------------------- arg builders
+// ==== Command lines — which flags each CLI gets, and what a read-only run may touch ====
 
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 export function normEffort(e, fallback = "medium") { return EFFORTS.includes(e) ? e : fallback; }
@@ -951,7 +964,7 @@ export function buildQwenArgs({ model, readOnly }) {
   return a;
 }
 
-// ---------------------------------------------------------------- v1.2.33 long prompts never ride on argv
+// ---- Long prompts: a temp file instead of the command line (WRK-01) ----
 /**
  * Prompts longer than this never go on a command line for CLIs that cannot read stdin (Copilot `-p`, Aider, OpenCode):
  * they are written to a private temp file instead (deleted when the run ends). Well under cmd.exe's 8,191-char line
@@ -1056,7 +1069,7 @@ export function buildRunInvocation({ provider, fullPrompt = "", model = "", effo
   return { args, stdinText, parserKind, promptFile };
 }
 
-// ---------------------------------------------------------------- stream parsers
+// ==== Stream parsers — turn each CLI's own output into the same few events ====
 
 const num = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Number(v)) : 0);
 /**
@@ -1294,7 +1307,7 @@ export function createStreamParser(kind) {
   };
 }
 
-// ---------------------------------------------------------------- local model runner (Ollama / OpenAI-compatible)
+// ==== Local model runner — one streamed request to Ollama or an OpenAI-style server ====
 
 /** Default startup grace before the first token from a cold-loading local model (ms). */
 export const LOCAL_FIRST_TOKEN_GRACE_MS = 180_000;
@@ -1326,6 +1339,7 @@ export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, s
     }, ms);
     stallTimer.unref?.();
   };
+  // The first answer may take long, because the model is still loading. After it, the normal silence limit counts.
   if (firstMs) arm(firstMs);
   // v2.8.3 (WRK-24): hard ceiling in awake time from this request on (never the wait for a slot). Only this request is
   // aborted; the shared Ollama / LM Studio server keeps running. The cold-start grace above counts toward it.
@@ -1413,7 +1427,7 @@ export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, s
   }
 }
 
-// ---------------------------------------------------------------- unified entry point
+// ==== Start a run — the one door for every CLI and local model ====
 
 /** v2.4 Wave C2: only a provider's own config-dir variable (ACCOUNT_ENV_VARS) with a local absolute folder survives. */
 const ACCOUNT_ENV_NAMES = new Set(Object.values(ACCOUNT_ENV_VARS));
@@ -1499,6 +1513,7 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   // token from the merged env (BG-02 stripAccessToken) before the child starts.
   const env = { ...withoutImageEnv(provider.runner === "claude" ? claudeChildEnv(process.env) : process.env), ...image.env, ...sanitizeAccountEnv(accountEnv), ...browser.env };
   const spawnNow = (runId) => {
+    // Declared first, because the line reader below reports polls and results back to the child it reads from.
     let handle = null;
     let lastEventAt = Date.now();
     handle = spawnTracked(provider.binPath, args, {
@@ -1574,6 +1589,7 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   // claude.exe: wait for the account safety gate (concurrency cap + cooldown) before spawning.
   const runId = `run_${crypto.randomBytes(6).toString("hex")}`;
   const abort = new AbortController();
+  // Listed before it has a process, so Stop and END NOW also reach a run that still waits for its turn.
   const queuedRec = { runId, pid: null, providerId: provider.id, kind: "claude-queued", label: provider.label, startedAt: Date.now(), abort, stopped: false };
   activeRuns.set(runId, queuedRec);
   changed();
