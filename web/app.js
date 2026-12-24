@@ -5,6 +5,13 @@ import { shouldMarkUnread, threadsToMarkRead, foldedUnreadHtml } from "./unread_
 import { whenInitialPanelsReady } from "./reveal_gate.js"; // v1.3.35 main_painted waits for every initial panel
 import { createContextWidget } from "./context_widget.js";
 // Hivemind Desktop web UI — main module (top bar, sidebar, chat, diffs, terminal, dashboard, style switch).
+//
+// Owns: the shared window state, the wiring between all panels, the chat view and chat box, and the live event stream.
+// Does NOT own: saved data (the server does), what a panel looks like inside (one module per panel), or how panes are arranged (flex_dock.js).
+// Data flow: server state and live events -> shared state -> render functions -> page. A click asks the server, and the next refresh shows the result.
+// Partners: api.js (calls, toasts), state_refresh.js, render_utils.js, browser_panel.js, settings_modal.js, composer_memory.js, context_menu.js.
+// Rules: CTX-01, CTX-02 and CTX-04 (text stays in its chat), DAT-08 (slim refreshes), BRW-03, BRW-04, MNU-07, WRK-12, WRK-21, WRK-22, GPU-00.
+// Order matters: this file runs from top to bottom while the window opens, so a value must stand above the first line that uses it at once.
 import { api, esc, $, $$, bus, toast, providerColor, setProviderMeta, shortName, longName, fmtPct, fmtElapsed, withToken, authToken, apiDelete, apiPatch } from "./api.js";
 import { capabilityPickerHtml, routedPillHtml, capPickTarget } from "./capability_picker.js";
 import { createMetricsWidget } from "./metrics_widget.js";
@@ -94,6 +101,7 @@ function setHtml(el, html) {
   return true;
 }
 
+// ==== Boot basics — what everything below needs at once, and the signal that the window may appear ====
 // ------------------------------------------------------------------ v1.2.9 boot environment (declared FIRST)
 // Everything that top-level code reads while this module is still evaluating lives here, above every IIFE / eager
 // factory call. v1.2.8 declared IN_SHELL ~1,700 lines further down while the eager createSettings({ pickFolder:
@@ -157,7 +165,7 @@ function queenTierBadge(meta, prov) {
     : `<span class="q-tier deep"${tip ? ` data-tip="${tip}"` : ""}>Deep Queen</span> · ${esc(label)}`;
 }
 
-// ------------------------------------------------------------------ app state
+// ==== App state — one shared object; panels read it at the moment they draw ====
 const S = {
   st: null, prov: null, ext: null, tab: "chat", threadId: localStorage.getItem("hmd_thread") || null,
   live: new Map(), thinking: new Map(), thinkingSince: new Map(), activity: new Map(), attachments: [], planned: null, git: null, term: { session: null }, endArmedAt: 0,
@@ -201,6 +209,7 @@ try { kanbanView = attachBoardKanbanToggle($("#view-board"), { getCards: () => w
     const r = await api(`/api/projects/${enc(pid)}/worktrees/${enc(card.workerId || card.id)}/merge`, { confirm: true }); refreshState().then(() => board.refresh()).catch(() => {}); return r; },
   notify: (t, o) => toast(t, { ms: 4000, ...o }),
   onMove: ({ toColumn, merged }) => { if (!merged) toast(`Moved to ${toColumn} (board view only)`, { ms: 1600 }); } }); } catch (e) { console.warn("[v2] kanban toggle", e); }
+// ==== Hive Studio — its switch, cards, setup and the look into a department ====
 // ------------------------------------------------------------------ v2.6.0 Hive Studio (all UI state; the server owns the data)
 /** The open chat's project (CTX-02), its Studio switches, slim summary and Queen seat. */
 function studioCtx() {
@@ -287,6 +296,7 @@ async function setStudioEnabled(on) {
   }
   await refreshState();
   if (r?.pending === true) { toast(`Hive Studio turns ${on ? "on" : "off"} as soon as the running step has ended`, { ms: 3500 }); return true; }
+  // The fresh state decides, not the click: the switch only counts as changed once the server shows it.
   if (studioCtx().enabled !== on) { toast("The server did not confirm the change. Try again.", { error: true }); return false; }
   studioTab.onToggled();
   toast(on ? "⬢ Hive Studio is on" : "Hive Studio is off", { ms: 1800 });
@@ -360,6 +370,7 @@ function inspectWorker(id) {
   setTab("board");
   board.inspect(id);
 }
+// ==== Stage panels — schedules, Browser, Plan, Sketchpad and work timers ====
 // v1.2.1 Scheduled Tasks stage panel ("Open Thread" jumps to that run's chat thread).
 const scheduled = createScheduledPanel($("#view-scheduled"), {
   api, apiDelete, esc, toast: (t, o) => toast(t, o),
@@ -451,6 +462,7 @@ const POPOUT = (() => {
 })();
 if (POPOUT) { document.body.classList.add("popout"); $("#popoutTitle").textContent = PANEL_TITLES[POPOUT]; $("#popoutTitle").hidden = false; $("#btnRedock").hidden = false; document.title = `${PANEL_TITLES[POPOUT]} · Hivemind Desktop`; }
 
+// ==== Dock and layout — one working copy here, saved shortly after the last change ====
 // ------------------------------------------------------------------ v1.1: FlexLayout dock + layout profiles
 S.layout = null; // client-side authoritative layout once loaded (persisted debounced to settings.layout)
 const layoutNow = () => S.layout || defaultLayout();
@@ -605,6 +617,7 @@ function renderLockBtn() {
 function setLocked(on) { commitLayout({ ...layoutNow(), locked: Boolean(on) }); toast(on ? "🔒 Layout locked" : "Layout unlocked — drag tabs to dock, drag splitters to resize", { ms: 1800 }); }
 $("#btnLock").onclick = () => setLocked(!layoutNow().locked);
 
+// ==== Layout menu — profiles, lock, closed panels, import and export ====
 // ---- Layout menu: profiles, save / rename / delete, export / import, re-open closed panels
 const layoutActions = {
   get layout() { return layoutNow(); },
@@ -838,6 +851,7 @@ function promptName(title, value, done) {
   };
 }
 
+// ==== Pop-out windows — open one, stay in touch, take the panel back ====
 // ---- Pop-out multi-monitor windows (re-dock automatically when the pop-out closes)
 const popChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("hmd-popout") : null;
 const popSeen = new Map();
@@ -880,6 +894,7 @@ function redock(id, { tell = false } = {}) {
 }
 function watchPopouts() {
   for (const id of dock.popped()) {
+    // A pop-out reports in every 2 seconds. After 8 silent seconds it counts as gone, so a crashed window gives its panel back.
     if (popWins.get(id)?.closed || Date.now() - (popSeen.get(id) || 0) > 8000) redock(id);
   }
 }
@@ -946,6 +961,7 @@ $("#btnSeason").onclick = () => {
   persistAppearance({ season: seasons.mode });
 };
 
+// ==== Look — colors and backgrounds, Settings, the tour and the first setup ====
 // ------------------------------------------------------------------ v1.1: appearance (live CSS variables, debounced save)
 let appearance = withDefaults(null);
 let appearanceSaveT = 0;
@@ -963,6 +979,7 @@ function persistAppearance(patch) {
   Object.assign(appearancePatch, patch);
   clearTimeout(appearanceSaveT);
   appearanceSaveT = setTimeout(async () => {
+    // Taken and emptied before the wait: a change made during the save starts a new patch and is saved after it.
     const p = appearancePatch;
     appearancePatch = {};
     try {
@@ -1106,7 +1123,7 @@ async function loadExtensions() {
   try { applyExtensions(await api("/api/extensions")); } catch { /* offline: keep the last snapshot */ }
 }
 
-// ------------------------------------------------------------------ style switch
+// ==== Style switch and tooltips ====
 /** v1.2.7: the 4 style presets (same list as server/appearance.mjs STYLES). */
 const STYLE_IDS = ["minimal", "command", "codex", "claude"];
 function applyStyle(style, palette) {
@@ -1221,7 +1238,7 @@ function applyStyle(style, palette) {
 }
 observeShape($(".topbar")); // v1.2: responsive top bar (data-narrow / data-tight)
 
-// ------------------------------------------------------------------ tabs
+// ==== Tabs and top bar — which stage panel is in front, and the buttons on the right ====
 // Top-bar tabs show a center-stage panel wherever it is docked (active tab of its stack, or re-opened if closed).
 function setTab(tab) {
   if (!STAGE_PANELS.includes(tab)) tab = "chat";
@@ -1235,6 +1252,7 @@ function setTab(tab) {
   if (view) {
     view.classList.remove("enter");
     if (prev !== tab && !wasVisible) {
+      // Reading the width makes the browser apply the removed class first. Without it the animation would not start again.
       void view.offsetWidth;
       view.classList.add("enter");
     }
@@ -1340,7 +1358,7 @@ $("#btnExtensions").onclick = () => settings.open("extensions");
   }
 }
 
-// ------------------------------------------------------------------ projects / threads
+// ==== Sidebar — projects and chats in one list ====
 // v1.2.18: ONE merged "Projects & Threads" list (web/sidebar_tree.js builds the model): project folders with their own
 // native chats inside the Hivemind group, loose native chats under them, a slim IMPORTED CHATS divider, then the CLI groups.
 const activeProject = () => S.st?.projects?.find((p) => p.id === S.st.activeProjectId) || null;
@@ -1672,7 +1690,7 @@ window.addEventListener("pointermove", (e) => {
 });
 window.addEventListener("pointerup", () => { thrPress = null; });
 
-// ---- v1.2.3 multi-chat panes: a thread in its own docked pane (transcript + its own composer)
+// ==== Split chat panes — a chat in its own docked pane, with its own chat box ====
 const chatPanes = new Map(); // paneId -> { el, sig }
 function chatPaneTitle(id) {
   const t = S.st?.threads?.find((x) => x.id === threadOfPane(id));
@@ -1933,6 +1951,7 @@ function syncOpenedThread(id) {
 }
 const pickSyncFolder = (title) => shellInvoke("win_pick_folder", { title });
 /** Show a thread in the main chat (marks it read). */
+// ==== Drafts and opening chats — every chat keeps its own unsent text (CTX-01) ====
 /** v1.2.26 audit R4: per-thread composer drafts. Switching threads used to carry the half-typed text (and attached
  *  images) into the next thread, where Enter sent it to the wrong chat. Now the text + attachments are parked under the
  *  thread they were typed in and come back when that thread is opened again ("" = the New chat draft). */
@@ -2221,6 +2240,7 @@ function addProjectModal(opts = {}) {
   };
 }
 
+// ==== Message parts — text, footers, undo pills and read-aloud buttons ====
 // ------------------------------------------------------------------ markdown (v1.2.3: full 1:1 rendering in render_utils.js)
 // v1.2.13: md() is a pure function of its text, and every chat redraw used to convert every message again (about
 // 80 ms per redraw in a 500-message chat). Results are remembered per text; the map is simply emptied when it gets big.
@@ -2315,7 +2335,7 @@ function readBtnHtml(mi, m, tid = S.threadId) {
 }
 const msgFootHtml = (mi, m, badge, { canRegen = false } = {}) => `<div class="msg-foot"><button type="button" class="mf-btn" data-copymsg="${mi}" aria-label="Copy reply" data-tip="Copy reply"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5" y="5" width="8.5" height="8.5" rx="1.6"/><path d="M3 10.5V3.6C3 3 3.5 2.5 4.1 2.5H10.5"/></svg></button>${readBtnHtml(mi, m)}${canRegen ? `<button type="button" class="mf-btn" data-regenmsg="${mi}" aria-label="Regenerate reply" data-tip="Regenerate reply">↻</button>` : ""}${badge}${usagePillHtml(m.usage)}${footTimeHtml(m.at)}</div>`;
 
-// ------------------------------------------------------------------ chat
+// ==== Chat scrolling — follow the end, remember the spot, never move the view by surprise ====
 const chatScroll = $("#chatScroll");
 // v1.2.29 Antigravity-style breathing room: #chatList has a tall padding-bottom (styles.css) so the newest message can
 // be scrolled up to the middle of the view. Stick-to-bottom pins to the content end (newest message just above the
@@ -2551,6 +2571,7 @@ async function hydrateViz(root) {
       f.classList.add("viz-gone");
       if (frame) frame.remove();
       const miss = f.querySelector(".viz-missing"); if (miss) { miss.hidden = false; if (info?.status !== 404 && info?.error) miss.textContent = `Visualization unavailable: ${info.error}`; }
+      // A request that failed is forgotten, so the next redraw asks again. A real refusal stays remembered.
       if (info?.retry) vizUrls.delete(f.dataset.vizPath);
     }
   }
@@ -2574,6 +2595,7 @@ function isChoiceReadOnly(t) {
   return mode === "readonly";
 }
 
+// ==== Chat view — build all parts, then replace only the ones that changed ====
 let chatRendered = { threadId: null, count: 0, sigs: [] };
 function renderChat(force = false) {
   S.voice?.onThreadChange?.(S.threadId || null);
@@ -2690,6 +2712,7 @@ function renderChat(force = false) {
     unseenFrom.set(S.threadId, msgs.length - 1);
   if (switched) chatPills.showNew(false);
   const prev = !force && chatRendered.threadId === S.threadId && list.children.length === chatRendered.sigs.length ? chatRendered.sigs : null;
+  // Measured before the list changes: afterwards nobody knows where the reader was.
   const keepAnchor = !switched && !force && !pendingChatRestore && chatScroll.clientHeight ? chatAnchorNow() : null;
   const keepTop = !switched && !force && !pendingChatRestore ? chatScroll.scrollTop : null;
   let domMutated = !prev;
@@ -2900,6 +2923,7 @@ $("#chatList").addEventListener("keydown", (e) => {
   }
 });
 
+// ==== Question cards — one question at a time above the chat box ====
 // ---- Docked Queen Bee question panel (one question at a time above the chat box)
 function choiceDraftKey(threadId, msgId) { return `${threadId}:${msgId}`; }
 function choiceQuestionHasAnswer(ans) {
@@ -3085,6 +3109,7 @@ function submitChoiceCard(dockEl, threadId, msgId) {
     toast("Pick an option or type an answer first", { error: true });
     return;
   }
+  // Locked until the server answers. The main chat and a split pane share this draft, so neither can send it twice.
   draft.submitting = true;
   renderChoiceDock(true);
   api("/api/questions/respond", { threadId, messageId: msgId, answers, ...(isReopen ? { change: true } : {}) })
@@ -3310,6 +3335,7 @@ function bindChoiceDock(dockEl, getThreadId) {
   });
 }
 bindChoiceDock($("#choiceDock"), () => S.threadId);
+// ==== Clicks in the chat — handled on the list itself, because its messages are redrawn all the time ====
 $("#chatList").addEventListener("submit", (e) => {
   if (e.target.closest("[data-edit-form]")) {
     e.preventDefault();
@@ -3456,6 +3482,7 @@ $("#chatList").addEventListener("click", (e) => {
   const h = e.target.closest(".wcard-h");
   if (h) { const c = h.parentElement; c.classList.toggle("collapsed"); const k = c.dataset.card; c.classList.contains("collapsed") ? expandedWorkerCards.delete(k) : expandedWorkerCards.add(k); }
 });
+// ==== Pictures, links and the side panel — what a click on them opens (SET-07) ====
 // ---- v1.2.15 full-window image lightbox (#lightbox): any chat image, attachment tile or composer thumbnail opens it,
 // fitted to the window. Escape, Enter or Space closes it and focus returns to the image that opened it.
 // v1.2.18: every image LINK in chat ([shot.png](file:///...), local .png / .jpg / .gif / .webp / .bmp / .svg paths)
@@ -3804,6 +3831,7 @@ async function goToThread(id) {
   setTab("chat");
 }
 
+// ==== Dialogs — every one of them ends with an answer, also when it is closed or replaced ====
 // ---- small modals (rename / confirm / project settings), same look as the Layout "Save profile" dialog
 // v1.2.26 audit R2: modal() dialogs now SETTLE on every way out. Before, a backdrop click or Escape only hid the
 // dialog, so `await confirmBox(...)` / promptText() / folderPathModal() hung forever (and a 2nd dialog opened over a
@@ -3865,6 +3893,7 @@ function modal(html, { onDismiss = null, overlay = false } = {}) {
     if (!root.getAttribute("role")) root.setAttribute("role", "dialog");
     root.setAttribute("aria-modal", "true");
   }
+  // An overlay remembers the dialog under it, so Escape and Tab belong to that one again when the overlay is gone.
   const prevActive = useOverlay ? activeModal : null;
   const rec = { root, settled: false };
   const close = () => {
@@ -4009,6 +4038,7 @@ function confirmBox({ title, text, ok = "Delete", danger = true, overlay = false
   });
 }
 
+// ==== Chat and project actions — rename, answer again, fork, delete, settings ====
 // ---- thread actions
 async function updateThreadMeta(t, patch) {
   try {
@@ -4231,6 +4261,7 @@ async function resetLayout() {
   toast(`Layout '${name}' reset`, { ms: 1800 });
 }
 
+// ==== Right-click menus and spelling ====
 // ---- the actions every context menu can call (web/menu_items.js)
 // ---- offline spelling engine (lazy-loaded on first editable focus/right-click; 0 ms boot cost)
 const spellEngine = createSpellEngine();
@@ -4344,6 +4375,7 @@ async function pasteInto(f) {
     toast("Press Ctrl+V to paste", { ms: 1600 });
     return;
   }
+  // Inserted like typed text, so Ctrl+Z still works. Setting the value directly would lose the undo history.
   try { if (document.execCommand("insertText", false, text)) return; } catch { /* fall through */ }
   if ("value" in f) {
     f.setRangeText(text, f.selectionStart ?? f.value.length, f.selectionEnd ?? f.value.length, "end");
@@ -4455,7 +4487,7 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
-// ---- composer + slash autocomplete
+// ==== Chat box — slash commands, height, keys, grammar and Stop ====
 const composer = $("#composer");
 let browseCommands = false;
 let slashSel = 0;
@@ -4545,6 +4577,7 @@ function autosizeComposer() {
     return;
   }
   const wasMulti = box.classList.contains("multi");
+  // Measured in the one-row form first. The tall form is wider, so measuring there would make the box flip back and forth.
   if (wasMulti) box.classList.remove("multi");
   composer.style.height = "auto";
   const inlineH = composer.scrollHeight;
@@ -4755,6 +4788,7 @@ async function stopThread(tid = S.threadId) {
   }
 }
 $("#btnStop").onclick = () => stopThread();
+// ==== Attachments — picked, pasted or dropped files ====
 /**
  * v2.4 Wave C3: Add files inside the desktop shell uses the native path-returning picker (videos / audio are linked
  * straight from disk). A real picker failure is shown as an error toast - never a silent fall back into #fileInput, which
@@ -5011,6 +5045,7 @@ if (IN_SHELL && typeof shellIpc?.transformCallback === "function") {
       if (!list.length || !z?.target) return;
       const key = list.join("\0");
       const now = Date.now();
+      // The shell can report one drop through two events, so the same files within this short time count once.
       if (key === lastDropKey && now - lastDropAt < 400) return;
       lastDropKey = key;
       lastDropAt = now;
@@ -5087,6 +5122,7 @@ $("#fileInput").onchange = async (e) => {
   await attachFiles(e.target.files);
   e.target.value = "";
 };
+// ==== Waiting messages, attachment chips and the batch preview ====
 // ---- v1.2.5 queued messages while Queen Bee is busy (chips above the composer: Send now / steer, Cancel ×)
 function renderQueue() {
   const row = $("#queueRow");
@@ -5303,6 +5339,7 @@ composer.addEventListener("input", () => {
   if (batchPreviewText !== null && !isBatchCommand(composer.value)) closeBatchPreview();
 });
 
+// ==== Sending — one at a time, and always to the chat the text was typed in (CTX-01) ====
 // v1.2.18: in-flight guard - a second Enter while the server checks capabilities / fetches YouTube context is ignored.
 S.sending = false;
 async function send(opts = {}) {
@@ -5543,6 +5580,7 @@ async function loadNotes() {
   }
   let notes = null;
   try { notes = await api(`/api/notes?projectId=${encodeURIComponent(pid)}`); } catch { notes = null; }
+  // A late answer for the project the user just left must not show up in the new one (CTX-02).
   if (currentProjectId() !== pid) return; // switched chats / projects while waiting
   S.notes = notes;
   renderHandoff();
@@ -5573,6 +5611,7 @@ $("#handoffBar").addEventListener("click", async (e) => {
 // ---- v1.2.2 Context Window Meter pill + popover (inside the composer controls)
 const contextWidget = createContextWidget({ pill: $("#btnContext"), pop: $("#contextPop"), api, getThreadId: () => S.threadId, toast: (t, o) => toast(t, o) });
 
+// ==== Sound, voice and the AI head ====
 // ---- v2.2.0 Single-Audio-Source Auto-Pause coordinator (Browser tabs + Read Aloud + Voice replies)
 S.audioFocus = createAudioFocus({
   enabled: true,
@@ -5590,6 +5629,7 @@ async function ensureVoiceThread() {
   if (S.threadId) return S.threadId;
   const origin = S.threadId || null;
   const t = await api("/api/threads", { projectId: currentProjectId() || undefined, title: "New chat" });
+  // The user opened another chat while this one was being made, so the empty new chat is removed again.
   if ((S.threadId || null) !== origin) {
     api(`/api/threads/${t.id}`, undefined, "DELETE").catch(() => {});
     return null;
@@ -5628,6 +5668,7 @@ S.autoReadSeen = new Set();
 function checkAutoReadAloud() {
   const tid = S.threadId || null;
   const msgs = tid && Array.isArray(S.st?.messages?.[tid]) ? S.st.messages[tid] : [];
+  // Opening a chat only remembers what is already there, so old replies are never read out.
   if (tid !== S.autoReadLastTid) {
     S.autoReadLastTid = tid;
     S.autoReadSeen = new Set(msgs.map((m) => String(m?.id || "")).filter(Boolean));
@@ -5840,6 +5881,7 @@ window.addEventListener("hmd-ai-head-change", (e) => {
 });
 syncAiHead();
 
+// ==== Git and diffs — status, changed files and bee worktrees ====
 // ------------------------------------------------------------------ git + diffs
 async function loadGit() {
   const pid = currentProjectId();
@@ -6134,6 +6176,7 @@ function worktreeAction(btn) {
   }
 }
 
+// ==== Git actions — commit, push and pull request, each one confirmed by hand ====
 // ---- v1.2.5 Wave 3: Git Actions (Commit / Push / Open PR). HARD RULE: every action needs a click + inline confirm.
 const gitBar = $("#gitActBar");
 function closeGitBar() {
@@ -6276,7 +6319,7 @@ $("#gitActOpenPr").onclick = async () => {
   };
 };
 
-// ------------------------------------------------------------------ CLI terminal
+// ==== CLI terminal and sign-in bar ====
 const TERM_KINDS = [["claude", "Claude CLI", "claude"], ["codex", "Codex CLI", "codex"], ["agy", "Antigravity CLI", "agy"], ["qwen", "Qwen CLI", "qwen"], ["powershell", "PowerShell", null]];
 const TERM_SHORT = { claude: "Claude", codex: "Codex", agy: "AGY", qwen: "Qwen", powershell: "PS" };
 const termOut = $("#termOut");
@@ -6515,7 +6558,7 @@ $("#setupBar").addEventListener("click", async (e) => {
   if (b) setupSignIn(b.dataset.setupCli, b.dataset.setupMissing === "1");
 });
 
-// ------------------------------------------------------------------ right dashboard
+// ==== Dashboard — usage, model order, protocol and Start Work (WRK-12) ====
 const usageOf = (p) => p.usage || {};
 // v1.2 Live Usage: Minimal / Expanded views + instant tooltips (web/usage_chart.js).
 const usage = createUsage($("#usage"), { getProviders: () => S.prov?.providers || [], color: providerColor, shortName, longName });
@@ -6665,6 +6708,7 @@ function openPlannedWave() {
  * attachments, flags and Direct Bee Steering are left alone. resumeProtocol: Start out of Wind Down / End Now.
  */
 async function startPlanRun({ resumeProtocol = false } = {}) {
+  // Shares the send lock with the chat box, so Start Work and a message never go out at the same moment.
   if (S.sending) return;
   S.sending = true;
   try {
@@ -6693,6 +6737,7 @@ $("#protoSeg").addEventListener("click", (e) => {
   if (!b) return;
   if (b.dataset.p === "end_now" && S.st?.protocol !== "end_now") {
     const lbl = b.querySelector(".lbl");
+    // The first click only arms the button for 3 seconds. END NOW stops every bee, so one slip must not be enough.
     if (Date.now() - S.endArmedAt > 3000) {
       S.endArmedAt = Date.now();
       b.classList.add("armed");
@@ -6754,6 +6799,7 @@ function renderWave() {
     pb.hidden = open <= 0;
   }
 }
+// ==== Bees panel and key numbers — who works, who waits, who is done ====
 // v1.2.1 Bees panel: Queen Bee -> Queued -> Buzzing Now -> Finished (web/bees_panel.js).
 let beesFinishedOpen = localStorage.getItem("hmd_bees_finished") !== "0"; // expanded by default
 // v1.2.30: finished history is paginated (50 cards, "Show 50 more" / "Show all") and filterable across every bee.
@@ -6980,7 +7026,7 @@ function renderKpis() {
   setHtml($("#kpis"), k.map(([a, b, c2]) => `<div class="kpi"><span class="k">${esc(a)}</span><span class="v">${esc(b)}<small>${esc(c2)}</small></span></div>`).join(""));
 }
 
-// ------------------------------------------------------------------ metrics
+// ---- System metrics ----
 function applyMetrics(snap) {
   const on = Boolean(snap?.enabled);
   metricsWidget.setVisible(on);
@@ -7019,7 +7065,7 @@ function syncMetricsBtn() {
   $("#btnMetrics").setAttribute("aria-pressed", String(on));
 }
 
-// ------------------------------------------------------------------ data loading
+// ==== Loading — fetch the state, never let an older answer win (DAT-08) ====
 // v1.2.13: while a divider is being dragged, background redraws (SSE state / providers / metrics / live worker text)
 // wait and run ONCE right after the drag ends, so a busy session never competes with the resize for frames.
 const idleWork = new Map();
@@ -7044,6 +7090,7 @@ function threadMessagesLoaded(tid) { return threadMessagesComplete(S.st, S.fullT
 function ensureThreadMessages(tid) {
   if (!tid || threadMessagesLoaded(tid)) return Promise.resolve(false);
   const loads = (S.threadLoads ||= new Map());
+  // The main chat, a split pane and the side panel may ask at the same time. They all wait for one download.
   if (loads.has(tid)) return loads.get(tid);
   const p = api(`/api/threads/${encodeURIComponent(tid)}/messages`).then((list) => {
     if (!Array.isArray(list) || !S.st?.messages) return false;
@@ -7097,6 +7144,7 @@ async function refreshState() {
     applyAppearance(appearance);
     if (ALLOW_SEASONS && isSeason(ap.season) && ap.season !== seasons.mode) seasons.set(ap.season);
   } else if (!Object.keys(appearancePatch).length) {
+    // Only while no look change waits to be saved: the server's older look must not replace a newer one.
     const bg = S.st.settings?.appearance?.bgImage || null;
     appearance = withDefaults({ ...(S.st.settings?.appearance || {}), bgImage: bg });
     applyAppearance(appearance);
@@ -7172,6 +7220,7 @@ const refreshSoon = () => { clearTimeout(stateTimer); stateTimer = setTimeout(()
 let provTimer = 0;
 const providersSoon = () => { clearTimeout(provTimer); provTimer = setTimeout(() => whenIdle("providers", () => refreshProviders()), 300); };
 
+// ==== Live events — browser approval cards, then every event the server pushes ====
 let schedT = 0;
 /** v2.3 (BRW-04): one inline approval card (rendered in the chat list; never a separate surface over the Browser). */
 const AB_KIND = { origin: ["🌐", "Use your Browser on a new site"], password: ["🔑", "Password / sign-in / credential action"], download: ["⬇", "Download a file"], purchase: ["💳", "Checkout / payment / purchase"] };
@@ -7421,7 +7470,7 @@ function connect() {
   });
 }
 
-// ================================================================== v1.2.3 Wave 2
+// ==== Desktop shell — first look, tray, window effects and notifications ====
 // ---- zero-flash bootstrap: server/index.mjs puts the saved look + layout into index.html (public UI settings only)
 function readBootstrap() { try { const el = document.getElementById("hmdBootstrap"); return el ? JSON.parse(el.textContent || "null") : null; } catch { return null; } }
 function applyBootstrap() {
@@ -7528,6 +7577,7 @@ function notifyApproval(d) {
   desktopNotify("Permission approval needed", `Queen Bee is waiting for your approval${t ? ` in '${t.title}'` : ""}`.slice(0, 200));
 }
 
+// ==== Shortcuts, pane zoom, auto-hide and the layout editor ====
 // ---- Keybinds (Settings › Keybinds): live key map + dock gestures, saved debounced to settings.keybinds
 let keybindRows = defaultKeybinds();
 let keymap = buildKeymap(keybindRows);
@@ -7769,6 +7819,7 @@ function openLayoutEditor() {
   if (POPOUT || layoutEditor) return;
   if (settings.isOpen) settings.close();
   const l = layoutNow();
+  // The full copy is taken before the lock is opened, so Cancel puts back exactly this.
   layoutEditor = { snapshot: JSON.parse(JSON.stringify(l)), wasLocked: Boolean(l.locked), bar: document.createElement("div") };
   if (l.locked) commitLayout({ ...l, locked: false });
   document.body.classList.add("layout-editing");
@@ -7876,6 +7927,7 @@ function emergencyLayoutReset() {
   toast(`Emergency layout reset — '${name}' is back to its default arrangement`, { ms: 2800 });
 }
 
+// ==== Quick Search, exports and app updates ====
 // ---- Ctrl+K Quick Search: threads (imported chats too), projects, panels, settings tabs
 /** v1.2.5: open a Ctrl+K message hit: its thread in the main chat, scrolled to (and briefly highlighting) the message. */
 async function jumpToMessage(r) {
@@ -7968,6 +8020,7 @@ async function quitForUpdate() {
   saveDraftNow();
   saveChatScrollNow();
   try { uiMemory.flush({ leaving: true }); } catch { /* UI layout only */ }
+  // A short moment, so the saves above are on their way before the window closes.
   await new Promise((r) => setTimeout(r, 250));
   try { await shellInvoke("win_quit"); } catch { /* the server exits by itself a few seconds later */ }
 }
@@ -7982,7 +8035,7 @@ async function checkUpdates({ force = false } = {}) {
   }
 }
 
-// ------------------------------------------------------------------ boot
+// ==== Start — first paint, first load, then live events and timers ====
 (async function boot() {
   renderSeasonBtn();
   applyBootstrap(); // v1.2.3 Wave 2: the saved layout + look arrive inside index.html, so the first paint is already right
@@ -8034,6 +8087,7 @@ async function checkUpdates({ force = false } = {}) {
   whenInitialPanelsReady(initialPanels, { deadlineMs: PANELS_GATE_BUDGET_MS - (performance.now() - BOOT_T0), fonts: document.fonts })
     .catch(() => null)
     .then((res) => { renderKpis(); afterFirstPaint(res?.timedOut ? "gate-timeout" : "painted"); });
+  // A panel that failed to load must not keep the live connection below from starting.
   await Promise.allSettled(initialPanels);
   renderKpis();
   connect();
