@@ -1,12 +1,13 @@
 // v2.6.0 Studio presets: plain JSON data the user can edit after picking one. A preset is only a starting list; there is
 // no limit on how many departments a project has and nothing in the app switches on a department id.
 //
-// Every department uses one shape: { id, name, icon, scope, owns, modelPin, memoryMode, climbMode, archived, sort }.
+// Every department uses one shape: { id, name, icon, scope, specialty, owns, modelPin, memoryMode, climbMode, archived, sort }.
 // In the data below `id` is the template key; buildDepartmentsFromPreset() gives each created department a new
 // permanent id. `owns` starts empty because folder names differ per project: the repo scan fills it in.
 import crypto from "node:crypto";
 import { FOLDER_HINTS, hintRank } from "./studio_folder_hints.mjs";
 import { MAX_OWNED_PATHS_PER_DEPT, normalizeDeptPath } from "./studio_ownership.mjs";
+import { normalizeSpecialty } from "./specialties.mjs";
 
 export const CODE_ONLY_SUFFIX = "Code and wiring only; never generates meshes, textures, or audio assets.";
 const codeOnly = (scope) => `${scope} ${CODE_ONLY_SUFFIX}`;
@@ -15,7 +16,7 @@ const freezeDeep = (v) => {
   if (v && typeof v === "object" && !Object.isFrozen(v)) { Object.freeze(v); for (const x of Object.values(v)) freezeDeep(x); }
   return v;
 };
-const dept = (id, icon, name, scope) => ({ id, name, icon, scope, owns: [], modelPin: null, memoryMode: "inherit", climbMode: "inherit", archived: false, sort: 0 });
+const dept = (id, icon, name, scope, specialty = "engineering") => ({ id, name, icon, scope, specialty, owns: [], modelPin: null, memoryMode: "inherit", climbMode: "inherit", archived: false, sort: 0 });
 const list = (...items) => items.map((d, i) => ({ ...d, sort: i }));
 
 /** Preset id -> { id, name, icon, description, sharedPaths (Queen-only), departments }. */
@@ -30,7 +31,7 @@ export const STUDIO_PRESETS = freezeDeep({
       dept("ai", "🧠", "AI & NPCs", "NPC behaviour, perception, pathfinding and spawning."),
       dept("world", "🌍", "World Systems", codeOnly("World streaming, day / night, interaction and environment systems.")),
       dept("items", "🎒", "Items & Progression", "Inventory, equipment, loot, experience and unlocks."),
-      dept("ui", "🖥️", "UI & HUD", "Menus, HUD, widgets, settings screens and accessibility."),
+      dept("ui", "🖥️", "UI & HUD", "Menus, HUD, widgets, settings screens and accessibility.", "ui_ux"),
       dept("netcode", "🌐", "Netcode & Online", "Replication, prediction, sessions and online services."),
       dept("build", "🛠️", "Build, Tools & Tests", "Build scripts, editor tools, automation and tests."),
     ),
@@ -39,7 +40,7 @@ export const STUDIO_PRESETS = freezeDeep({
     id: "desktop_app", name: "Desktop App", icon: "🖥️", description: "Four departments for a desktop application.",
     sharedPaths: ["package.json", "Cargo.toml", "docs/DESIGN_RULES.md"],
     departments: list(
-      dept("frontend", "🎨", "Frontend UI", "Screens, components, styling and client-side state."),
+      dept("frontend", "🎨", "Frontend UI", "Screens, components, styling and client-side state.", "ui_ux"),
       dept("core", "⚙️", "Core Services", "Local server, business logic, storage and integrations."),
       dept("shell", "🧱", "Native Shell", "Windows, tray, installer hooks and operating system integration."),
       dept("build", "📦", "Build, Tests & Release", "Build scripts, tests, packaging and releases."),
@@ -49,7 +50,7 @@ export const STUDIO_PRESETS = freezeDeep({
     id: "web_app", name: "Web App", icon: "🌐", description: "Four departments for a website or web service.",
     sharedPaths: ["package.json", "docs/DESIGN_RULES.md"],
     departments: list(
-      dept("frontend", "🎨", "Frontend", "Pages, components, styling and browser code."),
+      dept("frontend", "🎨", "Frontend", "Pages, components, styling and browser code.", "ui_ux"),
       dept("api", "🧩", "API & Server", "Routes, server logic, validation and background jobs."),
       dept("data", "🗄️", "Data & Schema", "Database schema, migrations, queries and seed data."),
       dept("infra", "☁️", "Infra, CI & E2E", "Deployment, CI pipelines, monitoring and end-to-end tests."),
@@ -70,23 +71,23 @@ export const STUDIO_ADDONS = freezeDeep([
   addon("world", GAME, dept("weather", "🌦️", "Weather & Atmosphere", "Weather states, wind, fog, sky and their gameplay effects.")),
   addon("character", GAME, dept("vehicles", "🚗", "Vehicles & Physics", "Vehicles, mounts and physics-driven movement.")),
   addon("combat", GAME, dept("magic", "🪄", "Magic & Spells", "Spell casting, effects logic, resources and cooldowns.")),
-  addon("character", GAME, dept("animation", "🎞️", "Animation Systems", codeOnly("Animation graphs, state machines, blending and montage triggers."))),
-  addon(null, GAME, dept("quests", "📜", "Quests & Dialogue Systems", "Quest state, objectives, dialogue flow and triggers.")),
+  addon("character", GAME, dept("animation", "🎞️", "Animation Systems", codeOnly("Animation graphs, state machines, blending and montage triggers."), "audio_video")),
+  addon(null, GAME, dept("quests", "📜", "Quests & Dialogue Systems", "Quest state, objectives, dialogue flow and triggers.", "story_design")),
   addon("items", GAME, dept("save", "💾", "Save & Persistence", "Save games, versioned data and migration.")),
   addon("netcode", GAME, dept("dedicated_server", "🖥️", "Dedicated Server", "Dedicated server target, matchmaking hooks and server operations.")),
-  addon("build", GAME, dept("perf", "🏎️", "Perf & Benchmarks", "Profiling, budgets, benchmarks and optimisation.")),
+  addon("build", GAME, dept("perf", "🏎️", "Perf & Benchmarks", "Profiling, budgets, benchmarks and optimisation.", "qa_perf")),
   addon("ai", GAME, dept("creatures", "🐉", "Creatures", "Creature behaviour, abilities and encounter logic.")),
-  addon("items", GAME, dept("economy", "🏪", "Economy", "Currency, shops, pricing and balance.")),
+  addon("items", GAME, dept("economy", "🏪", "Economy", "Currency, shops, pricing and balance.", "story_design")),
   addon("items", GAME, dept("crafting", "🔨", "Crafting", "Recipes, stations, gathering and crafting flow.")),
-  addon("world", GAME, dept("audio", "🔊", "Audio Systems", codeOnly("Sound triggers, mixing, occlusion and music state."))),
-  addon("world", GAME, dept("rendering", "✨", "Rendering & Shaders", codeOnly("Shader source, render passes and quality settings."))),
+  addon("world", GAME, dept("audio", "🔊", "Audio Systems", codeOnly("Sound triggers, mixing, occlusion and music state."), "audio_video")),
+  addon("world", GAME, dept("rendering", "✨", "Rendering & Shaders", codeOnly("Shader source, render passes and quality settings."), "qa_perf")),
   addon("shell", DESKTOP, dept("updater", "🔄", "Updater & Installer", "Installer, update checks, signing and rollback.")),
   addon("core", DESKTOP, dept("plugins", "🔌", "Plugins & Extensions", "Extension points, sandboxing and plugin lifecycle.")),
   addon("core", DESKTOP, dept("local_data", "💽", "Local Data & Sync", "Local storage, backups, migrations and sync.")),
   addon("api", WEB, dept("auth", "🔑", "Auth & Accounts", "Sign-in, sessions, roles and account settings.")),
   addon("api", WEB, dept("payments", "💳", "Payments & Billing", "Checkout, subscriptions, invoices and webhooks.")),
   addon("frontend", WEB, dept("seo", "🔎", "Search & SEO", "Site search, metadata, sitemaps and page speed.")),
-  addon("frontend", APPS, dept("accessibility", "♿", "Accessibility & Languages", "Keyboard use, screen readers, contrast and translations.")),
+  addon("frontend", APPS, dept("accessibility", "♿", "Accessibility & Languages", "Keyboard use, screen readers, contrast and translations.", "ui_ux")),
   addon(null, APPS, dept("security", "🛡️", "Security & Privacy", "Permissions, input validation, secrets and privacy.")),
 ]);
 
@@ -121,6 +122,7 @@ export function createCustomDepartment(fields = {}) {
   return {
     id: newDepartmentId(), name, icon: String(fields.icon || "🐝"), scope: String(fields.scope ?? "").trim(), owns,
     modelPin: fields.modelPin && typeof fields.modelPin === "object" ? { ...fields.modelPin } : null,
+    specialty: normalizeSpecialty(fields.specialty), // v2.8.0: null = the name decides (server/specialties.mjs)
     memoryMode: modeOf(fields.memoryMode), climbMode: modeOf(fields.climbMode),
     archived: fields.archived === true, sort: Number.isFinite(fields.sort) ? Math.trunc(fields.sort) : 0,
   };

@@ -266,7 +266,7 @@ describe("studio ownership", () => {
 
 // ================================================================================================ presets
 describe("studio presets", () => {
-  const SHAPE = ["archived", "climbMode", "icon", "id", "memoryMode", "modelPin", "name", "owns", "scope", "sort"];
+  const SHAPE = ["archived", "climbMode", "icon", "id", "memoryMode", "modelPin", "name", "owns", "scope", "sort", "specialty"];
   test("8 / 4 / 4 / 0 departments in one plain shape with fresh ids", () => {
     const counts = Object.fromEntries(Object.keys(STUDIO_PRESETS).map((k) => [k, buildDepartmentsFromPreset(k).length]));
     assert.deepEqual(counts, { game_dev: 8, desktop_app: 4, web_app: 4, blank: 0 });

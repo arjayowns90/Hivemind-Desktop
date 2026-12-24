@@ -66,6 +66,14 @@ official CLIs you have installed and signed in to, and tracks each provider's us
 
 Click any image to view full size. Every major workspace view, stage tab, and settings page is shown below (100 % synthetic demo data).
 
+### New in v2.8 — The Right Model for Each Department
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/37-studio-specialty.png" alt="Hive Studio Setup with the UI and HUD department open, showing its Specialty set to UI and UX, the automatic Claude Lead on Opus 5.6 and a suggested Codex Lead with its own quota"><br><sub><b>Department specialties (v2.8):</b> Each department tries the models that suit its work first. Models on SAVE or out of quota are skipped, and a Lead you pick always wins.</sub></td>
+    <td width="50%"><img src="docs/screenshots/38-model-matching.png" alt="Options page Routing and Queen Speed with two switches: Specialty first, fall back to quota order, and Match the Claude model to the difficulty"><br><sub><b>Match models to the work (v2.8):</b> Sonnet 5.5 for light reading, Opus 5.5 for routine work, Opus 5.6 for hard work and every retry. Both switches can be turned off.</sub></td>
+  </tr>
+</table>
+
 ### New in v2.7 — Guided Project Creator
 <table>
   <tr>
@@ -137,7 +145,7 @@ Click any image to view full size. Every major workspace view, stage tab, and se
 ### Routing, Tools, Safety, Storage & Companion Settings
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/29-routing-models.png" alt="Smart Capability Routing and Coordinator settings page"><br><sub><b>Smart Routing &amp; Coordinator:</b> Capability routing, remembered picks, and coordinator speed settings.</sub></td>
+    <td width="50%"><img src="docs/screenshots/29-routing-models.png" alt="Smart Capability Routing and Coordinator settings page"><br><sub><b>Smart Routing &amp; Coordinator:</b> Capability routing, remembered picks, model matching, and coordinator speed settings.</sub></td>
     <td width="50%"><img src="docs/screenshots/27-rules-editor.png" alt="Global and project Rules editor with one-click import from Claude, Codex and Antigravity"><br><sub><b>User &amp; Project Rules:</b> Edit global rules and import existing rules from your other CLIs.</sub></td>
   </tr>
   <tr>

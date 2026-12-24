@@ -1,6 +1,8 @@
-// Mechanism: Model Catalog — the v2.5.0 hot model catalog (docs/DESIGN_RULES.md MOD-01..MOD-03): one family-preserving
+// Mechanism: Model Catalog — the v2.5.0 hot model catalog (docs/DESIGN_RULES.md MOD-01..MOD-03, MOD-05): one family-preserving
 // seat resolver with numeric revision tuples, one writer of models_catalog_cache.json that never touches the user's
 // pins, and `agy models` spawned only from server/cli_models.mjs (hidden, bounded, auto-update disabled for the child).
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { blockAfter, matchParen, stripJsComments, verdict } from "./_scan.mjs";
 
 export const guardMeta = {
@@ -10,6 +12,7 @@ export const guardMeta = {
     "model_catalog:sole-seat-resolver",
     "model_catalog:sole-cache-writer",
     "model_catalog:agy-models-bounded",
+    "model_catalog:difficulty-tier",
   ],
 };
 
@@ -93,6 +96,27 @@ export async function run(ctx) {
     if (!b || Number(b[1]) > 4) p.push(`${CM}: AGY_MODELS_MAX_BUFFER must be <= 4 MiB`);
     if (!/replace\(\/\^\\uFEFF\/, ""\)/.test(fnBody(cm, /export function parseAgyModelsOutput\(/))) p.push(`${CM}: parseAgyModelsOutput() must strip a UTF-8 BOM`);
     out.push(verdict("model_catalog:agy-models-bounded", p));
+  }
+
+  // MOD-05: the difficulty tier never goes past the resolver, a pin or the user's switch, and is never "the user's choice"
+  {
+    const p = []; const RT = "server/router.mjs"; const OR = "server/orchestrator.mjs";
+    const need = (ok, why) => { if (!ok) p.push(why); };
+    const tier = fnBody(code(RT), /export function pickClaudeTier\(/); const orch = code(OR);
+    need(/state\?\.smartModelTiering === false/.test(tier), `${RT}: pickClaudeTier() must respect smartModelTiering: false`);
+    need(/p\.modelSource === "pin" \|\| state\?\.modelPins\?\.\[p\.id\]/.test(tier), `${RT}: pickClaudeTier() must never replace a pinned model`);
+    need(/new Set\(\[\.\.\.\(p\.blockedModels \|\| \[\]\), \.\.\.\(p\.unlistedModels \|\| \[\]\)\]\)/.test(tier), `${RT}: pickClaudeTier() must leave out blockedModels and unlistedModels`);
+    need(/if \(!pick\?\.ok \|\| opts\.manual \|\| \(pick\.scout && !pick\.fallback\)\) return pick;/.test(orch), `${OR}: resolveWorker() must keep the model of a manual bee and of the user's Scout slot`);
+    need(/explicitModel: false, tieredModel: true/.test(orch) && /typeof explicitModel === "boolean" \? explicitModel : Boolean\(model\) && !tieredModel/.test(orch) && /explicitModel: pick\.modelPinned === true/.test(orch), `${OR}: a tiered model must never count as the user's explicit choice`);
+    need(/prose: role === "queen" \|\| role === "direct"/.test(orch) && /\$\{prose \? /.test(orch), `${OR}: a bee's own prose must never suppress a model (only the CLI's error and stderr)`);
+    for (const { rel, text } of serverFiles) if (rel !== RT && /CLAUDE_TIER_MODELS/.test(stripJsComments(text))) p.push(`${rel}: only ${RT} may map a difficulty to a Claude model`);
+    const { pickClaudeTier } = await import(pathToFileURL(path.join(ctx.root, RT)).href);
+    const seat = (o = {}) => ({ id: "claude", model: "claude-opus-5-5", modelSource: "latest", ...o });
+    const ask = (item, o, st = {}) => pickClaudeTier(st, seat(o), { taskType: "code", ...item })?.model ?? null;
+    need(ask({ effort: "high" }) === "claude-opus-5-6" && ask({}) === "claude-opus-5-5" && ask({ effort: "low" }) === "claude-sonnet-5-5" && ask({ attempt: 2, effort: "low" }) === "claude-opus-5-6", `${RT}: pickClaudeTier() self-test failed`);
+    need(ask({ effort: "high" }, { blockedModels: ["claude-opus-5-6"] }) === "claude-opus-5-5" && ask({ effort: "high" }, { modelSource: undefined }) === "claude-opus-5-5", `${RT}: Opus 5.6 needs a seat whose resolver accepted it`);
+    need(ask({ effort: "high" }, { modelSource: "pin" }) === null && ask({ effort: "high" }, {}, { smartModelTiering: false }) === null && ask({ effort: "high", model: "claude-opus-5-5" }) === null, `${RT}: a pin, the switch and a named model must win`);
+    out.push(verdict("model_catalog:difficulty-tier", p));
   }
   return out;
 }

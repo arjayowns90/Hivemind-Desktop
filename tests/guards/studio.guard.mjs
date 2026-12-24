@@ -1,6 +1,6 @@
 // Mechanism: Hive Studio — off means untouched, three tiers, verbatim directives, one writer per folder, any number of
 // departments, hidden Lead threads, safe file restore, Lead routing and the stop order (docs/DESIGN_RULES.md
-// HST-01..HST-10). Structure and pure self-tests only: anything with files, git or processes lives in tests/v260_*.
+// HST-01..HST-11). Structure and pure self-tests only: anything with files, git or processes lives in tests/v260_*.
 import crypto from "node:crypto";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,7 +9,7 @@ import { blockAfter, findCalls, matchParen, stripJsComments, verdict } from "./_
 export const guardMeta = {
   id: "studio",
   mechanism: "Hive Studio",
-  rules: ["studio:off-is-identical", "studio:depth-cap", "studio:directive-verbatim", "studio:one-writer-admission", "studio:no-dept-cap", "studio:hidden-threads-and-slim-state", "studio:safe-checkpointed-restore", "studio:lead-routing-and-stop-registry", "studio:parallel-tasks-stay-safe", "studio:quota-failover-and-launch-limit"],
+  rules: ["studio:off-is-identical", "studio:depth-cap", "studio:directive-verbatim", "studio:one-writer-admission", "studio:no-dept-cap", "studio:hidden-threads-and-slim-state", "studio:safe-checkpointed-restore", "studio:lead-routing-and-stop-registry", "studio:parallel-tasks-stay-safe", "studio:quota-failover-and-launch-limit", "studio:specialty-is-a-preference"],
 };
 
 const ORCH = "server/orchestrator.mjs"; const STUDIO = "server/studio.mjs"; const INDEX = "server/index.mjs"; const SNAP = "server/scoped_snapshots.mjs"; const ROUTER = "server/router.mjs"; const STATE = "server/state_store.mjs";
@@ -222,6 +222,29 @@ export async function run(ctx) {
     need(classifyWorkerFailure({ ok: false, stalled: true, error: "stalled: no output", text: "429 rate limit" }) === "stall" && classifyWorkerFailure({ ok: false, error: "build failed", text: "429 rate limit" }) === "error", `${ORCH}: a bee that writes about rate limits must never rest a quota pool`);
     need(!/ctx\.park \|\|= (?!why;|"WIND DOWN)/.test(studio) && /ctx\.park \|\|= why; drainQueued\(ctx\);/.test(studio), `${STUDIO}: a job is paused through parkJob(), which also ends the bees that wait for a slot`);
     need(E.createJobBudget({ maxLaunches: 240 }).maxLaunches === 24 && !E.reserveAttempt({ jobBudget: { ...E.createStudioBudget({ departments: 9 }), used: 24 }, estimatedCalls: 1 }).ok, "server/cycle_engine.mjs: only createStudioBudget() may pass 24 launches");
+  });
+
+  // HST-11
+  await check("studio:specialty-is-a-preference", async (need) => {
+    const R = await mod(ctx, ROUTER); const S = await mod(ctx, "server/specialties.mjs");
+    const leadFn = fn(router, "pickLead"); const seatFn = fn(router, "pickSpecialtySeat");
+    need(/const match = preferred\.map\(\(id\) => usable\.find\(/.test(leadFn), `${ROUTER}: pickLead() may only match a specialty among its usable seats (SAVE, caps and resting pools already removed)`);
+    need(/st\.specialtyRouting === false \? "auto"/.test(leadFn) && /state\.specialtyRouting === false/.test(seatFn), `${ROUTER}: specialtyRouting: false must switch the specialty off for Leads and bees`);
+    need(/const able = capable\.filter\(/.test(seatFn) && /pickFrom\(\{ \.\.\.state, order: seats \}, able, "worker"/.test(seatFn), `${ROUTER}: pickSpecialtySeat() must go through pickFrom() with capable seats only`);
+    need(/const workers = all\.filter\(\(p\) => !p\.queenOnly\);/.test(fn(router, "pickForTask")), `${ROUTER}: a bee must never reach a queenOnly seat (Fable) by drag order or specialty`);
+    need(/const ordinary = usable\.filter\(\(p\) => !p\.queenOnly\);/.test(leadFn), `${ROUTER}: a Lead reaches Fable only by a pin or a specialty`);
+    need(/pickForTask\(beeTaskType\(item\.taskType\), st,/.test(method(orch, "pickWorkerSeat")) && /pickForTask\(beeTaskType\(taskType\), rs\)/.test(orch), `${ORCH}: a bee with taskType review / plan must never take the Queen's own route`);
+    need(/p\.agyPlanMode === true/.test(router), `${ROUTER}: only a positively detected plan mode makes an agy seat a Lead`);
+    need(/withRoutingPrefs\(/.test(method(orch, "routerState")) && /pickLead\(withRoutingPrefs\(/.test(fn(studio, "suggestionFor")), `${ORCH} / ${STUDIO}: routing and the Lead preview must read the switches through withRoutingPrefs()`);
+    need(/export const beeReadOnly = \(item, provider, manual = false\) => item\?\.readOnly === true \|\|/.test(orch), `${ORCH}: beeReadOnly() must never make a read-only task writable`);
+    const seat = (id, o = {}) => ({ id, label: id, cli: id, runner: id, model: "m", effort: "medium", tier: "flagship", quotaGroup: id, capabilities: ["code", "review"], prio: "normal", available: true, enabled: true, ...o });
+    const st = (o = {}, x = {}) => ({ providers: Object.fromEntries(["codex", "claude", "gemini", "fable"].map((id) => [id, seat(id, { ...(id === "fable" ? { queenOnly: true } : {}), ...(o[id] || {}) })])), order: ["fable", "codex", "claude", "gemini"], protocol: "full_tilt", ...x });
+    const bee = (s, specialty) => R.pickForTask("code", s, { specialty }).providerId; const boss = (s, specialty) => R.pickLead(s, { dept: { name: "x", specialty } }).providerId;
+    need(bee(st(), "visual_art") === "gemini" && bee(st(), "story_design") === "claude" && boss(st(), "story_design") === "fable" && boss(st(), "ui_ux") === "claude" && boss(st(), "auto") === "codex", `${ROUTER}: the specialty's first free seat must win`);
+    need(bee(st({ gemini: { prio: "save" } }), "visual_art") === "claude" && boss(st({ fable: { prio: "save" } }), "story_design") === "claude" && boss(st({ claude: { prio: "save" } }), "ui_ux") === "codex", `${ROUTER}: SAVE and caps must beat a specialty`);
+    need(bee(st(), null) === "codex" && bee(st({}, { specialtyRouting: false }), "visual_art") === "codex", `${ROUTER}: without a specialty the drag order decides, and never picks Fable`);
+    need(R.isPlanModeAgy({ runner: "agy" }) === false && R.isPlanModeAgy({ runner: "agy", agyPlanMode: true }) === true, `${ROUTER}: an unknown plan mode is not a plan mode`);
+    need(S.effectiveSpecialty({ name: "Character Art" }) === "visual_art" && S.effectiveSpecialty({ name: "Character Art", specialty: "auto" }) === "auto", "server/specialties.mjs: a stored specialty must beat the name");
   });
   return out;
 }

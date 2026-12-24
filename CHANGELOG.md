@@ -2,6 +2,17 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.8.0
+
+**The Right Model for Each Job: Department Specialties, Fable Bees, Difficulty-Matched Claude Models & Gemini Leads**
+- **Department specialties (`HST-11`):** Every Hive Studio department has a **Specialty** in Studio Setup: Engineering, QA & Performance, Audio, Animation & VFX, Visual Art, UI & UX, Story & Game Design, Research & Docs, or no preference. Its Lead and its bees try the models that suit that work first. Models on SAVE, at a limit, resting or signed out are skipped, and then your left-to-right model order decides as before. Presets come with a specialty, and existing departments get one from their name until you choose. A Lead you picked yourself always wins.
+- **Fable 5.2 as a bee and as a Lead:** Queen Bee or a Lead can send a Fable bee for story writing, game design, dense documents or a deep cross-check. Bees never land on Fable by themselves, so routine work does not use it up. Fable leads Story & Game Design departments, or any department where you pick it. SAVE, limits and rest periods still block it, and the reason is shown. Bees on Fable stop at 85% of the Claude 5-hour window, so Queen Bee keeps her reserve. Queen Bee herself stays on the model you set.
+- **Claude model matched to the difficulty (`MOD-05`):** Bees and automatic Leads on a Claude card use Sonnet 5.5 for light reading and simple docs, Opus 5.5 for routine work and Opus 5.6 for hard work and every retry. Opus 5.6 is only used when your Claude Code version supports it. Pinned models, pinned Leads, your Scout choice and slash commands are never changed.
+- **Gemini and Google Claude can lead departments:** Read-only `agy` runs now use its plan mode, which blocks file changes while the model can read the project. Hivemind checks that your `agy` has this mode. Older versions, and any where the check fails, run as before and are not picked as Lead by themselves.
+- **Two switches in Options › AI Models & Routing:** **Specialty first, fall back to quota order** and **Match the Claude model to the difficulty**. Both are on by default.
+- **See why a model was chosen:** Hover over a bee's model, or open it in the Hive View, to read the model and the reason.
+- **Fixes:** A model that a CLI rejected while running is now really left out until the restart. `node scripts/readme_gallery.mjs --check --tag vX.Y.Z` now checks the README; before, it did nothing and reported success. An unknown specialty is refused with a clear message, and Studio Setup no longer shows the old Lead preview after you change the specialty.
+
 ## v2.7.2
 
 **Hive Studio: Real Parallel Departments, Quota Failover & Launch Limits That Fit the Job**

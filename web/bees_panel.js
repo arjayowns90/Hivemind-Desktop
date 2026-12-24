@@ -218,7 +218,7 @@ const STATUS_BADGE = { done: ["ok", "✓", "Done"], failed: ["bad", "✕", "Fail
  */
 export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => p, fmtElapsed = fmtDur, now = Date.now(), finishedOpen = true, finishedShown = FINISHED_PAGE, finishedFilter = "", queenLabel = "Fable 5.2 High", queenProviderId = "fable", queenEffort = "high", studio = null } = {}) {
   const { queen, queued, buzzing, finished } = beeSections(workers);
-  const pill = (w, pid, label) => `<span class="bz-pill" style="--bc:${esc(color(pid))}">${esc(label || modelLabel(w, shortName))}</span>`;
+  const pill = (w, pid, label) => `<span class="bz-pill" style="--bc:${esc(color(pid))}"${w?.routingReason ? ` data-tip="${esc(w.routingReason)}"` : ""}>${esc(label || modelLabel(w, shortName))}</span>`;
   const head = (key, n) => `<div class="bz-sec-h" data-sec-h="${key}">${esc(SECTION_LABELS[key])}${n == null ? "" : ` <span class="bz-n">(${n})</span>`}</div>`;
 
   // 1. Queen Bee (v2.5.4: displays the configured / active Deep Queen model, falling back to legacy label for old callers)

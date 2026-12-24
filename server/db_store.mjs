@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS studio_departments (
   id TEXT PRIMARY KEY, project_id TEXT NOT NULL, name TEXT NOT NULL, icon TEXT NOT NULL DEFAULT '🐝', scope TEXT NOT NULL DEFAULT '',
   owns_json TEXT NOT NULL DEFAULT '[]', thread_id TEXT, lead_slot_json TEXT, memory_mode TEXT NOT NULL DEFAULT 'inherit',
   climb_mode TEXT NOT NULL DEFAULT 'inherit', pinned INTEGER NOT NULL DEFAULT 0, sort INTEGER NOT NULL DEFAULT 0,
-  archived_at INTEGER, updated_at INTEGER NOT NULL
+  archived_at INTEGER, updated_at INTEGER NOT NULL, specialty TEXT
 );
 CREATE INDEX IF NOT EXISTS studio_departments_project ON studio_departments(project_id, sort);
 CREATE TABLE IF NOT EXISTS studio_memory (
@@ -147,6 +147,15 @@ export function canonicalJson(obj) {
 
 export const sha256Hex = (s) => crypto.createHash("sha256").update(String(s), "utf8").digest("hex");
 
+/** v2.8.0: columns added to tables that already exist on users' PCs. Additive only, so schema_version stays as it is. */
+const ADDED_COLUMNS = Object.freeze([["studio_departments", "specialty", "TEXT"]]);
+function addMissingColumns(db) {
+  for (const [table, column, type] of ADDED_COLUMNS) {
+    if (db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column)) continue;
+    try { db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`); } catch (e) { if (!/duplicate column/i.test(String(e?.message))) throw e; } // another connection was faster
+  }
+}
+
 function hasFtsTable(db) {
   return Boolean(db.prepare("SELECT 1 AS x FROM sqlite_master WHERE name = 'messages_fts'").get());
 }
@@ -163,6 +172,7 @@ export function openDatabase(dbPath, { readOnly = false } = {}) {
     if (readOnly) return { db, hasFts5: hasFtsTable(db) };
     db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;");
     db.exec(SCHEMA_SQL);
+    addMissingColumns(db);
     let hasFts5 = false;
     try { db.exec(FTS_SQL); hasFts5 = true; } catch { hasFts5 = hasFtsTable(db); }
     const get = db.prepare("SELECT value FROM meta WHERE key = ?");

@@ -150,7 +150,7 @@ export function workerInspectorHtml(w, { job = null, dept = null, live = "", col
     + `<dl>${row("Task", esc(w.task || "—"))}${files.length ? row(files.length === 1 ? "File" : "Files", files.slice(0, 6).map((f) => `<code>${esc(typeof f === "string" ? f : f?.path || "")}</code>`).join("<br>") + (files.length > 6 ? `<br><span class="muted">+${files.length - 6} more</span>` : "")) : ""}`
     + (own && isNum(a) ? row("Performance Gate", `${esc(fmtNum(a))} → ${isNum(b) ? esc(fmtNum(b)) : "—"} ${esc(own.unit || "")}${d ? ` <span class="hs-chip ${d.better ? "ok" : "bad"}">${d.pct > 0 ? "+" : ""}${esc(d.pct.toFixed(1))}%</span>` : ""}`) : "")
     + (visual ? row("Visual Ref Gate", vs === "passed" || vs === true ? `<span class="hs-ok">Matches the reference ✓</span>` : vs === "failed" || vs === false ? `<span class="hs-bad">Does not match yet</span>` : "Not checked yet") : "")
-    + (EFFORT[w.effort] ? row("Effort", `${EFFORT[w.effort]}${tries > 1 ? ` <span class="hs-chip">attempt ${tries}</span>` : ""}`) : "") + (w.error ? row("Problem", `<span class="hs-bad">${esc(w.error)}</span>`) : "") + `</dl>`
+    + (EFFORT[w.effort] ? row("Effort", `${EFFORT[w.effort]}${tries > 1 ? ` <span class="hs-chip">attempt ${tries}</span>` : ""}`) : "") + (w.routingReason ? row("Why this model", esc(w.routingReason)) : "") + (w.error ? row("Problem", `<span class="hs-bad">${esc(w.error)}</span>`) : "") + `</dl>`
     + (log ? `<pre class="hs-log" data-keep-scroll="log" aria-label="Latest output">${esc(log)}</pre>` : "") + `</div>`;
 }
 

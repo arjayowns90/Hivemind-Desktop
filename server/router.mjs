@@ -7,6 +7,7 @@
 // Claude 5h Queen reserve: standard Claude CLI workers stop at 5h >= 85 % so the Queen keeps headroom.
 
 import { pickAccount, accountProviderFor } from "./account_pool.mjs"; // v2.4 Wave C2 multi-account selection
+import { SPECIALTIES, effectiveSpecialty, isSpecialty, specialtySeats } from "./specialties.mjs"; // v2.8.0 department specialties
 
 export const PRIOS = ["burn", "normal", "save"];
 export const PROTOCOLS = ["full_tilt", "normal", "wind_down", "end_now"];
@@ -24,6 +25,11 @@ export function workerCap(safety) {
 export const CHEAP_TASKS = new Set(["read_heavy", "web_research", "summarize", "boilerplate"]);
 export const CODE_TASKS = new Set(["code", "fix", "build", "test"]);
 export const QUEEN_TASKS = new Set(["queen", "plan", "review"]);
+/**
+ * v2.8.0: the task type a BEE is routed as. "plan" / "review" / "queen" describe its work, but the Queen's own route (no
+ * protocol gate, 98 % cap, Fable first) belongs to the Queen alone, so such a bee is routed like any other coding task.
+ */
+export const beeTaskType = (taskType) => (QUEEN_TASKS.has(taskType) ? "code" : taskType || "code");
 /** v1.2.30: read-only "scout" work (bulky reads, history mining, repo-wide audits) routed to the Scout model slot. */
 export const SCOUT_TASKS = new Set(["scout", "read", "audit"]);
 /**
@@ -49,6 +55,80 @@ export const DEFAULT_TASK_MODELS = Object.freeze({ queen: DEFAULT_QUEEN_MODEL, s
 
 /** v2.5.4 (WRK-19): headless Antigravity (`agy`) seats run without direct Queen tools (`AGY_QUEEN_NO_TOOLS_NOTE`). */
 export const isToollessQueenRunner = (p) => p?.runner === "agy";
+/** v2.8.0: this agy.exe has `--mode plan` (positively detected), so a read-only Lead can read the project's files itself. */
+export const isPlanModeAgy = (p) => isToollessQueenRunner(p) && p.agyPlanMode === true;
+
+/**
+ * v2.8.0: put the user's routing switches on a router state. The ONE place settings names are read, so the orchestrator and
+ * Studio always decide with the same switches. Both default to ON.
+ */
+export function withRoutingPrefs(state, settings) {
+  return { ...state, specialtyRouting: settings?.specialtyRouting !== false, smartModelTiering: settings?.smartModelTiering !== false, modelPins: settings?.modelPins || null };
+}
+
+// ------------------------------------------------------------------------------- v2.8.0 difficulty-aware Claude models
+export const CLAUDE_TIER_MODELS = Object.freeze({ light: "claude-sonnet-5-5", standard: "claude-opus-5-5", deep: "claude-opus-5-6" });
+const TIERED_SEATS = new Set(["claude", "gclaude"]);
+const CLAUDE_ID_RE = /^claude-(opus|sonnet)-(\d+)-(\d+)$/;
+/** Specialties whose Claude work is spatial, visual or measured: always the strongest model. */
+const DEEP_SPECIALTIES = new Set(["ui_ux", "visual_art", "audio_video", "qa_perf"]);
+/** Files from which on a task counts as a multi-file change. */
+const DEEP_FILE_COUNT = 4;
+// Words that only turn up in genuinely hard briefs. "root cause" and "regression test" are left out on purpose: Hivemind
+// asks for both in every coding brief. A negated word ("do not refactor") does not count.
+const DEEP_HINT_RE = /(?<!\b(?:not|no|never|without|don't|avoid)\s(?:\w+\s)?)\b(?:architect\w*|refactor\w*|redesign\w*|rewrit\w*|migrat\w*|race conditions?|deadlock\w*|concurrency|memory leaks?|intermittent\w*|flaky|multi-file|tricky|complex|deep audit|security audit|spatial|ui layout|visual design)\b/i;
+
+/** "claude-opus-5-6" -> "Opus 5.6". */
+export function claudeModelLabel(id) {
+  const m = CLAUDE_ID_RE.exec(String(id || ""));
+  return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}.${m[3]}` : String(id || "");
+}
+
+/**
+ * How hard is this dispatch item? -> { tier: "light" | "standard" | "deep", why }. Pure, reads only the item:
+ * a repeat after a failed try, then the effort asked for, then the kind of work, then the brief itself.
+ */
+export function difficultyOf(item = {}, { specialty = null } = {}) {
+  const attempt = Math.max(Number(item.attempt) || 1, Number(item.studio?.attempt) || 1);
+  const type = item.taskType || "code";
+  const text = String(item.studio?.title || item.task || "").slice(0, 4000);
+  const files = Math.max(item.owns?.length || 0, item.studio?.files?.length || 0);
+  if (attempt >= 2) return { tier: "deep", why: `attempt ${attempt}, so the strongest model takes over` };
+  if (["high", "xhigh", "max"].includes(item.effort)) return { tier: "deep", why: `${item.effort} effort` };
+  if (item.effort === "low") return { tier: "light", why: "low effort" };
+  if (isScoutItem(item) || CHEAP_TASKS.has(type)) return { tier: "light", why: `${type.replace(/_/g, " ")} work` };
+  if (QUEEN_TASKS.has(type)) return { tier: "deep", why: `${type} work` };
+  const hint = DEEP_HINT_RE.exec(text);
+  if (hint) return { tier: "deep", why: `hard task ("${hint[0].toLowerCase()}")` };
+  if (files >= DEEP_FILE_COUNT) return { tier: "deep", why: `touches ${files} files or folders` };
+  if (DEEP_SPECIALTIES.has(specialty)) return { tier: "deep", why: `${SPECIALTIES[specialty].label} work` };
+  if (specialty === "research") return { tier: "light", why: `${SPECIALTIES.research.label} work` };
+  if (type === "docs" && !item.effort) return { tier: "light", why: "simple docs" };
+  return { tier: "standard", why: "routine task" };
+}
+
+/**
+ * The Claude model for one item on an already chosen seat, or null when the model is not ours to choose: the switch is off,
+ * another vendor's seat, a model pin on the card, or an item that names its own model.
+ * -> { tier, model, override, reason }. `override` is "" when the seat's own default already is that model.
+ * Opus 5.6 is only asked for when the seat's resolver (MOD-01) accepted it: never past `blockedModels` (CLI too old,
+ * version unknown, rejected at runtime), never when `agy models` does not list it, never on a seat nobody resolved.
+ */
+export function pickClaudeTier(state, p, item, { specialty = null } = {}) {
+  if (state?.smartModelTiering === false || !p || !TIERED_SEATS.has(p.id) || typeof item?.model === "string") return null;
+  const seatModel = CLAUDE_ID_RE.exec(p.model || "");
+  if (!seatModel || p.modelSource === "pin" || state?.modelPins?.[p.id]) return null;
+  const off = new Set([...(p.blockedModels || []), ...(p.unlistedModels || [])]);
+  const can = (id) => id === p.model || (!off.has(id) && (id !== CLAUDE_TIER_MODELS.deep || (p.id === "claude" && Boolean(p.modelSource))));
+  const { tier, why } = difficultyOf(item, { specialty });
+  const { light, standard, deep } = CLAUDE_TIER_MODELS;
+  const isOpus = seatModel[1] === "opus";
+  const newer = isOpus && (Number(seatModel[2]) > 5 || (Number(seatModel[2]) === 5 && Number(seatModel[3]) >= 6)); // a later Opus stays the top
+  const wants = tier === "deep" ? [newer ? p.model : deep, isOpus ? p.model : standard, standard] : tier === "standard" ? [standard] : [light, standard];
+  const model = wants.find(can) || p.model;
+  const short = model !== wants[0] ? `, ${claudeModelLabel(wants[0])} is not available on this CLI` : "";
+  return { tier, model, override: model === p.model ? "" : model, reason: `${claudeModelLabel(model)}: ${why}${short}` };
+}
 
 /**
  * v2.5.4 (WRK-19): resolve a Queen model id against seat version-gating / suppression (`p.blockedModels`).
@@ -165,7 +245,11 @@ const poolOf = (p) => (p ? p.quotaGroup || p.id : null);
 /** "codex" -> "Codex": short pool name for the reason lines. */
 const poolLabel = (p) => ({ claude: "Claude", codex: "Codex", "agy-3p": "Antigravity (Claude)", "agy-gemini": "Antigravity (Gemini)", local: "local models" })[poolOf(p)] || String(p?.label || p?.id || "this seat");
 /** "Codex CLI · Astra 6.3 · high"; a model other than the seat's own default is named explicitly. */
-const seatLabel = (p, model, effort) => `${model && model !== p.model ? `${p.short || p.id} · ${model}` : p.label || p.id}${effort ? ` · ${effort}` : ""}`;
+const seatLabel = (p, model, effort) => {
+  const own = claudeModelLabel(p.model); const name = p.label || p.id;
+  const swapped = CLAUDE_ID_RE.test(model || "") && own && name.includes(own) ? name.replace(own, claudeModelLabel(model)) : `${p.short || p.id} · ${model}`;
+  return `${model && model !== p.model ? swapped : name}${effort ? ` · ${effort}` : ""}`;
+};
 
 /** Why a seat may not lead right now (null = it may). The 85 % cap is per POOL: every seat sharing the quota counts, for every vendor. */
 function leadBlock(state, p, { capMatters = true } = {}) {
@@ -176,7 +260,6 @@ function leadBlock(state, p, { capMatters = true } = {}) {
   if (p.needsSignIn === true) return "not signed in";
   if (p.needsApiKey === true) return "waiting for an API key";
   if (p.prio === "save") return "on SAVE";
-  if (p.queenOnly) return "reserved for Queen Bee";
   if (p.tier !== "local") {
     const seats = [p, ...sameQuota(state, p, p.quotaGroup)];
     if (seats.some((x) => x.weeklyPct != null && x.weeklyPct >= HARD_CAP)) return `${poolLabel(p)} weekly limit reached`;
@@ -191,11 +274,14 @@ function leadBlock(state, p, { capMatters = true } = {}) {
  * v2.6.0 Studio: the ONE place that decides which seat leads a department.
  *   1. dept.leadSlot / dept.modelPin ({ providerId, model, effort }): the user's pin wins. SAVE, sign-in, "not installed"
  *      and the hard caps still apply; the softer 85 % Lead cap does not (an explicit choice), it is only shown.
- *   2. installed native seats that can review and are not Queen-only, minus SAVE and minus pools at the 85 % Lead cap
- *   3. a different quota pool than the active Queen is PREFERRED (never required)
+ *   2. v2.8.0: the department's specialty (server/specialties.mjs): its preferred seats in order, unless
+ *      state.specialtyRouting is false. A seat on SAVE, at a cap or resting is passed over, never forced.
+ *   3. every installed seat that can review and is not Queen-only, minus SAVE and minus pools at the 85 % Lead cap;
+ *      a different quota pool than the active Queen is PREFERRED (never required). Fable leads by a pin or a specialty only.
  *   4. the user's Model Controls drag order.
- * Tool-less headless Antigravity seats are never picked automatically: they are offered as `suggested*` with a reason
- * and run only once the user pins one. A pin that cannot run falls back to the automatic pick and says so.
+ * Antigravity seats lead like any other once their agy.exe has the read-only plan mode (isPlanModeAgy). Without it they have
+ * no file tools, are never picked automatically and only offered as `suggested*` with a reason until the user pins one.
+ * A pin that cannot run falls back to the automatic pick and says so.
  * Returns { ok, providerId, provider, model, effort, label, reason, suggestedProviderId, suggestedModel, suggestedEffort,
  * suggestedLabel, suggestedReason, skippedNote, poolWarning }. `suggested*` is a 1-click alternative (null = none).
  * Read-only and never gated by protocol; the caller's launch path applies END NOW / WIND DOWN.
@@ -207,20 +293,32 @@ export function pickLead(state, { explain = true, dept = null, queenProviderId =
   const queenSeat = providers[queenProviderId || "fable"] || null;
   const queenPool = poolOf(queenSeat);
   const all = Object.values(providers);
-  const canLead = (p) => !p.queenOnly && (p.capabilities || []).includes("review");
+  const canLead = (p) => (p.capabilities || []).includes("review");
   const native = all.filter((p) => canLead(p) && !isToollessQueenRunner(p));
+  const leaders = [...native, ...all.filter((p) => canLead(p) && isPlanModeAgy(p))];
   const byOrder = (list) => [...list].sort((a, b) => rankIn(st.order, a.id) - rankIn(st.order, b.id));
 
-  const usable = byOrder(native.filter((p) => !leadBlock(st, p)));
-  const other = usable.filter((p) => poolOf(p) !== queenPool);
-  const best = other[0] || usable[0] || null;
+  const usable = byOrder(leaders.filter((p) => !leadBlock(st, p)));
+  const ordinary = usable.filter((p) => !p.queenOnly);
+  const other = ordinary.filter((p) => poolOf(p) !== queenPool);
+  const byQuota = other[0] || ordinary[0] || null;
+  const specialty = st.specialtyRouting === false ? "auto" : effectiveSpecialty(dept);
+  const preferred = specialtySeats(specialty, st.order);
+  const match = preferred.map((id) => usable.find((p) => p.id === id)).find(Boolean) || null;
+  const best = match || byQuota;
   const effortFor = (p) => (dept?.leadEffort || (p.effort === "low" || !p.effort ? "medium" : p.effort));
+  // The Claude model of an automatic Lead: planning counts as hard work, a research department reads. Never for a pin, and
+  // never without a department (a climb's critic keeps its seat's own model).
+  const tierFor = (p) => (dept ? pickClaudeTier(st, p, { taskType: specialty === "research" ? "code" : "plan", effort: dept.leadEffort || undefined }, { specialty }) : null);
+  const modelFor = (p) => tierFor(p)?.model || p.model || "";
   const whyBest = (p) => {
+    if (match && p.id === match.id) return `best match for this department's specialty (${SPECIALTIES[specialty].label})`;
     if (!queenPool || poolOf(p) === queenPool) return `first usable seat in your model order${queenPool ? ` (shares the ${poolLabel(p)} quota with Queen Bee; no other pool is free)` : ""}`;
     return `uses the ${poolLabel(p)} quota, separate from Queen Bee's ${poolLabel(queenSeat)} quota`;
   };
-  const skipped = byOrder(native.filter((p) => p.available !== false && p.enabled !== false)).map((p) => ({ p, why: leadBlock(st, p) })).filter((x) => x.why);
+  const skipped = byOrder(leaders.filter((p) => p.available !== false && p.enabled !== false && (!p.queenOnly || preferred.includes(p.id)))).map((p) => ({ p, why: leadBlock(st, p) })).filter((x) => x.why);
   const blank = { suggestedProviderId: null, suggestedModel: null, suggestedEffort: null, suggestedLabel: null, suggestedReason: null, skippedNote: null, poolWarning: null };
+  // "Use" turns a suggestion into a pin, so it names the seat's own model, never one matched to today's difficulty.
   const suggest = (p, reason) => ({ suggestedProviderId: p.id, suggestedModel: p.model || "", suggestedEffort: effortFor(p), suggestedLabel: seatLabel(p, p.model, effortFor(p)), suggestedReason: reason });
   const poolWarning = (p) => (queenPool && poolOf(p) === queenPool ? `Shares the ${poolLabel(p)} quota with Queen Bee` : null);
   const finish = (r) => (explain ? r : { ok: r.ok, providerId: r.providerId, provider: r.provider, model: r.model, effort: r.effort, label: r.label, reason: r.reason, ...(r.blocked ? { blocked: r.blocked } : {}) });
@@ -237,12 +335,12 @@ export function pickLead(state, { explain = true, dept = null, queenProviderId =
       const model = wanted || p.model || "";
       const effort = pin.effort === null ? null : (typeof pin.effort === "string" && pin.effort ? pin.effort : effortFor(p));
       const soft = leadBlock(st, p);
-      const better = best && best.id !== p.id && (soft || poolWarning(p) || isToollessQueenRunner(p)) ? best : null;
+      const better = best && best.id !== p.id && (soft || poolWarning(p) || (isToollessQueenRunner(p) && !isPlanModeAgy(p))) ? best : null;
       return finish({
-        ok: true, providerId: p.id, provider: p, model, effort, label: seatLabel(p, model, effort), pinned: true,
+        ok: true, providerId: p.id, provider: p, model, effort, label: seatLabel(p, model, effort), pinned: true, modelPinned: Boolean(wanted),
         reason: "pinned by you for this department", ...blank, ...(better ? suggest(better, whyBest(better)) : {}),
         skippedNote: soft ? `Pinned seat is running low: ${soft}` : null,
-        poolWarning: isToollessQueenRunner(p) ? "Headless Antigravity leads without direct file tools" : poolWarning(p),
+        poolWarning: isToollessQueenRunner(p) && !isPlanModeAgy(p) ? "Headless Antigravity leads without direct file tools" : poolWarning(p),
       });
     }
     pinNote = `Your pinned Lead ${p ? p.label || p.id : pin.providerId} was skipped: ${why}`;
@@ -250,20 +348,24 @@ export function pickLead(state, { explain = true, dept = null, queenProviderId =
 
   // The seat the user would have got (first in drag order) and why it was passed over; one line, never a silent swap.
   // Also named: a seat of another pool that would have been preferred over sharing the Queen's quota.
-  const passed = best ? skipped.filter((x) => rankIn(st.order, x.p.id) < rankIn(st.order, best.id) || (poolOf(best) === queenPool && poolOf(x.p) !== queenPool)) : skipped;
+  // v2.8.0: with a specialty that is every better-suited seat that was not free.
+  const better = match ? preferred.slice(0, preferred.indexOf(match.id)) : preferred;
+  const passed = match ? skipped.filter((x) => better.includes(x.p.id)) : best ? skipped.filter((x) => better.includes(x.p.id) || rankIn(st.order, x.p.id) < rankIn(st.order, best.id) || (poolOf(best) === queenPool && poolOf(x.p) !== queenPool)) : skipped;
   const skippedNote = [pinNote, ...passed.filter((x) => x.p.id !== pin?.providerId).map((x) => `${x.p.label || x.p.id} skipped: ${x.why}`)].filter(Boolean).join(" · ") || null;
   if (best) {
-    const effort = effortFor(best);
+    const effort = effortFor(best); const tier = tierFor(best);
     // Drag order's first choice when only the pool preference moved us off it: offered as a visible 1-click alternative.
-    const first = usable[0].id !== best.id ? usable[0] : null;
+    // A specialty match that shares the Queen's quota offers the seat with its own quota the same way.
+    const first = !match && ordinary[0].id !== best.id ? ordinary[0] : null;
+    const apart = match && poolWarning(match) ? other.find((p) => p.id !== match.id) : null;
     return finish({
-      ok: true, providerId: best.id, provider: best, model: best.model || "", effort, label: seatLabel(best, best.model, effort), pinned: false,
-      reason: whyBest(best), ...blank, ...(first ? suggest(first, `first in your model order, but it shares the ${poolLabel(first)} quota with Queen Bee`) : {}),
+      ok: true, providerId: best.id, provider: best, model: modelFor(best), effort, label: seatLabel(best, modelFor(best), effort), pinned: false, tier,
+      reason: `${whyBest(best)}${tier ? ` · ${tier.reason}` : ""}`, ...blank, ...(first ? suggest(first, `first in your model order, but it shares the ${poolLabel(first)} quota with Queen Bee`) : apart ? suggest(apart, `uses the ${poolLabel(apart)} quota, separate from Queen Bee's ${poolLabel(queenSeat)} quota`) : {}),
       skippedNote, poolWarning: poolWarning(best),
     });
   }
 
-  const agy = byOrder(all.filter((p) => canLead(p) && isToollessQueenRunner(p) && !leadBlock(st, p)))[0] || null;
+  const agy = byOrder(all.filter((p) => canLead(p) && isToollessQueenRunner(p) && !isPlanModeAgy(p) && !leadBlock(st, p)))[0] || null;
   return finish({
     ok: false, providerId: null, provider: null, model: null, effort: null, label: null, pinned: false, blocked: "exhausted",
     reason: "no Lead seat is free right now", ...blank,
@@ -496,7 +598,8 @@ export function isExhausted(p, role, state = {}) {
   if (p.weeklyPct != null && p.weeklyPct >= HARD_CAP) return true;
   const workerRole = role === "worker";
   if (p.fiveHPct != null) {
-    const cap = p.quotaGroup === "claude" && workerRole && !p.queenOnly ? CLAUDE_WORKER_5H_CAP : HARD_CAP;
+    // v2.8.0: a Fable bee is a worker like any other, so it stops at the same reserve (the Queen herself runs as "head")
+    const cap = p.quotaGroup === "claude" && workerRole ? CLAUDE_WORKER_5H_CAP : HARD_CAP;
     if (p.fiveHPct >= cap) return true;
   }
   if (p.quotaGroup === "claude") {
@@ -563,6 +666,28 @@ function eligible(p) {
   return p && p.available !== false && p.enabled !== false && p.needsApiKey !== true && p.needsSignIn !== true;
 }
 
+/** v2.8.0: why an automatic pick may not use this seat for a worker right now (null = it may). One short phrase. */
+export function workerSeatBlock(p, state) {
+  if (!p) return "not configured";
+  if (!eligible(p)) return "unavailable";
+  if (p.prio === "save") return "on SAVE";
+  return isExhausted(p, "worker", state) ? "at its cap" : null;
+}
+
+/**
+ * v2.8.0: the department's preferred seats, in the specialty's order, among the seats that can do this task. Same SAVE, cap
+ * and concurrency rules as every other pick (pickFrom); null = none is free, the caller falls back to the user's order.
+ */
+function pickSpecialtySeat(state, capable, specialty, taskType, opts) {
+  const seats = state.specialtyRouting === false || !isSpecialty(specialty) ? [] : specialtySeats(specialty, state.order);
+  if (!seats.length) return null;
+  const able = capable.filter((p) => seats.includes(p.id));
+  const r = pickFrom({ ...state, order: seats }, able, "worker", specialty, opts);
+  if (!r) return null;
+  const passed = seats.slice(0, seats.indexOf(r.providerId)).filter((id) => able.some((p) => p.id === id)).map((id) => [id, workerSeatBlock(state.providers[id], state)]).filter(([, why]) => why && !["not configured", "unavailable"].includes(why));
+  return { ...r, specialty, reason: `${SPECIALTIES[specialty].label} specialty -> ${r.providerId}${passed.length ? ` (${passed.map(([id, why]) => `${id} ${why}`).join(", ")})` : ""} for ${taskType}` };
+}
+
 function pickFrom(state, list, role, why, opts = {}) {
   const ranked = rankCandidates(state, list.filter(eligible), role, opts);
   for (const r of ranked) {
@@ -581,8 +706,9 @@ function pickFrom(state, list, role, why, opts = {}) {
  * eligible seat in the user's Model Controls drag order — no local / budget tier cascade, no pace-line demotion.
  * opts.loop / opts.isLoop: a genuine automated multi-step / rework loop; with safety.preferSafePoolsForLoops (and no
  *   API-key mode) consumer claude.exe is ranked after the other eligible seats of its pace group. Nothing else moves.
+ * opts.specialty (v2.8.0): a Studio department's specialty. Its preferred capable seats are tried first, then the drag order.
  */
-export function pickForTask(taskType, state, { manual = null, exclude = [], loop = false, isLoop = false, queenSlot = null } = {}) {
+export function pickForTask(taskType, state, { manual = null, exclude = [], loop = false, isLoop = false, queenSlot = null, specialty = null } = {}) {
   loop = loop || isLoop;
   const providers = state.providers || {};
   const skip = new Set(exclude);
@@ -627,23 +753,26 @@ export function pickForTask(taskType, state, { manual = null, exclude = [], loop
   const gate = protocolAllowsStart(state.protocol, state.activeCount || 0, { maxWorkers });
   if (!gate.ok) return { ok: false, providerId: null, reason: gate.reason, blocked: "protocol" };
 
+  // A queenOnly seat (Fable) is never picked for a bee here, not even by a specialty: only a task that names it gets it
+  // (Queen or Lead dispatch with `provider: "fable"`, `/f`).
   const workers = all.filter((p) => !p.queenOnly);
+  const special = (capable) => pickSpecialtySeat(state, capable, specialty, taskType || "code", { loop });
   const o = { loop };
   if (Object.hasOwn(SPECIALIZED_TASKS, taskType)) {
     const allowedIds = SPECIALIZED_TASKS[taskType];
     const capable = workers.filter((p) => (p.capabilities || []).includes(taskType) || allowedIds.includes(p.id));
-    const r = pickFrom(state, capable, "worker", `${taskType} -> capability match`, o);
+    const r = special(capable) || pickFrom(state, capable, "worker", `${taskType} -> capability match`, o);
     return r || { ok: false, providerId: null, reason: `no eligible ${taskType} provider (capable seats are SAVE, capped or missing — refusing to fall back to a plain coding seat)`, blocked: "capability" };
   }
   if (CHEAP_TASKS.has(taskType)) {
     const capable = workers.filter((p) => (p.capabilities || []).includes(taskType));
-    const r = pickFrom(state, capable, "worker", `${taskType} -> drag order`, o);
-    return r ? { ...r, tier: r.provider?.tier } : { ok: false, providerId: null, reason: `no eligible provider for ${taskType}`, blocked: "exhausted" };
+    const r = special(capable) || pickFrom(state, capable, "worker", `${taskType} -> drag order`, o);
+    return r || { ok: false, providerId: null, reason: `no eligible provider for ${taskType}`, blocked: "exhausted" };
   }
 
   const kind = CODE_TASKS.has(taskType) ? taskType : "code";
   const coders = workers.filter((p) => (p.capabilities || []).includes(kind) || (p.capabilities || []).includes("code"));
-  const r = pickFrom(state, coders, "worker", `${kind} -> drag order`, o);
+  const r = special(coders) || pickFrom(state, coders, "worker", `${kind} -> drag order`, o);
   return r || { ok: false, providerId: null, reason: `no eligible worker for ${kind} (all SAVE, capped or missing)`, blocked: "exhausted" };
 }
 

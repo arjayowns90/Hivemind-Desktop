@@ -1512,6 +1512,10 @@ function freshState() {
       workTimers: normalizeWorkTimers(null),
       // v1.2.30: Queen Bee quota protection - bulky reads / audits go to a cheap read-only Scout bee first
       autoDelegateReads: true,
+      // v2.8.0: match the Claude model to the task (Sonnet 5.5 / Opus 5.5 / Opus 5.6), and try the seats that suit a Studio
+      // department's specialty before the user's own model order
+      smartModelTiering: true,
+      specialtyRouting: true,
       // v1.2.32 Queen speed: routine turns run on the Fast Coordinator slot (taskModels.coordinator); OFF = Deep Queen always
       fastCoordinatorEnabled: true,
       taskModels: normalizeTaskModels(null),
@@ -1956,6 +1960,7 @@ export class StateStore {
     this.state.settings.workTimers = migrateWorkTimers(this.state.settings.workTimers); // v1.2.29 (corruption-safe) + v2.2.2 neutral Stop default
     this.state.settings.quickLaunch = normalizeQuickLaunch(this.state.settings.quickLaunch); // v1.2.34 (corruption-safe)
     if (typeof this.state.settings.autoDelegateReads !== "boolean") this.state.settings.autoDelegateReads = true; // v1.2.30
+    for (const k of ["smartModelTiering", "specialtyRouting"]) if (typeof this.state.settings[k] !== "boolean") this.state.settings[k] = true; // v2.8.0
     if (typeof this.state.settings.fastCoordinatorEnabled !== "boolean") this.state.settings.fastCoordinatorEnabled = true; // v1.2.32
     // v2.5.4: preserve a v2.5.3 custom-wizard non-Claude Queen (which stored fable: "save" + chosen Queen first in order)
     // when upgrading from a state file that predates settings.taskModels.queen.
@@ -2625,6 +2630,7 @@ export class StateStore {
     if ("planLabels" in patch) ui.planLabels = normalizePlanLabels(patch.planLabels, { strict: true });
     // v1.2.30: Queen Bee quota protection toggle + per-task routing slots (merged per slot; { scout: null } resets it)
     if ("autoDelegateReads" in patch) { if (typeof patch.autoDelegateReads !== "boolean") throw new Error("autoDelegateReads must be true or false"); ui.autoDelegateReads = patch.autoDelegateReads; }
+    for (const k of ["smartModelTiering", "specialtyRouting"]) if (k in patch) { if (typeof patch[k] !== "boolean") throw new Error(`${k} must be true or false`); ui[k] = patch[k]; } // v2.8.0
     if ("fastCoordinatorEnabled" in patch) { if (typeof patch.fastCoordinatorEnabled !== "boolean") throw new Error("fastCoordinatorEnabled must be true or false"); ui.fastCoordinatorEnabled = patch.fastCoordinatorEnabled; }
     if ("taskModels" in patch) ui.taskModels = normalizeTaskModels(patch.taskModels, { strict: true, base: this.state.settings.taskModels });
     // Offline spelling auto-correct toggle + personal dictionary (full replace or server-side add/remove merge)

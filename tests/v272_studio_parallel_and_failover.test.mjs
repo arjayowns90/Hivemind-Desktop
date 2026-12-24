@@ -93,7 +93,7 @@ const script = ({ to = ["UI"], plans = {}, worker = null, quota = () => false, o
 async function makeHive({ run, workspace = "isolated_worktrees", protocol = "full_tilt", slots = 6, depts = ["UI", "Core"], router = {}, orchOptions = {} }) {
   const dataDir = tmp("data"); const dir = await makeRepo();
   const store = new StateStore({ dataDir, swarmStatePath: path.join(dataDir, "swarm.json"), storage: "sqlite" });
-  store.setProtocol(protocol); store.updateSettings({ safety: { maxParallelWorkers: slots } });
+  store.setProtocol(protocol); store.updateSettings({ safety: { maxParallelWorkers: slots }, specialtyRouting: false }); // these tests are about the quota order; tests/v280_* covers specialties
   const project = store.addProject({ name: "Demo", path: dir }); store.updateProject(project.id, { studio: { enabled: true, workspace } });
   const thread = store.addThread({ title: "Chat", projectId: project.id });
   const runners = fakeRunners(run); const worktrees = createWorktreeManager({ dataDir }); let orch = null;

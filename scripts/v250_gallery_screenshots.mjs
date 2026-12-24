@@ -1,4 +1,4 @@
-// Full-window (1440x900) GitHub visual gallery screenshots for Hivemind Desktop v2.5.0+ (13..36).
+// Full-window (1440x900) GitHub visual gallery screenshots for Hivemind Desktop v2.5.0+ (13..38).
 // 100% SYNTHETIC data in a throwaway Public temp directory, strict DOM privacy scan before every capture.
 // Usage: node scripts/v250_gallery_screenshots.mjs [--only-studio | --only-wizard] [output-folder] [browser-executable]
 import fs from "node:fs";
@@ -166,7 +166,7 @@ process.on("exit", killBrowserSync);
 
 try {
   const tmpRoot = isWin && process.env.PUBLIC && fs.existsSync(process.env.PUBLIC) ? process.env.PUBLIC : os.tmpdir();
-  demo = await startDemo({ port: 0, tmpRoot, names: { user: "Demo", projects: ["acme-web-app", "billing-service"] }, serverOptions: { requireAuth: true, runners: { ...runners, startRun: artStartRun } } });
+  demo = await startDemo({ port: 0, tmpRoot, claudeVersion: "2.1.400", names: { user: "Demo", projects: ["acme-web-app", "billing-service"] }, serverOptions: { requireAuth: true, runners: { ...runners, startRun: artStartRun } } });
   demoBaseDir = path.dirname(demo.dataDir);
   seedSyntheticStore(demo.homeDir, demo.dataDir, demo.projectDir);
   const token = demo.app.accessToken;
@@ -441,6 +441,13 @@ try {
   await waitFor("!!document.querySelector('#modalBack:not([hidden]) .modal.hs-setup')", 6000);
   await sleep(500);
   await shot("33-studio-setup.png");
+
+  // 37. NEW v2.8: Studio Setup — the Specialty of a department (UI & HUD), with the Lead it leads to
+  await evaluate(`[...document.querySelectorAll('.hs-setup [data-dept-row]')].find((r) => r.textContent.includes("UI & HUD"))?.click(); true`);
+  await waitFor(`document.querySelector('.hs-setup [data-dept-field="name"]')?.value === "UI & HUD"`, 6000);
+  await evaluate(`document.querySelector('.hs-setup [data-dept-field="specialty"]').closest("label").scrollIntoView({ block: "center" }); true`);
+  await sleep(400);
+  await shot("37-studio-specialty.png");
   await evaluate(`document.querySelector('#modalBack [data-setup-close], #modalBack [data-x]')?.click(); true`);
   await sleep(250);
 
@@ -449,6 +456,13 @@ try {
   await waitFor("!!document.querySelector('#view-board [data-council-tally]')", 6000);
   await sleep(450);
   await shot("34-studio-council.png");
+
+  // 38. NEW v2.8: Settings › Routing — match models to the work
+  await openSettings("routing", "!!document.querySelector('[data-model-matching]')");
+  await evaluate(`document.querySelector('[data-model-matching]').scrollIntoView({ block: "start" }); true`);
+  await sleep(400);
+  await shot("38-model-matching.png");
+  await closeSettings();
 
   // 17. Refreshed Studio › Graph view
   await evaluate(`document.querySelector('[data-studio-bar] button[data-studio-sub="graph"]')?.click(); true`);

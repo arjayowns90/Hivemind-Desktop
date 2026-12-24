@@ -673,11 +673,15 @@ export const AGY_READONLY_SETTINGS = JSON.stringify({ permissions: { allow: ["gi
  * v2.4.1 (WRK-17): stdin uses agy's official `--input-format stream-json` (one NDJSON user event, `agyStdinLine()`).
  * The old `--input-format text` scanner cut stdin near ~64 KB, which forced the tiny 48 KB prompt cap; stream-json
  * takes 90+ KB prompts whole (verified live), so `CLI_PROMPT_MAX_BYTES.agy` is 256 KB.
+ * v2.8.0: a read-only run also gets `--mode plan`: agy itself then refuses every file write while its read tools work
+ * inside the workspace (verified live on agy 1.6.3). Only `planMode: true` (this agy.exe positively has the mode) adds it: an
+ * older build exits on the unknown value, so "no" and "unknown" both keep exactly the arguments the run had before.
  */
-export function buildAgyArgs({ model, effort, readOnly, resume, addDirs = [] } = {}) {
+export function buildAgyArgs({ model, effort, readOnly, resume, addDirs = [], planMode = false } = {}) {
   const r = resolveAgyModel(model, effort);
   const a = ["--input-format", "stream-json", "--output-format", "stream-json", "--model", r.model, ...(r.effort ? ["--effort", r.effort] : [])];
   if (resume) a.push("--conversation", resume);
+  if (readOnly && planMode === true) a.push("--mode", "plan");
   if (readOnly) a.push("--settings", AGY_READONLY_SETTINGS); else a.push("--dangerously-skip-permissions");
   for (const d of addDirs) if (d && fs.existsSync(d)) a.push("--add-dir", d);
   return a;
@@ -797,7 +801,7 @@ export function buildRunInvocation({ provider, fullPrompt = "", model = "", effo
     case "claude": args = buildClaudeArgs({ model, effort, readOnly, resume, addDirs, web: web === true }); parserKind = "claude"; // v1.2.14: web = WebSearch + WebFetch for a read-only run
       if (noSubagents || readOnlyDirs.length) args = buildClaudeArgs({ model, effort, readOnly, resume, addDirs, web: true === web, noSubagents, readOnlyDirs }); // v2.6.0 Studio seats only
       break;
-    case "agy": args = buildAgyArgs({ model, effort, readOnly, resume, addDirs }); stdinText = agyStdinLine(text); parserKind = "agy"; break; // v2.4.1: prompt over stdin as one stream-json user event
+    case "agy": args = buildAgyArgs({ model, effort, readOnly, resume, addDirs, planMode: provider.agyPlanMode }); stdinText = agyStdinLine(text); parserKind = "agy"; break; // v2.4.1: prompt over stdin as one stream-json user event
     case "codex": args = buildCodexArgs({ model, effort, readOnly, resume, cwd, disableFeatures }); parserKind = "codex"; break;
     case "qwen": args = buildQwenArgs({ model, readOnly }); break;
     case "copilot": args = buildCopilotArgs({ prompt: text, model, readOnly, promptFile: fileIfLong() }); stdinText = null; break;

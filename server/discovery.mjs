@@ -15,6 +15,8 @@ const CHEAP_CAPS = ["read_heavy", "web_research", "summarize", "boilerplate"];
 const CODE_CAPS = ["code", "fix", "build", "test"];
 
 /**
+ * v2.8.0 `queenOnly` (Fable): never reached by drag order alone. It works as a bee when the Queen or a Lead names it, when a
+ * department's specialty prefers it, or as a Lead; `readOnly` is only its default as Queen / Direct seat, a bee follows its task.
  * Provider catalog. A provider is a routable "seat": one CLI (or local server) + one default model.
  * Several providers may share one CLI binary (e.g. claude CLI powers both `fable` and `claude`).
  */
@@ -757,7 +759,7 @@ export function buildProviders({ clis = {}, local = {}, localModel = "", env = p
  * hasStoredKey: boolean only (Hivemind's key store has an OpenAI / Anthropic key) - never the key itself.
  * v1.2.22: telemetry (last usage snapshot, for the sign-in fallback) + authFailedClis (CLIs that hit an auth error).
  */
-export async function discoverAll({ overrides = {}, localEndpoints = [], localModel = "", env = process.env, platform = process.platform, home = os.homedir(), verify = false, timeoutMs = 800, fetchImpl, skipPath = false, skipLocal = false, hasStoredKey = false, exists = isFile, telemetry = null, authFailedClis = null, hmdPort = process.env.HIVEMIND_PORT, extraExec = null } = {}) {
+export async function discoverAll({ overrides = {}, localEndpoints = [], localModel = "", env = process.env, platform = process.platform, home = os.homedir(), verify = false, timeoutMs = 800, fetchImpl, skipPath = false, skipLocal = false, hasStoredKey = false, exists = isFile, telemetry = null, authFailedClis = null, hmdPort = process.env.HIVEMIND_PORT, extraExec = null, agyExec = null } = {}) {
   const clis = discoverClis({ overrides, env, platform, home, skipPath });
   if (verify) {
     const verified = await Promise.all(Object.values(clis).map((c) => verifyCli(c)));
@@ -765,10 +767,48 @@ export async function discoverAll({ overrides = {}, localEndpoints = [], localMo
   }
   const local = skipLocal ? {} : await probeLocalServers({ endpoints: localEndpoints, timeoutMs, fetchImpl, hmdPort });
   const providers = buildProviders({ clis, local, localModel, env, platform, home, hasStoredKey: hasStoredKey === true, exists, telemetry, authFailedClis });
+  // v2.8.0: only a positive answer makes agy seats full Department Leads (router.isPlanModeAgy)
+  if ((verify || agyExec) && clis.agy?.found && clis.agy.path) {
+    const planMode = await probeAgyPlanMode(clis.agy.path, agyExec ? { execImpl: agyExec } : {});
+    if (planMode !== null) for (const p of Object.values(providers)) if (p?.runner === "agy") p.agyPlanMode = planMode;
+  }
   // v2.4 Wave C2: Cursor CLI / Grok Build — real PATH + install-folder probe, hidden --version only when installed
   const extraClis = await discoverExtraClis({ overrides, env, platform, home, skipPath, ...(extraExec ? { execImpl: extraExec } : {}) });
   Object.assign(providers, buildExtraProviders(extraClis, { env, home, platform, exists }));
   return { at: Date.now(), clis, local, providers, extraClis };
+}
+
+const agyPlanCache = new Map(); // binPath|mtime -> true | false (an update changes the file, so it is asked again)
+/** A failed probe is not asked again this long: longer than the discovery refresh, so a hanging agy.exe stalls it only rarely. */
+export const AGY_PLAN_RETRY_MS = 15 * 60_000;
+const agyPlanMisses = new Map(); // binPath|mtime -> when the probe failed
+/** "plan" as one listed value: `(accept-edits, auto, plan)`, `<auto|plan>`, `one of: auto or "plan"`; never as a word of a sentence. */
+const PLAN_VALUE_RE = /(?:[([{<|,:=/]|\bor)\s*["'`]?plan["'`]?\s*(?:[)\]}>|,/.;]|$)/m;
+/** v2.8.0: does this `agy --help` text offer `--mode plan`? true | false | null (not a readable help text). Pure. */
+export function parseAgyPlanMode(helpText) {
+  const s = String(helpText || "").slice(0, 128 * 1024);
+  if (!/--model\b/.test(s)) return null;
+  // only the help entry of --mode itself: its line plus wrapped lines, up to the next flag or an empty line
+  const lines = s.split(/\r?\n/);
+  const at = lines.findIndex((l) => /^\s*(?:-\w,?\s+)?--mode(?![\w-])/.test(l));
+  if (at < 0) return false;
+  const rest = lines.slice(at + 1); const end = rest.findIndex((l) => !l.trim() || /^\s*-{1,2}\w/.test(l));
+  return PLAN_VALUE_RE.test([lines[at], ...rest.slice(0, end < 0 ? rest.length : end)].map((l) => l.trim()).join(" "));
+}
+/**
+ * v2.8.0: can this agy.exe run read-only with `--mode plan`? Asks its own hidden `--help` once per installed build.
+ * null = unknown (the probe failed): treated like "no" everywhere, and asked again after AGY_PLAN_RETRY_MS.
+ */
+export async function probeAgyPlanMode(binPath, { execImpl = execHiddenAsync, timeoutMs = 6000, now = Date.now } = {}) {
+  let key = String(binPath || "");
+  if (!key) return null;
+  try { key += `|${fs.statSync(binPath).mtimeMs}`; } catch { /* a command on PATH */ }
+  if (agyPlanCache.has(key)) return agyPlanCache.get(key);
+  if (agyPlanMisses.has(key) && now() - agyPlanMisses.get(key) < AGY_PLAN_RETRY_MS) return null;
+  let found = null;
+  try { const r = await execImpl(binPath, ["--help"], { timeout: timeoutMs, windowsHide: true }); found = parseAgyPlanMode(`${r?.stdout || ""}\n${r?.stderr || ""}`); } catch { found = null; }
+  if (found === null) agyPlanMisses.set(key, now()); else { agyPlanCache.set(key, found); agyPlanMisses.delete(key); }
+  return found;
 }
 
 /**

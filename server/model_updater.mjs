@@ -523,19 +523,26 @@ export function applyModelOverlay(providers, overlay, { pins = null, cliVersions
     }
     const cliKey = seatToCli(id);
     const cliVer = cliVersions && typeof cliVersions === "object" ? cliVersions[cliKey] || null : null;
-    const suppressedSet = new Set(
-      (Array.isArray(suppressed) ? suppressed : [])
+    const suppressedList = Array.isArray(suppressed) ? suppressed : [];
+    const suppressedSet = new Set([
+      // v2.8.0: the app keeps "<seat>:<model>" or a bare "<model>" (every seat); before, only the object form was read here
+      ...suppressedList.filter((s) => typeof s === "string").map((s) => (s.startsWith(`${id}:`) ? s.slice(id.length + 1) : s)),
+      ...suppressedList
         .filter((s) => s && (s.seat === id || s.cli === cliKey) && (!s.until || s.until > now))
-        .map((s) => s.model)
-    );
+        .map((s) => s.model),
+    ]);
     const blocked = [];
     for (const entry of catalog[id === "fable" ? "claude" : id] || []) {
       if (!entry?.id) continue;
       const versionTooOld = Boolean(entry.minCliVersion) && (!cliVer || compareSemver(cliVer, entry.minCliVersion) < 0);
       if (versionTooOld || suppressedSet.has(entry.id)) blocked.push(entry.id);
     }
+    // v2.8.0: built-in models a fresh `agy models` listing does not have. The automatic model choice (router.pickClaudeTier)
+    // never asks for them; explicit picks keep their own checks.
+    const agyEv = overlay?.evidence?.agy;
+    const unlisted = cliKey === "agy" && agyFresh(agyEv, now) ? [...builtinIds(id)].filter((m) => m && !agyListsModel(agyEv, m)) : [];
     const resolution = { source: modelSource, family: r.family, pinned: Boolean(pin), ...(r.pinUnavailable ? { pinUnavailable: true } : {}), ...(r.upgradeAvailable ? { upgradeAvailable: { ...r.upgradeAvailable } } : {}) };
-    out[id] = { ...p, extraModels: Object.freeze(extra), model, label, modelSource, modelResolution: Object.freeze(resolution), ...(blocked.length ? { blockedModels: Object.freeze(blocked) } : {}) };
+    out[id] = { ...p, extraModels: Object.freeze(extra), model, label, modelSource, modelResolution: Object.freeze(resolution), ...(blocked.length ? { blockedModels: Object.freeze(blocked) } : {}), ...(unlisted.length ? { unlistedModels: Object.freeze(unlisted) } : {}) };
   }
   return out;
 }

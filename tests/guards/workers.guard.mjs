@@ -186,6 +186,7 @@ export async function run(ctx) {
   const run = stripJsComments(ctx.text("server/runners.mjs") || "");
   const argsFn = fnBody(run, /export function buildAgyArgs\(/);
   if (!/"--input-format", "stream-json", "--output-format", "stream-json"/.test(argsFn) || /"--input-format", "text"/.test(run)) agy.push("server/runners.mjs: buildAgyArgs() must use --input-format stream-json (never text)");
+  if (!/if \(readOnly && planMode === true\) a\.push\("--mode", "plan"\);/.test(argsFn) || !/planMode: provider\.agyPlanMode \}\)/.test(run)) agy.push("server/runners.mjs: a read-only agy run must pass --mode plan only when this agy.exe positively has it (unknown = the old arguments); a writable run never does");
   if (!/JSON\.stringify\(\{ event: "user", message: \{ role: "user", content: String\(prompt \?\? ""\) \} \}\) \+ "\\n"/.test(fnBody(run, /export function agyStdinLine\(/))) agy.push("server/runners.mjs: agyStdinLine() must write ONE NDJSON user event line");
   if (!/case "agy": args = buildAgyArgs\([^)]*\); stdinText = agyStdinLine\(text\);/.test(run)) agy.push("server/runners.mjs: the agy run must send its prompt as agyStdinLine(text)");
   const cm = stripJsComments(ctx.text("server/context_meter.mjs") || "");

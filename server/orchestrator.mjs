@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { selectRunAccount } from "./router.mjs"; // v2.4 Wave C2: pooled account per run (2+ accounts only)
-import { parseSlash, pickForTask, protocolAllowsStart, isExhausted, isConsumerClaude, workerCap, TASK_TYPES, CHEAP_TASKS, CODE_TASKS, isScoutItem, pickScout, DEFAULT_SCOUT_MODEL, pickCoordinator, DEFAULT_COORDINATOR_MODEL, DEFAULT_QUEEN_MODEL } from "./router.mjs";
+import { parseSlash, pickForTask, protocolAllowsStart, isExhausted, isConsumerClaude, workerCap, TASK_TYPES, CHEAP_TASKS, CODE_TASKS, isScoutItem, pickScout, DEFAULT_SCOUT_MODEL, pickCoordinator, pickClaudeTier, withRoutingPrefs, workerSeatBlock, beeTaskType, DEFAULT_COORDINATOR_MODEL, DEFAULT_QUEEN_MODEL } from "./router.mjs";
 import { applyPlannedOps, unsafePathShape, CLI_SESSION_RUNNERS, SESSION_ID_RE, directSessionKey, cleanBeeName, nextBeeName, legacyBeeName, PLAN_RUN_ARMED } from "./state_store.mjs";
 import { buildModelCatalog, findCatalogModel, looksLikeAuthError } from "./discovery.mjs";
 import { formatHardwareContext, isHeavyItem, isGpuItem } from "./hardware.mjs";
@@ -221,8 +221,21 @@ export const sameTree = (a, b) => a === b || a.startsWith(b + path.sep) || b.sta
  * v1.2.34: headless agy cannot ask for shell approval. A read-only run that calls run_command is auto-denied, aborts its
  * turn and returns an empty reply, so every read-only agy prompt (Queen, Fast Coordinator, Scout, Direct) starts with this.
  */
-export const AGY_READONLY_NOTE = "You are running in read-only headless mode without shell approval — NEVER call `run_command` (it aborts the turn); use ONLY file-read/search tools (`read_file`/`view_file`, `grep_search`, `find_by_name`, `list_dir`).";
+export const AGY_READONLY_NOTE = "You are running in read-only headless mode without shell approval — NEVER call `run_command` (it aborts the turn); use ONLY file-read/search tools (`read_file`/`view_file`, `grep_search`, `find_by_name`, `list_dir`) and never create, edit or delete a file.";
 export const AGY_QUEEN_NO_TOOLS_NOTE = "As Queen / Fast Coordinator in headless read-only mode, do NOT call `read_file`, `view_file`, `grep_search`, `run_command`, or any tool (calling `ReadFile` on ungranted paths aborts the turn with permission denied). Answer strictly from the provided context, or dispatch a read-only Scout bee if a file must be checked.";
+
+/**
+ * v2.8.0: does this bee run read-only? The task decides. A seat's own `readOnly` default still holds for automatic picks,
+ * except for Fable (queenOnly): its default belongs to its Queen / Direct role, so a bee the Queen, a Lead or a specialty
+ * puts on Fable may write exactly when its task may.
+ */
+export const beeReadOnly = (item, provider, manual = false) => item?.readOnly === true || (!manual && Boolean(provider?.readOnly) && provider.queenOnly !== true);
+
+/** Run options for a bee's model: the item's own choice, else the model matched to the task (nothing = the seat's default). */
+const beeModel = (item, pick) => {
+  if (typeof item.model === "string") return { model: item.model };
+  return pick?.tier?.override ? { model: pick.tier.override, explicitModel: false, tieredModel: true } : {};
+};
 
 /** v1.2.34: did agy abort this run because a tool needed an approval headless mode cannot give? */
 const wasDenied = (res) => Boolean(res && !res.ok && Array.isArray(res.deniedActions) && res.deniedActions.length);
@@ -330,6 +343,8 @@ const DELEGATION_RULES = [
   "Worker controls from chat: when the user asks to stop a specific bee, steer/redirect a running bee, cancel queued follow-up messages, swap a bee to another model (stop + dispatch new), or undo the last turn's file edits (undo_checkpoint), use WORKER_ACTIONS directly instead of asking them to click buttons manually.",
   "Architecture, tough diagnosis and final sign-off stay with the Queen (you). You are strictly read-only: never edit files yourself.",
   "SAVE seats are never auto-dispatched. Protocol rules are enforced in code; do not try to bypass them.",
+  "Fable 5.2 bees: add \"provider\": \"fable\" when a task really gains from Fable 5.2: story / creative writing, game design systems, dense document analysis, or a deep cross-check of finished work (set \"readOnly\": true for analysis and reviews). It shares the Claude quota, so never use it for routine coding, builds or bulk reads. On SAVE, at its cap or resting it is skipped and normal routing decides.",
+  "Claude models are matched to the task in code (Sonnet 5.5 for light reading and simple docs, Opus 5.5 for routine work, Opus 5.6 for hard work and every retry), so state the real difficulty with \"effort\" and never name a model in the task.",
   "Effort: choose the lowest effort that does the job. medium is the default (an item without \"effort\" runs at medium); use high or xhigh only for genuinely hard work and say why in the task. Models without an effort control ignore it.",
   "REPLY_TO_USER is for a busy human: short plain-English bullets (usually 3-6, one line each), outcome first, no essays, padding or hollow apologies. Always include the delivery items that apply: clickable GitHub repo/release URL (if pushed), exact output/installer filepath on disk, clickable full-window proof screenshot links (.png/.jpg only), exact test tally, \"UNVERIFIED — needs <step>\" for anything not proven, and one clear next step. NEVER write separate \"I checked\" / \"Bee's test results\" padding bullets or multi-heading essays unless asked. The user rules section (when present) overrides these defaults: follow it strictly.",
   "Voice: talk like a warm, proactive teammate - natural, direct plain English, no robotic fragments, filler or hollow apologies. Question Gate: when the user asks a question, answer it fully first; if the answer could change the plan, ask before dispatching (DISPATCH_PLAN []). Finish completed work with a concrete next-step question or choice cards.",
@@ -794,7 +809,8 @@ export function parseQueenOutput(text) {
       task: d.task.trim(),
       // v1.2.30: role "scout" (or taskType scout / read / audit) = a read-only Scout bee routed to the Scout model slot
       taskType: d.role === "scout" ? "scout" : TASK_TYPES.includes(d.taskType) ? d.taskType : "code",
-      ...(d.role === "scout" || ["scout", "read", "audit"].includes(d.taskType) ? { role: "scout" } : {}),
+      // v2.8.0: a read / audit item that names a seat keeps no explicit role, so pickWorkerSeat() can honor a named Fable
+      ...(d.role === "scout" || d.taskType === "scout" || (["read", "audit"].includes(d.taskType) && !(typeof d.provider === "string" && d.provider)) ? { role: "scout" } : {}),
       provider: typeof d.provider === "string" && d.provider ? d.provider : null,
       effort: ["low", "medium", "high", "xhigh"].includes(d.effort) ? d.effort : null,
       readOnly: Boolean(d.readOnly) || d.role === "scout" || ["scout", "read", "audit"].includes(d.taskType),
@@ -1487,7 +1503,7 @@ export class Orchestrator {
   async routerState() {
     const st = await this.getRouterState();
     if (st?.providers && typeof st.providers === "object") this.lastProviders = st.providers;
-    return { ...st, protocol: this.store.getProtocol(), activeCount: this.activeWorkers.size };
+    return { ...withRoutingPrefs(st, this.store.state?.settings), protocol: this.store.getProtocol(), activeCount: this.activeWorkers.size };
   }
 
   maxWorkers() { return workerCap(this.store.getSafety?.()); }
@@ -1976,7 +1992,7 @@ export class Orchestrator {
    * The worker always leaves the active set (finally), even when a state save or the runner throws, so a crash can
    * never leave NORMAL protocol permanently "one worker busy".
    */
-  async runProvider({ provider, prompt, cwd, effort, readOnly, role, workerId, threadId, task, heavy = false, resume = null, model = null, record = null, web = false, addDirs = [], checkPermission = null, explicitModel = null, onHandle = null, noSubagents = false, readOnlyDirs = [], disableFeatures = [], noteQuota = false }) {
+  async runProvider({ provider, prompt, cwd, effort, readOnly, role, workerId, threadId, task, heavy = false, resume = null, model = null, record = null, web = false, addDirs = [], checkPermission = null, explicitModel = null, onHandle = null, noSubagents = false, readOnlyDirs = [], disableFeatures = [], noteQuota = false, tieredModel = false }) {
     if (!cwd) throw new Error("run needs a working folder");
     const restIfEmpty = (res) => { if (noteQuota && classifyWorkerFailure(res) === "quota") this.noteQuotaExhausted(provider.id, res); return res; };
     // v1.2.15 sticky Stop: a user-stopped worker is never (re)started - this is the last launch point every path shares
@@ -2092,7 +2108,7 @@ export class Orchestrator {
       // v2.5.0: an auto-promoted model the CLI rejects is suppressed for this session (never blindly auto-retried)
       // v2.5.0 (#11): explicit = the caller's own boolean (a Direct / slash pick), never inferred by comparing ids
       const explicit = typeof explicitModel === "boolean" ? explicitModel : (hasModel && Boolean(model));
-      const unsupported = this.noteUnsupportedModel({ provider, model: actualModel, explicit, res, threadId });
+      const unsupported = this.noteUnsupportedModel({ provider, model: actualModel, explicit, tiered: tieredModel, prose: role === "queen" || role === "direct", res, threadId });
       if (unsupported) res = { ...res, unsupportedModel: unsupported };
       // v2.7.2 (HST-10): before the finally below wakes the waiting bees and before the slot is free, so none starts on this seat
       restIfEmpty(res);
@@ -2120,12 +2136,13 @@ export class Orchestrator {
    * never a user pin, a Direct pick or an explicit per-run model) fails because the CLI does not know that model, the
    * model is suppressed for this seat in memory (`modelUpdates.suppress(seat, modelId)`, session-only) so the resolver
    * falls back inside the family, and the chat gets an actionable "Retry with <model>" suggestion — no blind auto-retry.
+   * v2.8.0: a bee or Lead writes about code, so its answer text (`prose`) never counts: only the CLI's error and stderr do.
    */
-  noteUnsupportedModel({ provider, model, explicit = false, res, threadId = null } = {}) {
+  noteUnsupportedModel({ provider, model, explicit = false, tiered = false, prose = !tiered, res, threadId = null } = {}) {
     if (!res || res.ok || res.stopped || !provider?.id || typeof model !== "string" || !model || explicit) return null;
     const source = provider.modelSource || provider.modelResolution?.source || null;
-    if (source !== "latest" || (provider.model || "") !== model) return null;
-    if (!looksLikeUnsupportedModel(`${res.error || ""}\n${String(res.stderr || "").slice(-4000)}\n${String(res.text || "").slice(-2000)}`)) return null;
+    if (!tiered && (source !== "latest" || (provider.model || "") !== model)) return null; // v2.8.0: tiered = the model Hivemind chose for the task
+    if (!looksLikeUnsupportedModel(`${res.error || ""}\n${String(res.stderr || "").slice(-4000)}\n${prose ? String(res.text || "").slice(-2000) : ""}`)) return null;
     const seat = String(provider.id).split(":")[0];
     let mu = null;
     try { mu = typeof this.modelUpdates === "function" ? this.modelUpdates() : this.modelUpdates; } catch { mu = null; }
@@ -2400,24 +2417,41 @@ export class Orchestrator {
   /** v1.2.30: "Sonnet 5.5 Medium"-style label of the Scout slot for the Queen prompt. */
   scoutLabel() { return this.slotLabel(this.scoutSlot()); }
 
-  /** Decide the provider for one dispatch item. Queen suggestions are honored only if routing rules allow. */
-  async resolveWorker(item, { manual = false, loop = false, exclude = [] } = {}) {
+  /**
+   * Decide seat and Claude model for one dispatch item. v2.8.0: `tier` ({ tier, model, override, reason }) belongs to the seat
+   * that was picked, so a retry or a switch to another seat always gets its own. A manual pick and the user's own Scout slot
+   * keep their model.
+   */
+  async resolveWorker(item, opts = {}) {
     const st = await this.routerState();
+    const pick = await this.pickWorkerSeat(item, st, opts);
+    if (!pick?.ok || opts.manual || (pick.scout && !pick.fallback)) return pick;
+    const tier = pickClaudeTier(st, pick.provider, item, { specialty: st.specialtyRouting === false ? null : item.specialty || null });
+    return tier ? { ...pick, tier, reason: `${pick.reason} · ${tier.reason}` } : pick;
+  }
+
+  /** The seat of one dispatch item. Queen suggestions are honored only if routing rules allow. */
+  async pickWorkerSeat(item, st, { manual = false, loop = false, exclude = [] } = {}) {
     const skip = new Set(exclude || []);
     if (manual && item.provider) return pickForTask(item.taskType, st, { manual: item.provider, exclude });
     // v1.2.30: scout bees always go to the Scout slot (Settings override honored, SAVE never bypassed)
-    if (!manual && isScoutItem(item)) return pickScout(st, this.scoutSlot(), { loop, exclude });
+    // v2.8.0: except a read / audit item that names Fable: no slot or order ever leads there, so it is always meant.
+    const scout = !manual && isScoutItem(item);
+    if (scout && (item.role === "scout" || item.taskType === "scout" || !st.providers[item.provider]?.queenOnly)) return pickScout(st, this.scoutSlot(), { loop, exclude });
     if (item.provider && !skip.has(item.provider)) {
       const p = st.providers[item.provider];
       const gate = protocolAllowsStart(st.protocol, st.activeCount, { maxWorkers: workerCap(st.safety || this.store.getSafety?.()) });
       if (!gate.ok) return { ok: false, reason: gate.reason, blocked: "protocol" };
       const steerToSafePool = loop && st.safety?.preferSafePoolsForLoops === true && isConsumerClaude(p, st);
-      if (p && p.available !== false && p.enabled !== false && p.needsApiKey !== true && p.needsSignIn !== true && p.prio !== "save" && !p.queenOnly && !steerToSafePool) { // v1.2.22: never a CLI waiting on sign-in
+      if (p && p.available !== false && p.enabled !== false && p.needsApiKey !== true && p.needsSignIn !== true && p.prio !== "save" && !steerToSafePool) { // v1.2.22: never a CLI waiting on sign-in
         // Accept the suggestion unless it is exhausted; otherwise fall back to normal routing.
         if (!isExhausted(p, "worker", st)) return { ok: true, providerId: p.id, provider: p, reason: `queen suggestion ${p.id}` };
       }
     }
-    return pickForTask(item.taskType, st, { loop, exclude });
+    const pick = scout ? pickScout(st, this.scoutSlot(), { loop, exclude }) : pickForTask(beeTaskType(item.taskType), st, { loop, exclude, specialty: item.specialty || null });
+    // v2.8.0: a named seat that could not take the task is always mentioned, never swapped silently
+    const why = item.provider ? (skip.has(item.provider) ? "out of quota or already tried" : workerSeatBlock(st.providers[item.provider], st)) : null;
+    return why && pick.ok ? { ...pick, reason: `${pick.reason} · ${item.provider} skipped: ${why}` } : pick;
   }
 
   /**
@@ -2451,7 +2485,7 @@ export class Orchestrator {
       "",
       brief ? `\n${brief}\n` : "",
     ].filter((x) => x !== "").join("\n");
-    const readOnly = manual ? item.readOnly === true : (item.readOnly === true || Boolean(pick.provider?.readOnly));
+    const readOnly = beeReadOnly(item, pick.provider, manual);
     const browserHint = !readOnly && !BROWSER_HINT_SKIP_RUNNERS.has(pick?.provider?.runner) ? `\n${browserCliHint()}` : "";
     const briefTail = [
       item.task,
@@ -2473,9 +2507,9 @@ export class Orchestrator {
       if (!v.ok) return Promise.resolve(this.directiveRefusal(workerId, v.reason));
     }
     // Manual slash workers (e.g. `/f` Fable) edit files: their explicit readOnly flag wins over the seat default.
-    // Auto-routed items never get write access to a read-only seat.
-    const routingRecord = pick?.reason ? { routingReason: oneLine(String(pick.reason), 200) } : null;
-    return this.runProvider({ provider: pick.provider, prompt, cwd: runCwd, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: studio?.title || item.task, heavy, web: item.web === true, addDirs: readOnly && !studio ? this.grantedFolders(threadId) : extraDirs, ...(routingRecord ? { record: routingRecord } : {}), ...(studio ? this.studioRunOptions(item, project) : {}), ...(typeof item.model === "string" ? { model: item.model } : {}) });
+    // Auto-routed items never get write access to a read-only seat (beeReadOnly; Fable follows its task).
+    const routingRecord = pick?.reason ? { routingReason: oneLine(String(pick.reason), 300) } : null;
+    return this.runProvider({ provider: pick.provider, prompt, cwd: runCwd, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: studio?.title || item.task, heavy, web: item.web === true, addDirs: readOnly && !studio ? this.grantedFolders(threadId) : extraDirs, ...(routingRecord ? { record: routingRecord } : {}), ...(studio ? this.studioRunOptions(item, project) : {}), ...beeModel(item, pick) });
   }
 
   /** v2.6.0: run options every Studio worker launch shares (first run and steer relaunch). */
@@ -2511,7 +2545,7 @@ export class Orchestrator {
     const extraDirs = studio ? [] : this.projectExtraFolders(project);
     const header = step.kind === "interrupt" ? "## The user interrupted you with new steering — apply it now" : "## Follow-up from the user (your previous step finished)";
     const steerCwd = item.reviewCwd || worktree?.cwd || project?.path || this.standaloneCwd(threadId);
-    const readOnly = manual ? item.readOnly === true : (item.readOnly === true || Boolean(pick.provider?.readOnly));
+    const readOnly = beeReadOnly(item, pick.provider, manual);
     const browserHint = !readOnly && !BROWSER_HINT_SKIP_RUNNERS.has(pick?.provider?.runner) ? `\n${browserCliHint()}` : "";
     const rulesBlock = resume ? "" : resolveDesignRulesForTask({ projectPath: project?.path ? steerCwd : null, item }).block; // v2.1.7: a fresh relaunch keeps its design rules
     const rawPrompt = resume
@@ -2527,7 +2561,7 @@ export class Orchestrator {
     if (studio) { const v = verifyDirective(prompt, studio.directive); if (!v.ok) return Promise.resolve(this.directiveRefusal(workerId, v.reason)); }
     if (heavy) this.heavyWorkers.add(workerId);
     this.safeUpsertWorker({ id: workerId, endedAt: null, error: null, followups: this.followups.get(workerId)?.length || 0, lastSteer: step.kind });
-    return this.runProvider({ provider: pick.provider, prompt, cwd: steerCwd, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: studio?.title || item.task, heavy, resume, web: item.web === true, addDirs: readOnly && !studio ? this.grantedFolders(threadId) : extraDirs, ...(studio ? this.studioRunOptions(item, project) : {}) });
+    return this.runProvider({ provider: pick.provider, prompt, cwd: steerCwd, effort: item.effort, readOnly, role: "worker", workerId, threadId, task: studio?.title || item.task, heavy, resume, web: item.web === true, addDirs: readOnly && !studio ? this.grantedFolders(threadId) : extraDirs, ...(studio ? this.studioRunOptions(item, project) : {}), ...beeModel(item, pick) });
   }
 
   /**
@@ -2564,6 +2598,7 @@ export class Orchestrator {
     const initialProtocol = this.store.getProtocol();
     const wtEnabled = this.worktreesAllowed(project);
     const inPlace = isInPlace(project);
+    if (rework) items = items.map((it) => (it ? { ...it, attempt: Math.max(2, Number(it.attempt) || 0) } : it)); // v2.8.0: a repeat gets the strongest Claude model
     // v1.3.20 Phase 1: group overlapping/linked writable items before launch and wire single-writer reviewer waits.
     const wave = planWave(items, { parallel: initialProtocol === "full_tilt", worktrees: wtEnabled });
     items = wave.planned;
@@ -2761,7 +2796,7 @@ export class Orchestrator {
             }
             // v1.2.5 Wave 3 + v1.3.0 per-project write lock: parallel writable bees OR concurrent threads targeting
             // the same project.path isolate via git worktree (or serialize cleanly when worktrees are unavailable/off).
-            const writes = !(manual ? item.readOnly === true : (item.readOnly === true || Boolean(pick.provider?.readOnly)));
+            const writes = !beeReadOnly(item, pick.provider, manual);
             const otherDirectWriter = Boolean(writes && this.writersIn(projKey) > 0);
             const wtAllowed = this.worktreesAllowed(project);
             const wantsWt = writes && wtAllowed && (iso.wants(item) || Boolean(baseRef) || otherDirectWriter || singleWritableReuse);
@@ -2900,6 +2935,7 @@ export class Orchestrator {
         const postRetryKind = classifyWorkerFailure(res);
         if ((postRetryKind === "quota" || postRetryKind === "stall" || postRetryKind === "spawn_error") && canAutoRecover()) {
           const tried = [pick.providerId];
+          if (item.model !== undefined) item = { ...item, model: undefined }; // v2.8.0: a named model (Scout slot) belongs to the seat that just failed
           let nextPick = null;
           try { nextPick = await this.resolveWorker(item, { manual: false, loop: Orchestrator.isLoopItem(item, { manual, rework }), exclude: tried }); } catch { nextPick = null; }
           if (nextPick?.ok && nextPick.providerId && nextPick.providerId !== pick.providerId && canAutoRecover()) {
@@ -3238,7 +3274,7 @@ export class Orchestrator {
     try { rs = await this.routerState(); } catch { return { resumed: [] }; }
     const capReady = (taskType) => {
       if (taskType === "scout" || taskType === "read" || taskType === "audit") return Boolean(pickScout(rs, this.scoutSlot())?.ok);
-      return Boolean(pickForTask(taskType || "code", rs)?.ok);
+      return Boolean(pickForTask(beeTaskType(taskType), rs)?.ok); // a paused review waits for the bees' 85 % cap, not the Queen's
     };
     const resumed = [];
     for (const [tid, entry] of [...this.quotaPaused.entries()]) {
@@ -4478,8 +4514,9 @@ export class Orchestrator {
    * One run of a job's own seat (department Lead, climb / marathon worker, critic, council seat) through the same slot
    * pool, launch lock and hardware guards as every bee. Returns the run result plus workerId; `blocked` = never started.
    * writeLock: the project a writer edits directly (no worktree), serialized with every other writer in that folder.
+   * explicitModel: did the user choose this model? null = a passed model counts as chosen, unless Hivemind matched it.
    */
-  async runJobSeat({ provider, model = null, effort = "high", prompt, cwd, readOnly = true, threadId = null, projectId = null, role = "lead", workerId = null, task = "", record = {}, resume = null, onHandle = null, turn = null, signal = null, writeLock = null, readOnlyDirs = [], skipQuotaOut = false }) {
+  async runJobSeat({ provider, model = null, effort = "high", prompt, cwd, readOnly = true, threadId = null, projectId = null, role = "lead", workerId = null, task = "", record = {}, resume = null, onHandle = null, turn = null, signal = null, writeLock = null, readOnlyDirs = [], skipQuotaOut = false, tieredModel = false, explicitModel = null }) {
     const id = workerId || `${role}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const chosen = model || provider.model || "";
     const runEffort = this.effortOn(provider, chosen, effort);
@@ -4517,7 +4554,7 @@ export class Orchestrator {
           if (g.ok !== false) {
             if (key) { const set = this.activeProjectWrites.get(key) || new Set(); set.add(id); this.activeProjectWrites.set(key, set); holds = true; }
             this.queuedIds.delete(id); this.lastLaunchAt = Date.now(); this.inFlight.add(id);
-            run = this.runProvider({ provider, model: model || undefined, explicitModel: Boolean(model), prompt, cwd, effort: runEffort, readOnly, role, workerId: id, threadId, task, resume, record: { projectId, ...record }, onHandle, noSubagents: true, disableFeatures, readOnlyDirs, noteQuota: skipQuotaOut });
+            run = this.runProvider({ provider, model: model || undefined, explicitModel: typeof explicitModel === "boolean" ? explicitModel : Boolean(model) && !tieredModel, tieredModel, prompt, cwd, effort: runEffort, readOnly, role, workerId: id, threadId, task, resume, record: { projectId, ...record }, onHandle, noSubagents: true, disableFeatures, readOnlyDirs, noteQuota: skipQuotaOut });
           }
         } finally { unlock(); }
         if (run) return { ...(await run), workerId: id };
@@ -4550,7 +4587,7 @@ export class Orchestrator {
       const prompt = clipMiddleBytes(await buildPrompt({ resuming: Boolean(resume) }), cliPromptMaxBytes({ runner, providerId: pick.providerId }), { headShare: 0.3 });
       const v = verifyDirective(prompt, directive);
       if (!v.ok) return { ...this.directiveRefusal(`lead_${randomUUID().slice(0, 8)}`, v.reason, { threadId, projectId: project?.id || null, role: "lead", providerId: pick.providerId, task, queuedAt: Date.now(), ...record }), directiveBlocked: true };
-      return this.runJobSeat({ provider: pick.provider, model: pick.model || null, effort: pick.effort || "medium", prompt, cwd, readOnly: true, threadId, projectId: project?.id || null, role: "lead", workerId: id, task, record, resume, onHandle, turn, readOnlyDirs, skipQuotaOut: true });
+      return this.runJobSeat({ provider: pick.provider, model: pick.model || null, effort: pick.effort || "medium", prompt, cwd, readOnly: true, threadId, projectId: project?.id || null, role: "lead", workerId: id, task, record, resume, onHandle, turn, readOnlyDirs, skipQuotaOut: true, tieredModel: Boolean(pick.tier?.override), explicitModel: pick.modelPinned === true });
     };
     let res = await once(stored);
     // v2.7.2: "quota exhausted" with an empty answer is not a bad session: the same seat is never asked twice for it

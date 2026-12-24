@@ -42,7 +42,7 @@ const COLS = Object.freeze({
   studio_departments: {
     projectId: ["project_id"], name: ["name"], icon: ["icon"], scope: ["scope"], owns: ["owns_json", "json"], threadId: ["thread_id"],
     modelPin: ["lead_slot_json", "json"], memoryMode: ["memory_mode"], climbMode: ["climb_mode"], pinned: ["pinned", "bool"],
-    sort: ["sort", "int"], archivedAt: ["archived_at", "int"], updatedAt: ["updated_at", "int"],
+    sort: ["sort", "int"], archivedAt: ["archived_at", "int"], updatedAt: ["updated_at", "int"], specialty: ["specialty"],
   },
   studio_memory: {
     deptId: ["dept_id"], kind: ["kind"], text: ["text"], paths: ["paths_json", "json"], source: ["source"], pinned: ["pinned", "bool"],
@@ -152,7 +152,7 @@ export function createStudioStore(db, { dataDir = null, now = Date.now, exists =
     return { errors: v.errors.filter((e) => e.deptId === dept.id), owns: v.departments.at(-1).owns };
   }
 
-  function createDepartment({ projectId, id = newId("dept"), name, icon = "🐝", scope = "", owns = [], threadId = null, modelPin = null, memoryMode = "inherit", climbMode = "inherit", pinned = false, sort, archived = false } = {}, { sharedPaths = [] } = {}) {
+  function createDepartment({ projectId, id = newId("dept"), name, icon = "🐝", scope = "", owns = [], threadId = null, modelPin = null, memoryMode = "inherit", climbMode = "inherit", specialty = null, pinned = false, sort, archived = false } = {}, { sharedPaths = [] } = {}) {
     if (!projectId) return err("project_required");
     const cleanName = String(name ?? "").trim();
     if (!cleanName) return err("name_required");
@@ -161,7 +161,7 @@ export function createStudioStore(db, { dataDir = null, now = Date.now, exists =
     if (check.errors.length) return err("ownership_conflict", { errors: check.errors });
     const at = now();
     const order = sort ?? Number(q("SELECT COALESCE(MAX(sort), -1) + 1 AS n FROM studio_departments WHERE project_id = ?").get(String(projectId)).n);
-    insert("studio_departments", { id, projectId, name: cleanName, icon, scope, owns: check.owns, threadId, modelPin, memoryMode, climbMode, pinned, sort: order, archivedAt: archived ? at : null, updatedAt: at });
+    insert("studio_departments", { id, projectId, name: cleanName, icon, scope, owns: check.owns, threadId, modelPin, memoryMode, climbMode, specialty, pinned, sort: order, archivedAt: archived ? at : null, updatedAt: at });
     return { ok: true, department: getDepartment(id) };
   }
 
@@ -317,7 +317,7 @@ export function createStudioStore(db, { dataDir = null, now = Date.now, exists =
       return inTransaction(db, () => {
         const keep = parent.owns.filter((o) => !chosen.some((c) => fold(c) === fold(o)));
         touch("studio_departments", id, { owns: keep });
-        const made = createDepartment({ projectId: parent.projectId, name, icon: icon || parent.icon, scope: scope ?? "", owns: chosen, modelPin: parent.modelPin, memoryMode: parent.memoryMode, climbMode: parent.climbMode }, { sharedPaths });
+        const made = createDepartment({ projectId: parent.projectId, name, icon: icon || parent.icon, scope: scope ?? "", owns: chosen, modelPin: parent.modelPin, memoryMode: parent.memoryMode, climbMode: parent.climbMode, specialty: parent.specialty }, { sharedPaths });
         if (!made.ok) { failed = made; throw new Error(made.error); }
         const child = made.department;
         const from = `split:${parent.name} (${id})`;

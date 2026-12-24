@@ -94,7 +94,7 @@ export const DEFAULT_DEMO_NAMES = Object.freeze({ user: "Alex", projects: Object
  * data folder; default os.tmpdir()), names ({ user, projects: [main, ...others] }).
  * Returns { app, url, dataDir, homeDir, projectDir, projectId, threadId, close }.
  */
-export async function startDemo({ port = 0, metricsOptions = {}, serverOptions = {}, tmpRoot = os.tmpdir(), names = DEFAULT_DEMO_NAMES } = {}) {
+export async function startDemo({ port = 0, metricsOptions = {}, serverOptions = {}, tmpRoot = os.tmpdir(), names = DEFAULT_DEMO_NAMES, claudeVersion = "" } = {}) {
   const N = { ...DEFAULT_DEMO_NAMES, ...names };
   const [mainName, ...otherNames] = N.projects?.length ? N.projects : DEFAULT_DEMO_NAMES.projects;
   // v1.2.26: projects live NEXT TO the data folder (a project inside Hivemind's own dataDir is refused by the store)
@@ -119,7 +119,7 @@ export async function startDemo({ port = 0, metricsOptions = {}, serverOptions =
   const app = await startServer({
     port, dataDir, swarmStatePath: path.join(dataDir, "shared-swarm.json"),
     runners: { ...runners, startRun: demoStartRun },
-    discover: async () => ({ at: Date.now(), clis: { claude: { cli: "claude", found: true, path: "demo" }, codex: { cli: "codex", found: true, path: "demo" }, agy: { cli: "agy", found: true, path: "demo" }, qwen: { cli: "qwen", found: true, path: "demo" }, copilot: { cli: "copilot", found: false } }, local: { ollama: { reachable: true, models: PROVIDERS.ollama.models } }, providers: PROVIDERS }),
+    discover: async () => ({ at: Date.now(), clis: { claude: { cli: "claude", found: true, path: "demo", ...(claudeVersion ? { version: claudeVersion } : {}) }, codex: { cli: "codex", found: true, path: "demo" }, agy: { cli: "agy", found: true, path: "demo" }, qwen: { cli: "qwen", found: true, path: "demo" }, copilot: { cli: "copilot", found: false } }, local: { ollama: { reachable: true, models: PROVIDERS.ollama.models } }, providers: PROVIDERS }),
     agyRunner: async () => agy,
     telemetryPaths: { claudeRl: path.join(dataDir, "rl-claude.json"), fableRl: path.join(dataDir, "rl-fable.json"), codexRl: path.join(dataDir, "rl-codex.json"), codexSessions: path.join(dataDir, "no-sessions"), ownClaudeRl: path.join(dataDir, "own-claude.json"), ownFableRl: path.join(dataDir, "own-fable.json"), browserUsage: path.join(dataDir, "browser-usage.json") },
     metricsOptions,

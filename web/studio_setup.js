@@ -63,6 +63,12 @@ export function leadOptionsHtml(catalog, slot, autoLabel = "") {
   return `<option value=""${cur ? "" : " selected"}>Auto${autoLabel ? `: ${esc(autoLabel)}` : ""}</option>${found ? "" : `<option value="${esc(cur)}" selected>${esc(slot.model || slot.providerId)}</option>`}${groups}`;
 }
 
+/** v2.8.0 Specialty choices. "" = not set: the department's name decides (the server tells which one that is). */
+export function specialtyOptionsHtml(specialties, d = {}) {
+  const list = arr(specialties); const cur = d.specialty || ""; const auto = cur || d.draft ? "" : list.find((x) => x.id === d.effectiveSpecialty)?.label || "";
+  return `<option value=""${cur ? "" : " selected"}>From the name${auto ? `: ${esc(auto)}` : ""}</option>${cur && !list.some((x) => x.id === cur) ? `<option value="${esc(cur)}" selected>${esc(cur)}</option>` : ""}${list.map((x) => `<option value="${esc(x.id)}"${x.id === cur ? " selected" : ""}>${esc(x.label)}</option>`).join("")}`;
+}
+
 /** Searchable in-page icon picker; any emoji typed or pasted into the box can be used as well. */
 export function iconPickerHtml({ icons = [], query = "", current = "" } = {}) {
   const q = String(query || "").trim(); const lower = q.toLowerCase(); const all = [...new Set([...arr(icons), ...ICON_WORDS.keys()])];
@@ -92,9 +98,9 @@ export function presetPreviewHtml({ presetId, presets, addons = [], departments 
     + `<button type="button" class="btn sm primary" data-preset-apply${n && !busy ? "" : " disabled"}>${n ? `Add ${n} ${n === 1 ? "department" : "departments"}` : "Pick at least one"}</button></div>`;
 }
 
-export function deptEditorHtml(d, { catalog = [], icons = [], studio = {}, warnings = [], ui = {}, others = [], first = false, last = false } = {}) {
+export function deptEditorHtml(d, { catalog = [], icons = [], specialties = [], studio = {}, warnings = [], ui = {}, others = [], first = false, last = false } = {}) {
   if (!d) return `<div class="hs-empty"><b>Pick a department</b><span>Choose one on the left, or add a new one.</span></div>`;
-  const slot = slotOf(d); const s = d.leadSuggestion || null; const alt = suggestedSlot(s); const isNew = String(d.id).startsWith("new:"); const owns = arr(d.owns); const archived = Boolean(d.archivedAt); const panel = ui.panel || null;
+  const slot = slotOf(d); const s = d.leadStale ? null : d.leadSuggestion || null; /* the preview was made for the old specialty */ const alt = suggestedSlot(s); const isNew = String(d.id).startsWith("new:"); const owns = arr(d.owns); const archived = Boolean(d.archivedAt); const panel = ui.panel || null;
   const same = alt && slot && alt.providerId === slot.providerId && (alt.model || "") === (slot.model || "");
   const mode = (key, value, projectOn) => `<select data-dept-field="${key}" data-keep="${key}">${[["inherit", `Inherit (${projectOn ? "on" : "off"})`], ["on", "On"], ["off", "Off"]].map(([v, l]) => `<option value="${v}"${(value || "inherit") === v ? " selected" : ""}>${l}</option>`).join("")}</select>`;
   const mine = warnings.filter((w) => w.ids.includes(d.id));
@@ -113,7 +119,8 @@ export function deptEditorHtml(d, { catalog = [], icons = [], studio = {}, warni
   return `<div class="hs-ed" data-dept-editor="${esc(d.id)}"><div class="hs-ed-top"><button type="button" class="hs-iconbtn" data-icon-toggle aria-expanded="${Boolean(ui.iconOpen)}" aria-label="Change icon">${esc(d.icon || "🐝")}</button><label class="field grow">Name<input type="text" data-dept-field="name" data-keep="name" maxlength="80" value="${esc(d.name)}" placeholder="e.g. Weather &amp; Atmosphere"></label></div>${ui.iconOpen ? iconPickerHtml({ icons, query: ui.iconQuery, current: d.icon }) : ""}`
     + `<label class="field">What it is responsible for<textarea data-dept-field="scope" data-keep="scope" rows="2" maxlength="2000">${esc(d.scope || "")}</textarea></label>`
     + `<div class="hs-lbl">Owned folders</div><div class="hs-chips">${owns.length ? chips(owns, "data-own-remove") : `<span class="muted">None yet. A department can only change files in its own folders.</span>`}</div><div class="hs-addrow"><input type="text" data-own-text data-keep="own-text" value="${esc(ui.ownText || "")}" placeholder="Source/Weather" aria-label="Add an owned folder"><button type="button" class="btn sm" data-own-add>Add folder</button></div>${ui.ownError ? `<div class="hs-err">${esc(ui.ownError)}</div>` : ""}${mine.map((w) => `<div class="${w.level === "error" ? "hs-err" : "hs-note"}" data-overlap="${w.level}">${esc(w.text)}</div>`).join("")}`
-    + `<div class="hs-row2"><label class="field">Lead<select data-dept-lead data-keep="lead">${leadOptionsHtml(catalog, slot, slot ? "" : s?.label || "")}</select></label><label class="field">Effort<select data-dept-effort data-keep="effort"${slot?.providerId ? "" : " disabled"}>${EFFORTS.map(([v, l]) => `<option value="${v}"${(slot?.effort || "") === v ? " selected" : ""}>${l}</option>`).join("")}</select></label></div>${s?.reason ? `<div class="hs-note">${esc(s.reason)}</div>` : ""}${s?.skippedNote ? `<div class="hs-note">${esc(s.skippedNote)}</div>` : ""}${alt && !same ? `<div class="hs-sugg" data-lead-suggestion><span>Suggested: <b>${esc(s.suggestedLabel || alt.model || alt.providerId)}</b>${s.suggestedReason ? ` <small>${esc(s.suggestedReason)}</small>` : ""}</span><button type="button" class="btn sm" data-lead-use>Use</button></div>` : ""}`
+    + `<label class="field">Specialty<select data-dept-field="specialty" data-keep="specialty">${specialtyOptionsHtml(specialties, d)}</select><small>${esc(arr(specialties).find((x) => x.id === (d.specialty || (d.draft ? "" : d.effectiveSpecialty)))?.hint || "Decides which models are tried first")}. Models on SAVE or out of quota are skipped, and a Lead you pick below always wins.</small></label>`
+    + `<div class="hs-row2"><label class="field">Lead<select data-dept-lead data-keep="lead">${leadOptionsHtml(catalog, slot, slot ? "" : s?.label || "")}</select></label><label class="field">Effort<select data-dept-effort data-keep="effort"${slot?.providerId ? "" : " disabled"}>${EFFORTS.map(([v, l]) => `<option value="${v}"${(slot?.effort || "") === v ? " selected" : ""}>${l}</option>`).join("")}</select></label></div>${d.leadStale && !slot ? `<div class="hs-note" data-lead-stale>The automatic Lead for this specialty is shown after you save.</div>` : ""}${s?.reason ? `<div class="hs-note">${esc(s.reason)}</div>` : ""}${s?.skippedNote ? `<div class="hs-note">${esc(s.skippedNote)}</div>` : ""}${alt && !same ? `<div class="hs-sugg" data-lead-suggestion><span>Suggested: <b>${esc(s.suggestedLabel || alt.model || alt.providerId)}</b>${s.suggestedReason ? ` <small>${esc(s.suggestedReason)}</small>` : ""}</span><button type="button" class="btn sm" data-lead-use>Use</button></div>` : ""}`
     + `<div class="hs-row2"><label class="field">Memory${mode("memoryMode", d.memoryMode, studio.memoryEnabled !== false)}</label><label class="field">🍯 Honey Climb${mode("climbMode", d.climbMode, Boolean(studio.honeyClimbEnabled))}</label></div><label class="hs-pick"><input type="checkbox" data-dept-field="pinned"${d.pinned ? " checked" : ""}> Keep near the top of the Bees panel</label>${ui.errors?.[d.id] ? `<div class="hs-err">${esc(ui.errors[d.id])}</div>` : ""}`
     + `<div class="hs-acts wrap">${isNew ? `<button type="button" class="btn sm danger" data-new-discard>Remove draft</button>` : `<button type="button" class="btn sm" data-move="-1" aria-label="Move up"${first ? " disabled" : ""}>↑</button><button type="button" class="btn sm" data-move="1" aria-label="Move down"${last ? " disabled" : ""}>↓</button><button type="button" class="btn sm" data-duplicate>Duplicate</button><button type="button" class="btn sm" data-panel="split">Split…</button><button type="button" class="btn sm" data-panel="merge"${others.length ? "" : " disabled"}>Merge…</button><button type="button" class="btn sm" data-archive>${archived ? "Bring back" : "Archive"}</button><button type="button" class="btn sm danger" data-panel="delete">Delete…</button>`}</div>${sub}</div>`;
 }
@@ -134,7 +141,7 @@ export function studioSetupHtml(m = {}) {
     + `<div class="hs-dhead"><h4>Departments (${live.length})</h4><span class="hs-bar-sp"></span>${old.length ? `<button type="button" class="hs-link" data-archived-toggle aria-pressed="${Boolean(m.showArchived)}">${m.showArchived ? "Hide" : "Show"} archived (${old.length})</button>` : ""}<button type="button" class="btn sm" data-dept-add>+ Add Department</button></div>`
     + (live.length > SOFT_HINT_ABOVE && !m.hintDismissed ? `<div class="hs-hint" data-soft-hint><span>${live.length} departments is fine. If the Queen starts picking the wrong one, merging a few small ones helps.</span><button type="button" data-hint-dismiss aria-label="Dismiss">×</button></div>` : "")
     + `<div class="hs-md"><div class="hs-list">${list.length > DEPT_SEARCH_MIN || m.query ? `<input type="search" data-dept-query data-keep="dept-query" value="${esc(m.query || "")}" placeholder="Search departments…" aria-label="Search departments" autocomplete="off" spellcheck="false">` : ""}<div class="hs-rows" data-keep-scroll="depts" role="group" aria-label="Departments">${shown.map((d) => `<button type="button" class="hs-row${d.id === m.selected ? " on" : ""}${d.archivedAt ? " old" : ""}" data-dept-row="${esc(d.id)}" aria-pressed="${d.id === m.selected}"><span aria-hidden="true">${esc(d.icon || "🐝")}</span><span class="t"><b>${esc(d.name || "New department")}</b><small>${d.archivedAt ? "Archived" : arr(d.owns).length ? esc(d.owns.join(", ")) : "No folders yet"}</small></span>${bad.has(d.id) || ui.errors?.[d.id] ? `<i class="hs-dot bad" data-tip="Needs a fix"></i>` : d.draft ? `<i class="hs-dot warn" data-tip="Not saved yet"></i>` : ""}</button>`).join("") || `<div class="muted hs-none">${m.loading ? "Loading…" : m.query ? "Nothing matches." : "No departments yet. Pick a preset or add one."}</div>`}</div></div>`
-    + `<div class="hs-detail">${deptEditorHtml(sel, { catalog: m.catalog, icons: m.icons, studio, warnings, ui, others: live.filter((d) => d.id !== sel?.id && !String(d.id).startsWith("new:")), first: idx <= 0, last: idx === live.length - 1 })}</div></div></div>`
+    + `<div class="hs-detail">${deptEditorHtml(sel, { catalog: m.catalog, icons: m.icons, specialties: m.specialties, studio, warnings, ui, others: live.filter((d) => d.id !== sel?.id && !String(d.id).startsWith("new:")), first: idx <= 0, last: idx === live.length - 1 })}</div></div></div>`
     + `<footer class="hs-sfoot"><span class="muted">Hard limits: ${LAUNCH_LIMIT_TEXT} · 85% Lead cap · ${ws ? "1 writer per project" : "1 writer per worktree"}</span><span class="hs-bar-sp"></span>${ui.message ? `<span class="hs-bad" role="alert">${esc(ui.message)}</span>` : ""}<button type="button" class="btn" data-setup-close>Cancel</button><button type="button" class="btn primary" data-setup-save${ui.busy ? " disabled" : ""}>${ui.busy ? "Working…" : `Save Studio${nums ? ` (${nums})` : ""}`}</button></footer>`;
 }
 
@@ -155,7 +162,7 @@ export function askMidJob(modal, { overlay = false, what = "Studio" } = {}) {
   });
 }
 
-const EDITABLE = ["name", "icon", "scope", "owns", "leadSlot", "memoryMode", "climbMode", "pinned"];
+const EDITABLE = ["name", "icon", "scope", "owns", "specialty", "leadSlot", "memoryMode", "climbMode", "pinned"];
 /**
  * deps: { modal, confirmBox, toast, api, apiPatch, apiDelete, storage, getCatalog(), getContext() -> { projectId, projectName,
  * studio, summary }, isJobLive(), onSaved(projectId) }. -> { open({ deptId, add }), isOpen }
@@ -169,16 +176,16 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
     if (session) { if (session.live()) { session.focus(deptId, add); return true; } session.end(); }
     const pid = c.projectId; const P = encodeURIComponent(pid); let server = arr(c.summary?.departments); let base = { ...(c.studio || {}) };
     const cfg = {}; const drafts = new Map(); let news = []; let seq = 0; let closed = false;
-    const m = { projectName: c.projectName, presets: {}, addons: [], icons: [], catalog: getCatalog(), selected: deptId, query: "", presetKeys: new Set(), previewOpen: false, presetId: null, scan: null, loading: true, showArchived: false, ui: { errors: {} }, hintDismissed: false };
+    const m = { projectName: c.projectName, presets: {}, addons: [], icons: [], specialties: [], catalog: getCatalog(), selected: deptId, query: "", presetKeys: new Set(), previewOpen: false, presetId: null, scan: null, loading: true, showArchived: false, ui: { errors: {} }, hintDismissed: false };
     try { m.hintDismissed = storage?.getItem(HINT_KEY) === "1"; } catch { /* show it */ }
     const { back, close } = modal(`<div class="modal hs-setup" aria-label="Hive Studio Setup"></div>`, { onDismiss: () => end() }); const el = back.querySelector(".hs-setup");
-    const merged = () => [...server.map((d) => (drafts.has(d.id) ? { ...d, leadSlot: slotOf(d), ...drafts.get(d.id), draft: true } : d)), ...news];
+    const merged = () => [...server.map((d) => (drafts.has(d.id) ? { ...d, leadSlot: slotOf(d), ...drafts.get(d.id), draft: true, leadStale: "specialty" in drafts.get(d.id) && (drafts.get(d.id).specialty || null) !== (d.specialty || null) } : d)), ...news];
     const find = (id) => merged().find((d) => d.id === id) || null;
     const dirty = () => Object.keys(cfg).length + drafts.size + news.length;
     const render = () => { if (closed) return; const list = merged(); if (!list.some((d) => d.id === m.selected)) m.selected = list.find((d) => !d.archivedAt)?.id || null; paint(el, studioSetupHtml({ ...m, studio: { ...base, ...cfg }, departments: list, dirtyCount: dirty() })); };
     const select = (id) => { m.selected = id; m.ui = { errors: m.ui.errors, busy: m.ui.busy }; };
     const edit = (id, patch) => { const n = news.find((d) => d.id === id); if (n) Object.assign(n, patch); else drafts.set(id, { ...(drafts.get(id) || {}), ...patch }); delete m.ui.errors[id]; m.ui.message = ""; };
-    const addDraft = (f = {}) => { const d = { id: `new:${++seq}`, name: "", icon: "🐝", scope: "", owns: [], leadSlot: null, memoryMode: "inherit", climbMode: "inherit", pinned: false, sort: 1e6 + seq, draft: true, ...f }; news.push(d); m.query = ""; select(d.id); render(); el.querySelector('[data-keep="name"]')?.focus(); };
+    const addDraft = (f = {}) => { const d = { id: `new:${++seq}`, name: "", icon: "🐝", scope: "", owns: [], specialty: null, leadSlot: null, memoryMode: "inherit", climbMode: "inherit", pinned: false, sort: 1e6 + seq, draft: true, ...f }; news.push(d); m.query = ""; select(d.id); render(); el.querySelector('[data-keep="name"]')?.focus(); };
     function end() { closed = true; session = null; window.removeEventListener("keydown", onEsc, true); }
     const finish = () => { end(); close(); };
     async function tryClose() { if (dirty() && !(await confirmBox({ title: "Discard your changes?", text: "The edits in Studio Setup were not saved.", ok: "Discard", overlay: true }))) return; if (!closed) finish(); }
@@ -198,7 +205,7 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
       if (s.status === "fulfilled" && s.value?.studio) base = { ...s.value.studio };
       const extra = new Map(arr(s.value?.summary?.departments || getContext().summary?.departments).map((x) => [x.id, x]));
       if (d.status === "fulfilled") server = arr(d.value?.departments).map((x) => ({ ...(extra.get(x.id) || {}), ...x, leadSuggestion: x.leadSuggestion || extra.get(x.id)?.leadSuggestion || null, memoryCount: x.memoryCount ?? extra.get(x.id)?.memoryCount ?? 0 })).sort((a, b) => (a.sort || 0) - (b.sort || 0));
-      if (p.status === "fulfilled" && p.value) { m.presets = p.value.presets || {}; m.addons = arr(p.value.addons); m.icons = arr(p.value.icons); }
+      if (p.status === "fulfilled" && p.value) { m.presets = p.value.presets || {}; m.addons = arr(p.value.addons); m.icons = arr(p.value.icons); m.specialties = arr(p.value.specialties); }
       const failed = [d, s, p].find((x) => x.status === "rejected"); if (failed) m.loadError = `Some of the setup could not be loaded: ${failed.reason?.message || "server error"}`;
       m.loading = false; for (const id of [...drafts.keys()]) if (!server.some((x) => x.id === id)) drafts.delete(id);
       render();
@@ -253,6 +260,7 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
       if (t.dataset.cfg) { const k = t.dataset.cfg; const v = t.type === "checkbox" ? t.checked : t.value; const was = k === "memoryEnabled" ? base[k] !== false : k === "workspace" ? base[k] || "isolated_worktrees" : Boolean(base[k]); if (v === was) delete cfg[k]; else cfg[k] = v; }
       else if (t.dataset.presetKey) { if (t.checked) m.presetKeys.add(t.dataset.presetKey); else m.presetKeys.delete(t.dataset.presetKey); }
       else if (d && ["memoryMode", "climbMode"].includes(t.dataset.deptField)) edit(d.id, { [t.dataset.deptField]: t.value });
+      else if (d && t.dataset.deptField === "specialty") edit(d.id, { specialty: t.value || null });
       else if (d && t.dataset.deptField === "pinned") edit(d.id, { pinned: t.checked });
       else if (d && t.matches("[data-dept-lead]")) { const [providerId, ...rest] = t.value.split("::"); edit(d.id, { leadSlot: t.value ? { providerId, model: rest.join("::"), effort: slotOf(d)?.effort || "" } : null }); }
       else if (d && t.matches("[data-dept-effort]") && slotOf(d)) edit(d.id, { leadSlot: { ...slotOf(d), effort: t.value } });
@@ -285,7 +293,7 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
       if (at("[data-own-add]")) { addOwn(); return; }
       if (at("[data-lead-use]")) { edit(d.id, { leadSlot: suggestedSlot(d.leadSuggestion) }); render(); return; }
       if (at("[data-new-discard]")) { news = news.filter((x) => x.id !== d.id); render(); return; }
-      if (at("[data-duplicate]")) { addDraft({ name: `${d.name} copy`.slice(0, 80), icon: d.icon, scope: d.scope, leadSlot: slotOf(d), memoryMode: d.memoryMode, climbMode: d.climbMode, pinned: d.pinned }); return; } // folders stay with the original: one owner per folder
+      if (at("[data-duplicate]")) { addDraft({ name: `${d.name} copy`.slice(0, 80), icon: d.icon, scope: d.scope, specialty: d.specialty || null, leadSlot: slotOf(d), memoryMode: d.memoryMode, climbMode: d.climbMode, pinned: d.pinned }); return; } // folders stay with the original: one owner per folder
       const mv = at("[data-move]");
       if (mv) { const ids = server.filter((x) => !x.archivedAt).map((x) => x.id); const i = ids.indexOf(d.id); const j = i + Number(mv.dataset.move); if (i < 0 || j < 0 || j >= ids.length) return; [ids[i], ids[j]] = [ids[j], ids[i]]; act(() => api("/api/v2/studio/departments/reorder", { projectId: pid, orderedIds: ids }), "Order saved"); return; }
       const pn = at("[data-panel]"); if (pn) { const p = pn.dataset.panel || null; if (p === "split" && drafts.has(d.id)) { m.ui.message = "Save your edits to this department first."; render(); return; } m.ui.message = ""; if (p === "split") openSplit(d.id); else { m.ui.panel = p; m.ui.mergeTarget = ""; m.ui.deleteTarget = ""; m.ui.discard = false; render(); } return; }

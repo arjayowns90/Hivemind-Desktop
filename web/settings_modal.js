@@ -97,7 +97,7 @@ export const OPTIONS_TREE = Object.freeze([
   }),
   Object.freeze({
     id: "cat_ai", label: "AI Models & Routing", children: Object.freeze([
-      Object.freeze({ id: "routing", sec: "routing", label: "Routing & Queen Speed", keywords: "smart capability routing fast coordinator deep queen scout model effort prompt suggestions remembered choices" }),
+      Object.freeze({ id: "routing", sec: "routing", label: "Routing & Queen Speed", keywords: "smart capability routing specialty quota order difficulty opus sonnet fast coordinator deep queen scout model effort prompt suggestions remembered choices" }),
       Object.freeze({ id: "clis", sec: "clis", label: "CLI Paths & Accounts", keywords: "cli paths claude codex agy qwen copilot aider opencode ollama lm studio local model pin plan label account pool extra clis watcher" }),
       Object.freeze({ id: "cli_updates", sec: "cli_updates", label: "CLI & Model Updates", keywords: "cli updates update now check for updates native npm install channel version auto-update model catalog new models opus upgrade pinned follow latest live verified reconcile refresh" }), // v2.5.0
       Object.freeze({ id: "council", sec: "council", label: "Review Council", keywords: "review council seats quick decision high council" }),
@@ -253,6 +253,16 @@ export function scoutRoutingHtml(s = {}, catalog = null) {
       <div class="scout-pick"${on ? "" : " hidden"}><label class="field">Scout / Big Reads model<select data-scout-model aria-label="Scout / Big Reads model">${scoutModelOptions(cat, cur)}</select><small>Default: Sonnet 5.5 · Medium (Claude Code).</small></label>
         <label class="field">Effort<select data-scout-effort aria-label="Scout effort">${SCOUT_EFFORTS.map(([v, l]) => `<option value="${v}"${(cur.effort || "") === v ? " selected" : ""}>${l}</option>`).join("")}</select></label>
         <button type="button" class="btn sm ghost" data-scout-reset title="Back to Sonnet 5.5 Medium">Reset</button></div>
+    </div></div>`;
+}
+
+/** v2.8.0: Settings › AI Models & Routing - which seat and which Claude model a task gets (both on by default). */
+export function modelMatchingHtml(s = {}) {
+  const tog = (attr, on, label, hint) => `<label class="toggle"><span>${label}<small>${hint}</small></span><input type="checkbox" class="sw" ${attr} ${on ? "checked" : ""}></label>`;
+  return `<div class="set-sec" data-model-matching><h3>Match models to the work</h3><p class="desc">SAVE, quota limits and rest periods always win. A model you pinned on a card, a pinned department Lead and your Queen Bee choice are never changed.</p>
+    <div class="opt-card">
+      ${tog("data-specialtyrouting", s.specialtyRouting !== false, "Specialty first, fall back to quota order", "On: each Hive Studio department tries the models that suit its specialty first. Off: every department strictly follows your left-to-right model order.")}
+      ${tog("data-modeltiering", s.smartModelTiering !== false, "Match the Claude model to the difficulty", "On: Sonnet 5.5 for light reading and simple docs, Opus 5.5 for routine work, Opus 5.6 for hard work and every retry. Off: each card uses its own model.")}
     </div></div>`;
 }
 
@@ -1055,6 +1065,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
           ${tog("data-promptsuggestions", s.promptSuggestions !== false, "Tab-to-accept next prompt suggestions (zero extra AI calls)", "Queen Bee and Direct models end each reply with a hidden likely next prompt — press Tab to use it.")}
         </div>
         <div data-cap-block${smartOn ? "" : " hidden"}><h3 style="margin-top:14px">Remembered choices</h3><div class="opt-card opt-card-pad">${list}</div></div></div>
+        ${modelMatchingHtml(s)}
         ${coordinatorRoutingHtml(s, getState().modelCatalog)}
         ${scoutRoutingHtml(s, getState().modelCatalog)}`;
       const persist = async (patch) => {
@@ -1067,6 +1078,8 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       };
       c.querySelector("[data-smartrouting]").onchange = (e) => persist({ smartRouting: e.target.checked });
       c.querySelector("[data-promptsuggestions]").onchange = (e) => persist({ promptSuggestions: e.target.checked }); // v1.2.19
+      c.querySelector("[data-specialtyrouting]").onchange = (e) => persist({ specialtyRouting: e.target.checked }); // v2.8.0
+      c.querySelector("[data-modeltiering]").onchange = (e) => persist({ smartModelTiering: e.target.checked });
       c.querySelectorAll("[data-cap-reset]").forEach((b) => (b.onclick = () => persist({ capabilityDefaultsPatch: { [b.dataset.capReset]: null } })));
       const clear = c.querySelector("[data-cap-clear]"); if (clear) clear.onclick = () => persist({ capabilityDefaults: {} });
       // v1.2.30 Queen Bee quota protection: auto-delegate toggle + Scout / Big Reads model slot (each change saves at once)

@@ -18,7 +18,8 @@ import { CYCLE_CEILINGS, createQuotaGate, createStudioBudget, heldError, raiseSt
 import { createClimbArmory, createGitWorkspace, providerFamily, runEverBuzz, runHoneyClimb, validateClimbSpec, validateEverBuzzSpec } from "./hill_climb.mjs";
 import { runCheckCommand, runTrackedCommand } from "./hill_verify.mjs";
 import { git } from "./checkpoints.mjs";
-import { isScoutItem, pickForTask, pickLead } from "./router.mjs";
+import { isScoutItem, pickForTask, pickLead, withRoutingPrefs } from "./router.mjs";
+import { effectiveSpecialty, normalizeSpecialty, specialtyChoices } from "./specialties.mjs";
 import { applyPlannedOps, normalizeProjectStudio } from "./state_store.mjs";
 import { effectiveAuditChanges, resolveOwner, scanRepoForSuggestions } from "./studio_ownership.mjs";
 import { STUDIO_ADDONS, STUDIO_ICON_PALETTE, STUDIO_PRESETS, buildDepartmentsFromPreset, createCustomDepartment } from "./studio_presets.mjs";
@@ -330,7 +331,7 @@ export function createStudio({
   function suggestionFor(dept) {
     refreshLeadState();
     if (!leadState) return null;
-    const p = pickLead(leadState, { explain: true, dept, queenProviderId: queenProviderId() });
+    const p = pickLead(withRoutingPrefs(leadState, store.state?.settings), { explain: true, dept, queenProviderId: queenProviderId() });
     return {
       ok: p.ok, providerId: p.providerId, model: p.model, effort: p.effort, label: p.label, reason: p.reason, pinned: Boolean(p.pinned),
       suggestedProviderId: p.suggestedProviderId, suggestedModel: p.suggestedModel, suggestedEffort: p.suggestedEffort,
@@ -399,7 +400,7 @@ export function createStudio({
       const cur = jobs.find((t) => t.status === "working");
       return {
         id: d.id, name: d.name, icon: d.icon, scope: d.scope, owns: d.owns, pinned: d.pinned, sort: d.sort, archivedAt: d.archivedAt,
-        memoryMode: d.memoryMode, climbMode: d.climbMode, leadSlot: d.modelPin, status: deptStatusOf(d, job, mine, climb),
+        memoryMode: d.memoryMode, climbMode: d.climbMode, specialty: d.specialty, effectiveSpecialty: effectiveSpecialty(d), leadSlot: d.modelPin, status: deptStatusOf(d, job, mine, climb),
         activeWorkerCount: working.get(d.id) || 0, doneTaskCount: jobs.filter((t) => t.status === "done").length, totalTaskCount: jobs.length,
         launchesUsed: st?.launches ?? job?.spent?.byDept?.[d.id] ?? 0, memoryCount: counts.get(d.id) || 0,
         currentTask: cur ? oneLine(readBrief(cur).task, 160) : null, startedAt: st?.startedAt || null,
@@ -662,9 +663,9 @@ export function createStudio({
             if (noMore(ctx)) { giveBack({ status: halted(ctx) ? "paused_on_restart" : "queued", attempt: attempt - 1 }); return { task, ok: false, halted: true }; }
             const item = {
               task: workerPrompt(ctx, dept, brief, { attempt: n, feedback }), name: brief.name || `${oneLine(dept.name, 24)} bee`, taskType: brief.taskType || "code",
-              provider: brief.provider || null, effort: effortForAttempt(brief.effort, n), readOnly, deptId: dept.id, ...(grants.length ? { sharedGrants: grants } : {}),
+              provider: brief.provider || null, effort: effortForAttempt(brief.effort, n), readOnly, deptId: dept.id, specialty: effectiveSpecialty(dept), ...(grants.length ? { sharedGrants: grants } : {}),
               ...(ctx.isolated ? (readOnly ? { reviewCwd: ctx.integration.cwd } : { worktree: true }) : {}),
-              studio: { workerId, jobId: ctx.id, taskId: task.id, deptId: dept.id, attempt: n, title: oneLine(brief.task, 400), directive: ctx.directive, snapshotId, onHandle: launchHook(ctx, dept.id, room.reservation) },
+              studio: { workerId, jobId: ctx.id, taskId: task.id, deptId: dept.id, attempt: n, title: oneLine(brief.task, 400), files: brief.files || [], directive: ctx.directive, snapshotId, onHandle: launchHook(ctx, dept.id, room.reservation) },
             };
             const res = await orch().runWorkers({ threadId: ctx.threadId, items: [item], project: ctx.project, turn: ctx.turn, ...(ctx.isolated && !readOnly ? { baseRef: ctx.integration.branch, reuseWorktree: wt } : {}) });
             r = res[0] || { ok: false, error: "the worker did not start" };
@@ -759,6 +760,7 @@ export function createStudio({
   const leadPlan = (ctx) => [
     "\n## Now: plan the work", `Read the code you need, then list 1 to ${MAX_TASKS_PER_PLAN} tasks. ${parallelJob(ctx) ? "Independent tasks run at the same time, each worker in its own git worktree, and are merged as they finish." : "They run one after another in this order, so a later task sees the earlier ones."} Write each task so a worker who sees nothing else can do it, and give each one its own short name.`,
     'A task that builds on another one lists that task in "needs" by name: it starts only after it is done and then sees its result. In "files" list the files or folders a task will change: tasks that share one run one after the other. Split the work so that most tasks need neither. A read-only task without "needs" waits for the writing tasks listed before it.',
+    'Only a task that really gains from Fable 5.2 (story or creative writing, game design systems, dense documents) may add "provider": "fable". Never use it for routine code, builds or bulk reads.',
     "DEPT_DISPATCH:", "```json", '{"tasks": [{"name": "<short, unique>", "task": "<complete instructions and how to check them>", "taskType": "code|test|docs|audit", "effort": "low|medium|high", "readOnly": false, "needs": ["<task name>"], "files": ["<file or folder>"]}]}', "```",
     "When a file nobody in your department owns must change (a shared path or an unowned file), ask for it separately:",
     "SHARED_FILE_REQUEST:", "```json", '{"paths": ["<file>"], "task": "<exact change>", "reason": "<why>"}', "```",
@@ -794,7 +796,7 @@ export function createStudio({
         const r = await orch().runLead({
           threadId: dept.threadId, project: ctx.project, pick, cwd: ctx.isolated ? ctx.integration.cwd : ctx.project.path, turn: ctx.turn, memoryOn: memoryOn(ctx.project, dept), sessionKey: ctx.id, workerId,
           directive: ctx.directive, onHandle: launchHook(ctx, dept.id, room.reservation), readOnlyDirs: orch().projectExtraFolders?.(ctx.project) || [],
-          record: { name: `${oneLine(dept.name, 30)} Lead`, deptId: dept.id, studioJobId: ctx.id, studioTaskId: leadTask.id, taskType: "lead" }, task: tail.title,
+          record: { name: `${oneLine(dept.name, 30)} Lead`, deptId: dept.id, studioJobId: ctx.id, studioTaskId: leadTask.id, taskType: "lead", routingReason: oneLine(pick.reason, 300) }, task: tail.title,
           buildPrompt: ({ resuming }) => [resuming ? `You are still the Lead of "${dept.name}" (read-only).` : leadFrame(ctx, dept, brief), directiveBlock(ctx.directive), tail.message, tail.format].filter(Boolean).join("\n\n"),
         });
         if (r.failureKind === "quota") { // before its text is read: half an answer is not a plan or a report
@@ -1286,13 +1288,14 @@ export function createStudio({
   }
 
   // ---------------------------------------------------------------------------------------------- setup + departments
-  const deptView = (d) => { const { modelPin, archived, ...rest } = d; return { ...rest, leadSlot: modelPin, archived }; };
+  const deptView = (d) => { const { modelPin, archived, ...rest } = d; return { ...rest, leadSlot: modelPin, archived, effectiveSpecialty: effectiveSpecialty(d) }; };
   const needDept = (id) => needRows().getDepartment(id) || (() => { throw httpError(404, "unknown department"); })();
-  const FIELDS = ["name", "icon", "scope", "owns", "memoryMode", "climbMode", "pinned", "sort", "archived"];
+  const FIELDS = ["name", "icon", "scope", "owns", "specialty", "memoryMode", "climbMode", "pinned", "sort", "archived"];
   function deptPatch(input) {
     const out = {};
     for (const k of FIELDS) if (input[k] !== undefined) out[k] = input[k];
     if (input.leadSlot !== undefined) out.modelPin = input.leadSlot;
+    if (out.specialty !== undefined) { try { out.specialty = normalizeSpecialty(out.specialty); } catch (e) { throw httpError(400, e.message); } }
     return out;
   }
 
@@ -1318,8 +1321,9 @@ export function createStudio({
 
   function createDept(input) {
     const project = needProject(input.projectId);
+    const patch = deptPatch(input); // first: an unknown specialty is a 400
     const clean = createCustomDepartment(input);
-    const d = must(needRows().createDepartment({ projectId: project.id, ...deptPatch({ ...clean, ...deptPatch(input), leadSlot: input.leadSlot }) }, { sharedPaths: sharedOf(project) })).department;
+    const d = must(needRows().createDepartment({ projectId: project.id, ...deptPatch({ ...clean, ...patch, leadSlot: input.leadSlot }) }, { sharedPaths: sharedOf(project) })).department;
     ensureThread(project, d.id); changed(project.id);
     return deptView(rows().getDepartment(d.id));
   }
@@ -1343,7 +1347,7 @@ export function createStudio({
     const made = []; const skipped = [];
     for (const d of list) {
       if (have.has(d.name.toLowerCase())) { skipped.push({ name: d.name, reason: "a department with this name already exists" }); continue; }
-      const r = rows().createDepartment({ projectId, name: d.name, icon: d.icon, scope: d.scope, owns: d.owns || [] }, { sharedPaths });
+      const r = rows().createDepartment({ projectId, name: d.name, icon: d.icon, scope: d.scope, owns: d.owns || [], specialty: d.specialty || null }, { sharedPaths });
       if (!r.ok) { skipped.push({ name: d.name, reason: String(r.error).replace(/_/g, " ") }); continue; }
       ensureThread(project, r.department.id); made.push(deptView(rows().getDepartment(r.department.id)));
     }
@@ -1436,7 +1440,7 @@ export function createStudio({
     jobs: (projectId) => needRows().listJobs(projectId).slice(0, 50).map(jobView), job: (id) => jobView(needJob(id)),
     auditTarget, jobEvidence, integrationHead,
     linkCouncil: (jobId, runId) => { rows()?.updateJob(jobId, { council: { runId } }); const j = rows()?.getJob(jobId); if (j) changed(j.projectId); },
-    setConfig, applyPreset, suggestFromRepo, presets: () => ({ presets: STUDIO_PRESETS, addons: STUDIO_ADDONS, icons: STUDIO_ICON_PALETTE }), settings: (projectId) => settingsOf(needProject(projectId)),
+    setConfig, applyPreset, suggestFromRepo, presets: () => ({ presets: STUDIO_PRESETS, addons: STUDIO_ADDONS, icons: STUDIO_ICON_PALETTE, specialties: specialtyChoices() }), settings: (projectId) => settingsOf(needProject(projectId)),
     departments: (projectId, o) => { needProject(projectId); return needRows().listDepartments(projectId, o).map(deptView); }, createDept, updateDept, detail, memoryAction, split, merge, remove,
     reorder: (projectId, ids) => { needProject(projectId); must(needRows().reorderDepartments(projectId, strings(ids, 1000))); changed(projectId); },
     snapshotDiff, snapshotRestore, ownership, needDept, climbAllowed,
@@ -1490,7 +1494,9 @@ function pickSeats(state, { critic = false } = {}) {
   const w = pickForTask("code", state);
   if (!w.ok) throw httpError(409, `No worker seat is free: ${w.reason}`);
   if (!critic) return { worker: w.provider, critic: null };
-  const rest = { ...state, providers: Object.fromEntries(Object.entries(state.providers).filter(([id]) => providerFamily(id) !== providerFamily(w.provider.id))) };
+  // A climb's picture critic keeps its own rule: another maker's native seat, never Fable and never headless agy (plan mode
+  // only reads inside the project folder, and the pictures live outside it).
+  const rest = { ...state, providers: Object.fromEntries(Object.entries(state.providers).filter(([id, p]) => !p.queenOnly && providerFamily(id) !== providerFamily(w.provider.id)).map(([id, p]) => [id, { ...p, agyPlanMode: false }])) };
   const c = pickLead(rest, { explain: false });
   if (!c.ok) throw httpError(409, "A picture climb needs a second maker's model as the critic, and none is free.");
   return { worker: w.provider, critic: c.provider };
