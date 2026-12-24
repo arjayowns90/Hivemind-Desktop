@@ -132,7 +132,7 @@ describe("worktree previews over HTTP", () => {
     // 200: exactly what a chat link sends, as a plain path and as a file:/// URL (with an encoded space)
     const shot = path.join(f.job, "art", "hero shot.png");
     const link = classifyLink(pathToFileURL(shot).href);
-    assert.equal(link.kind, "image"); assert.equal(linkClickAction({}, classifyLinkTarget(link.kind, link.target)), "side_panel");
+    assert.equal(link.kind, "image"); assert.equal(linkClickAction({}, classifyLinkTarget(link.kind, link.target)), "lightbox", "v2.8.4: images open in the full-window viewer by default");
     for (const p of [shot, pathToFileURL(shot).href, link.target]) {
       const r = await get("preview", p);
       assert.equal(r.status, 200, p); assert.equal(r.headers.get("content-type"), "image/png"); assert.deepEqual(Buffer.from(await r.arrayBuffer()), PNG);

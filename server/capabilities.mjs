@@ -12,9 +12,16 @@ export const API_OPTIONS = Object.freeze({
   gemini_image: Object.freeze({ id: "gemini_image", label: "Gemini API · Image", badge: "API key · image", color: "#4285f4", key: "gemini" }),
 });
 
+/** v2.8.4: tools on this PC. No key, no seat and no limit; only offered while the server says they are ready. */
+export const LOCAL_TOOL_OPTIONS = Object.freeze({
+  local_image: Object.freeze({ id: "local_image", kind: "local_image", label: "Local GPU · Image", badge: "Local · Unlimited", color: "#f5b942" }),
+});
+/** Every image generator that is no seat (API key or local tool) by id, or null. */
+export const imageToolOption = (id) => (Object.hasOwn(API_OPTIONS, id) ? API_OPTIONS[id] : Object.hasOwn(LOCAL_TOOL_OPTIONS, id) ? LOCAL_TOOL_OPTIONS[id] : null);
+
 /**
  * The capability registry. `seats` = [providerId, short badge] in display order ("local:*" = every custom local server).
- * `apis` = API-key options (image generation only). `web: true` = the routed run gets live web tools.
+ * `apis` = API-key options (image generation only). `localTools` = tools on this PC (v2.8.4). `web: true` = the routed run gets live web tools.
  */
 export const CAPABILITIES = Object.freeze({
   youtube: Object.freeze({
@@ -32,6 +39,7 @@ export const CAPABILITIES = Object.freeze({
   image_gen: Object.freeze({
     id: "image_gen", label: "Image generation", title: "Choose model for Image Generation", icon: "🎨",
     seats: Object.freeze([["gemini", "built-in image-generator"]]), apis: Object.freeze(["openai_image", "gemini_image"]),
+    localTools: Object.freeze(["local_image"]),
   }),
   data_viz: Object.freeze({
     id: "data_viz", label: "Interactive chart / visualization", title: "Choose model for Interactive Chart", icon: "📊",
@@ -203,17 +211,17 @@ function seatName(p) {
 
 /**
  * Every option for one capability that is usable right now: installed / reachable, switched on, and (for API options)
- * with its key configured. Each: { id, kind: "seat" | "api", providerId, label, badge, color, save }.
- * keys: { openai: boolean, gemini: boolean }.
+ * with its key configured. Each: { id, kind: "seat" | "api" | "local_image", providerId, label, badge, color, save }.
+ * keys: { openai: boolean, gemini: boolean }. localImage: the generator on this PC is ready (localImageLabel names its model).
  */
-export function capabilityOptions(capability, { providers = {}, keys = {} } = {}) {
+export function capabilityOptions(capability, { providers = {}, keys = {}, localImage = false, localImageLabel = null, nanoBananaCoolingDown = false } = {}) {
   const cap = CAPABILITIES[capability];
   if (!cap) return [];
   const provs = providers && typeof providers === "object" ? providers : {};
   const out = [];
   const add = (p, badge) => {
     if (!usable(p) || out.some((o) => o.id === p.id)) return;
-    out.push({ id: p.id, kind: "seat", providerId: p.id, label: seatName(p), badge, color: SEAT_COLORS[p.id] || (p.tier === "local" ? SEAT_COLORS.ollama : "#9aa0a6"), save: p.prio === "save", local: p.tier === "local" });
+    out.push({ id: p.id, kind: "seat", providerId: p.id, label: seatName(p), badge, color: SEAT_COLORS[p.id] || (p.tier === "local" ? SEAT_COLORS.ollama : "#9aa0a6"), save: p.prio === "save", local: p.tier === "local", ...(capability === "image_gen" && p.id === "gemini" && nanoBananaCoolingDown === true ? { coolingDown: true } : {}) });
   };
   for (const [id, badge] of cap.seats) {
     if (id === "local:*") { for (const p of Object.values(provs)) if (p && typeof p.id === "string" && p.id.startsWith("local:") && p.tier === "local") add(p, badge); continue; }
@@ -223,6 +231,10 @@ export function capabilityOptions(capability, { providers = {}, keys = {} } = {}
   for (const apiId of cap.apis) {
     const a = API_OPTIONS[apiId];
     if (keys?.[a.key] === true) out.push({ id: a.id, kind: "api", providerId: null, label: a.label, badge: a.badge, color: a.color, save: false, local: false });
+  }
+  for (const toolId of cap.localTools || []) {
+    const t = LOCAL_TOOL_OPTIONS[toolId];
+    if (toolId === "local_image" && localImage === true) out.push({ id: t.id, kind: t.kind, providerId: null, label: t.label, badge: localImageLabel ? `${t.badge} · ${clip(localImageLabel, 40)}` : t.badge, color: t.color, save: false, local: true });
   }
   return out;
 }
@@ -240,7 +252,7 @@ const routeOf = (capability, option, reason, extra = {}) => ({
  * ctx: { text, attachments, providers (router-state shape: prio / available / enabled), settings: { smartRouting,
  *        capabilityDefaults }, directModel, keys: { openai, gemini }, webToggle (🌐 / 🔬 already on) }.
  */
-export function resolveCapabilityRoute({ text = "", attachments = [], providers = {}, settings = {}, directModel = null, keys = {}, webToggle = false } = {}) {
+export function resolveCapabilityRoute({ text = "", attachments = [], providers = {}, settings = {}, directModel = null, keys = {}, webToggle = false, localImage = false, localImageLabel = null, nanoBananaCoolingDown = false } = {}) {
   if (settings?.smartRouting === false) return { action: "none", reason: "smart routing off" };
   if (startsWithSlash(text)) return { action: "none", reason: "slash command" };
   if (directModel) return { action: "none", reason: "direct model pinned" };
@@ -248,15 +260,25 @@ export function resolveCapabilityRoute({ text = "", attachments = [], providers 
   const ids = det.ids.filter((id) => !(webToggle && id === "web_research"));
   const extra = { youtubeUrls: det.youtubeUrls, mediaPaths: det.mediaPaths, pdfPaths: det.pdfPaths };
   for (const capability of ids) {
-    const options = capabilityOptions(capability, { providers, keys });
+    const options = capabilityOptions(capability, { providers, keys, localImage, localImageLabel, nanoBananaCoolingDown });
     if (!options.length) continue; // nothing installed for it: try the next match, else send normally
     const cap = CAPABILITIES[capability];
-    const open = options.filter((o) => !o.save);
+    let open = options.filter((o) => !o.save);
+    // v2.8.4: while Nano Banana cools down, Gemini is no automatic choice as long as something else can make the picture
+    const resting = open.find((o) => o.coolingDown) || null;
+    if (resting && open.length > 1) open = open.filter((o) => o !== resting);
     const savedId = normalizeSafe(settings?.capabilityDefaults)[capability];
     const saved = savedId ? open.find((o) => o.id === savedId) : null;
     if (saved) return routeOf(capability, saved, `your saved default for ${cap.label}`, extra);
-    if (open.length === 1) return routeOf(capability, open[0], `only ${open[0].label} has ${cap.label}`, extra);
-    if (open.length >= 2) {
+    // v2.8.4: ...and the free generator on this PC takes over at once, without a card and never on a paid key
+    const local = resting && open.find((o) => o.id === "local_image");
+    if (local) return routeOf(capability, local, `Nano Banana (${resting.label}) is cooling down, so ${local.label} makes this picture`, extra);
+    // v2.8.4: the saved default cannot run and only a paid key is left: that is the user's decision, never an automatic one
+    const lost = savedId && open.length && open.every((o) => o.kind === "api") ? imageToolOption(savedId)?.label || (providers?.[savedId] ? seatName(providers[savedId]) : savedId) : null;
+    if (lost && !resting) return { action: "pick", capability, label: cap.label, title: cap.title, icon: cap.icon, prompt: `Your default for ${cap.label.toLowerCase()} (${lost}) is not available right now. ${open.length === 1 ? `${open[0].label} is billed to your API key. Use it for this message?` : "These services are billed to your API keys. Use one for this message?"}`, options: open, saveOverridePrompt: false, ...extra };
+    if (open.length === 1 && !(resting && open[0].kind === "api")) return routeOf(capability, open[0], `only ${open[0].label} has ${cap.label}`, extra);
+    if (open.length >= 2 || resting) {
+      if (resting && !open.includes(resting)) open = [...open, { ...resting, badge: `${resting.badge} · cooling down` }]; // still there for an explicit choice
       return { action: "pick", capability, label: cap.label, title: cap.title, icon: cap.icon, prompt: `${open.length} models can handle ${cap.label.toLowerCase()} - pick one for this message.`, options: open, saveOverridePrompt: false, ...extra };
     }
     // every option is on SAVE: never bypass silently - ask once (and never remember the answer)
@@ -276,12 +298,12 @@ function normalizeSafe(v) { try { return normalizeCapabilityDefaults(v); } catch
  * Validate an explicit inline-card choice ({ capability, optionId }) against what is usable right now. Returns an
  * "auto"-shaped route (saveOverride: true when the user picked a SAVE seat on purpose) or throws a 400 error.
  */
-export function resolveCapabilityChoice(choice, { text = "", attachments = [], providers = {}, keys = {} } = {}) {
+export function resolveCapabilityChoice(choice, { text = "", attachments = [], providers = {}, keys = {}, localImage = false, localImageLabel = null, nanoBananaCoolingDown = false } = {}) {
   const bad = (msg) => Object.assign(new Error(msg), { status: 400 });
   if (!choice || typeof choice !== "object" || Array.isArray(choice)) throw bad("capabilityChoice must be an object");
   if (!isCapabilityId(choice.capability)) throw bad("capabilityChoice.capability is not a known capability");
   if (!isOptionId(choice.optionId)) throw bad("capabilityChoice.optionId is required");
-  const opt = capabilityOptions(choice.capability, { providers, keys }).find((o) => o.id === choice.optionId);
+  const opt = capabilityOptions(choice.capability, { providers, keys, localImage, localImageLabel, nanoBananaCoolingDown }).find((o) => o.id === choice.optionId);
   if (!opt) throw bad(`${String(choice.optionId)} is not available for ${CAPABILITIES[choice.capability].label} right now`);
   const det = detectCapabilities(text, { attachments });
   return routeOf(choice.capability, opt, opt.save ? `you chose ${opt.label} (SAVE overridden for this message)` : `you chose ${opt.label}`, { youtubeUrls: det.youtubeUrls, mediaPaths: det.mediaPaths, pdfPaths: det.pdfPaths });

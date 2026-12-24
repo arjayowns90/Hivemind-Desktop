@@ -1907,7 +1907,7 @@ export function createEverBuzzService({ store, orchestrator, registry, worktrees
       }
       const r = await orch().runJobSeat({
         provider: seats.worker, readOnly: false, cwd, projectId: run.projectId, threadId: run.threadId, role: "buzz", writeLock: workspace ? null : project, task: `🐝 ${oneLine(run.spec.goal, 120)}`, record: { name: "Ever-Buzz bee", deptId: run.deptId, everBuzzRunId: run.id },
-        prompt: [`You work in cycles toward this goal: ${run.spec.goal}`, `Cycle ${cycle} of ${run.spec.limits.maxCycles}. Do the next useful step, check it, then stop. Do not start other agents and do not use git.`, dept ? `Change files only in: ${dept.owns.join(", ") || "nothing (this department owns no folders)"}` : "", `Hivemind checks by itself whether the goal is reached. Never edit that check: ${JSON.stringify(run.spec.stopCondition).slice(0, 1000)}`, NO_POPUP_RULES, feedback ? `Last cycle: ${JSON.stringify(feedback).slice(0, 3000)}` : ""].filter(Boolean).join("\n"),
+        prompt: [`You work in cycles toward this goal: ${run.spec.goal}`, `Cycle ${cycle} of ${run.spec.limits.maxCycles}. Do the next useful step, check it, then stop. Do not start other agents and do not use git.`, dept ? `Change files only in: ${dept.owns.join(", ") || "nothing (this department owns no folders)"}` : "", `Hivemind checks by itself whether the goal is reached. Never edit that check: ${JSON.stringify(run.spec.stopCondition).slice(0, 1000)}`, NO_POPUP_RULES, orch().localImageHint?.({ runner: seats.worker.runner }) || "", feedback ? `Last cycle: ${JSON.stringify(feedback).slice(0, 3000)}` : ""].filter(Boolean).join("\n"),
         onHandle: (h) => { charge(); trackRun(jobRun(orch(), h)); },
       });
       orHeld(r);

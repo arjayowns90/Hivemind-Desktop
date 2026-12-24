@@ -172,9 +172,9 @@ describe("1. pure functions", () => {
     const G = "Gemini image API \\(billed to your key\\)"; const O = "OpenAI image API \\(billed to your key\\)"; const both = { hasGeminiApi: true, hasOpenAiApi: true };
     for (const order of [undefined, 1]) { // the server's list, or the same order worked out from the flags
       const line = (ids, flags) => generatorLine({ preferredImageBackend: ids[0], ...flags, ...(order ? { order: ids } : {}) });
-      assert.match(line(["gemini", "gemini_image", "openai_image"], both), new RegExp(`^Pictures come from Gemini \\(your Antigravity sign-in\\)\\. If that fails: ${G}, then ${O}\\.$`));
-      assert.match(line(["gemini_image", "openai_image"], both), new RegExp(`^Pictures come from ${G}\\. If that fails: ${O}\\.$`)); assert.match(line(["gemini", "gemini_image"], { hasGeminiApi: true }), new RegExp(`If that fails: ${G}\\.$`));
-      for (const id of ["gemini", "gemini_image", "openai_image"]) assert.doesNotMatch(line([id], { hasGeminiApi: id === "gemini_image", hasOpenAiApi: id === "openai_image" }), /If that fails/);
+      assert.match(line(["gemini", "gemini_image", "openai_image"], both), new RegExp(`^Pictures come from Gemini \\(your Antigravity sign-in\\)\\. Asks you before it uses ${G} or ${O}\\.$`)); // v2.8.4: a paid key never steps in by itself
+      assert.match(line(["gemini_image", "openai_image"], both), new RegExp(`^Pictures come from ${G}\\. Asks you before it uses ${O}\\.$`)); assert.match(line(["gemini", "gemini_image"], { hasGeminiApi: true }), new RegExp(`Asks you before it uses ${G}\\.$`));
+      for (const id of ["gemini", "gemini_image", "openai_image"]) assert.doesNotMatch(line([id], { hasGeminiApi: id === "gemini_image", hasOpenAiApi: id === "openai_image" }), /If that fails|Asks you/);
     }
     assert.match( generatorLine({ preferredImageBackend: "gemini_image", geminiOnSave: true, order: ["gemini_image", "openai_image"], ...both }), /Gemini image API.*OpenAI image API/); assert.match(generatorLine({}), /No image generator/);
     for (const h of [studioBarHtml({}), studioBarHtml({ enabled: true, sub: "hive" }), enablePromptHtml({}), enablePromptHtml({ projectName: "demo" })]) assert.equal((h.match(/data-studio-wizard/g) || []).length, 1);
@@ -203,7 +203,7 @@ describe("2. wizard API", { timeout: 120_000 }, () => {
   test("meta needs the token, lists the types without functions, and reports the image generators", async () => {
     assert.equal((await s.call("/api/v2/wizard/meta", undefined, { auth: false })).status, 401);
     const r = await s.call("/api/v2/wizard/meta"); assert.equal(r.status, 200); assert.deepEqual(r.body.types.map((t) => [t.id, t.departments, t.conceptSlots.length]), [["game_dev", 8, 3], ["desktop_app", 4, 3], ["web_app", 4, 3], ["blank", 0, 3]]);
-    assert.deepEqual(r.body.image, { hasGeminiSeat: true, geminiOnSave: false, geminiAtLimit: false, hasGeminiApi: false, hasOpenAiApi: false, preferredImageBackend: "gemini", order: ["gemini"] });
+    assert.deepEqual(r.body.image, { hasGeminiSeat: true, geminiOnSave: false, geminiAtLimit: false, hasGeminiApi: false, hasOpenAiApi: false, hasLocalImage: false, localImageBusy: false, localImageLabel: null, nanoBananaCoolingDown: false, nanoBananaResetsAt: null, preferredImageBackend: "gemini", order: ["gemini"] });
     assert.equal((await post("nope", {})).status, 404); assert.equal((await post("concept", [])).status, 400); assert.equal((await s.call("/api/v2/wizard/scaffold")).status, 404);
   });
 
@@ -290,12 +290,13 @@ describe("2. wizard API", { timeout: 120_000 }, () => {
 });
 
 describe("2b. image API, missing git and a broken Studio", { timeout: 60_000 }, () => {
-  test("a failing seat falls back to the configured API and says so; the picture is checked too", async () => {
-    let bytes = PNG; const s = await makeDemo({ seat: () => ({ ok: false, text: "", error: "seat down" }), capabilityEnv: { OPENAI_API_KEY: "sk-test-key" }, imageFetch: async () => new Response(JSON.stringify({ data: [{ b64_json: bytes.toString("base64") }] }), { status: 200 }) });
+  test("a failing seat never falls back to a paid API by itself (v2.8.4); by name it is used, and the picture is checked too", async () => {
+    let bytes = PNG; let sent = 0; const s = await makeDemo({ seat: () => ({ ok: false, text: "", error: "seat down" }), capabilityEnv: { OPENAI_API_KEY: "sk-test-key" }, imageFetch: async () => { sent++; return new Response(JSON.stringify({ data: [{ b64_json: bytes.toString("base64") }] }), { status: 200 }); } });
     try {
-      const req = () => s.call("/api/v2/wizard/concept", { typeId: "web_app", slotId: "main_screen", answers: { title: "Demo" } }); const r = await req(); assert.equal(r.status, 200); assert.equal(r.body.backend, "openai_image"); assert.match(r.body.name, /^gen_/); assert.match(r.body.notice, /seat down/);
+      const req = (o) => s.call("/api/v2/wizard/concept", { typeId: "web_app", slotId: "main_screen", answers: { title: "Demo" }, ...o }); const no = await req(); assert.deepEqual([no.status, no.body.code, sent], [409, "paid_confirm", 0]); assert.match(no.body.error, /seat down/);
+      const r = await req({ backend: "openai_image" }); assert.equal(r.status, 200); assert.equal(r.body.backend, "openai_image"); assert.match(r.body.name, /^gen_/); assert.equal(sent, 1);
       assert.deepEqual((({ hasOpenAiApi, hasGeminiApi, preferredImageBackend }) => [hasOpenAiApi, hasGeminiApi, preferredImageBackend])((await s.call("/api/v2/wizard/meta")).body.image), [true, false, "gemini"]);
-      bytes = Buffer.from("not an image"); assert.equal((await req()).status, 409);
+      bytes = Buffer.from("not an image"); assert.equal((await req({ backend: "openai_image" })).status, 409);
     } finally { await s.close(); }
   });
   /** The service on small fakes. */
@@ -321,7 +322,7 @@ describe("2b. image API, missing git and a broken Studio", { timeout: 60_000 }, 
     const s = await makeDemo({ seat: () => ({ ok: false, text: "", error: "seat down" }), capabilityEnv: { OPENAI_API_KEY: "sk-test-key", GEMINI_API_KEY: "g-test-key" }, imageFetch });
     try {
       assert.deepEqual((await s.call("/api/v2/wizard/meta")).body.image.order, ["gemini", "gemini_image", "openai_image"]);
-      const before = fs.readdirSync(s.att); const ctl = new AbortController(); const req = s.call("/api/v2/wizard/concept", { typeId: "web_app", slotId: "main_screen" }, { signal: ctl.signal }).catch((e) => e.name);
+      const before = fs.readdirSync(s.att); const ctl = new AbortController(); const req = s.call("/api/v2/wizard/concept", { typeId: "web_app", slotId: "main_screen", backend: "gemini_image" }, { signal: ctl.signal }).catch((e) => e.name);
       await until(() => urls.length === 1, "the API call"); ctl.abort(); assert.equal(await req, "AbortError"); await sleep(150); assert.equal(urls.length, 1, "no fallback after Cancel"); assert.deepEqual(fs.readdirSync(s.att), before);
     } finally { await s.close(); }
     const asked = []; const c = new AbortController(); const f = fake({ imageKeys: () => ({ gemini: true, openai: true }), generateImage: async (o) => { asked.push(o); c.abort(); return { ok: true, name: "gen_late.png" }; } });

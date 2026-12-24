@@ -4,6 +4,7 @@
 // opens the project.
 import { esc, withToken } from "./api.js";
 import { prepareImageAttachment } from "./image_shrink.js";
+import { timeLeft } from "./tool_cooldowns.js"; // v2.8.4
 import { overlayAbove, paint } from "./studio_hive_view.js";
 
 export const WIZARD_STEPS = Object.freeze(["Type", "Design", "Concept art", "Build", "Launch"]);
@@ -17,18 +18,30 @@ const TYPE_ART = {
   blank: svg('<path d="M12 3l1.9 5.6L19.5 10.5l-5.6 1.9L12 18l-1.9-5.6L4.5 10.5l5.6-1.9zM19 16.5v4M17 18.5h4"/>'),
 };
 const PICTURE = svg('<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M4 17l5-4.5 3.5 3L16 12l4.5 4"/>', "pw-ph");
+/** Services that cost money on the user's own key: used only when they are named on the page or after a yes. */
+const PAID_BACKENDS = Object.freeze(["gemini_image", "openai_image"]);
 const TICK = svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>');
-export const BACKEND_LABELS = Object.freeze({ gemini: "Gemini (your Antigravity sign-in)", gemini_image: "Gemini image API (billed to your key)", openai_image: "OpenAI image API (billed to your key)", upload: "Your picture" });
+export const BACKEND_LABELS = Object.freeze({ gemini: "Gemini (your Antigravity sign-in)", local_image: "Local GPU (this PC, no limit)", gemini_image: "Gemini image API (billed to your key)", openai_image: "OpenAI image API (billed to your key)", upload: "Your picture" });
 
 /** One line that says which generator the Generate buttons use. */
-export function generatorLine(image) {
+export function generatorLine(image, now = Date.now()) {
   if (!image) return "";
+  // v2.8.4: what the two image tools can do right now
+  const state = [
+    image.nanoBananaCoolingDown ? `Nano Banana is cooling down${image.nanoBananaResetsAt > now ? ` (${timeLeft(image.nanoBananaResetsAt - now)} left)` : ""}.` : "",
+    image.hasLocalImage && image.localImageBusy ? "The local GPU is painting another picture, so yours waits its turn." : "",
+  ].filter(Boolean).join(" ");
+  return `${state}${state ? " " : ""}${generatorChoice(image)}`;
+}
+function generatorChoice(image) {
   const first = image.preferredImageBackend;
   // every service a picture may be sent to is named, because each one can cost money on the user's key
-  const order = Array.isArray(image.order) ? image.order : [first, image.hasGeminiApi && "gemini_image", image.hasOpenAiApi && "openai_image"];
-  const spare = [...new Set(order)].filter((id) => id && id !== first && Object.hasOwn(BACKEND_LABELS, id)).map((id) => BACKEND_LABELS[id]);
-  if (first) return `Pictures come from ${BACKEND_LABELS[first]}.${spare.length ? ` If that fails: ${spare.join(", then ")}.` : ""}`;
+  const order = Array.isArray(image.order) ? image.order : [first, image.hasLocalImage && "local_image", image.hasGeminiApi && "gemini_image", image.hasOpenAiApi && "openai_image"];
+  const rest = [...new Set(order)].filter((id) => id && id !== first && Object.hasOwn(BACKEND_LABELS, id)); const named = (paid) => rest.filter((id) => PAID_BACKENDS.includes(id) === paid).map((id) => BACKEND_LABELS[id]);
+  const spare = named(false); const paid = named(true);
+  if (first) return `Pictures come from ${BACKEND_LABELS[first]}.${spare.length ? ` If that fails: ${spare.join(", then ")}.` : ""}${paid.length ? ` Asks you before it uses ${paid.join(" or ")}.` : ""}`;
   if (image.geminiOnSave) return "Gemini is on SAVE. Generate asks before it is used, or upload your own pictures.";
+  if (image.nanoBananaCoolingDown && image.hasGeminiSeat && !image.geminiAtLimit) return "Generate asks before it tries anyway, or upload your own pictures.";
   if (image.geminiAtLimit) return "Gemini is at its usage limit. Upload your own pictures, or continue without any.";
   return "No image generator is set up. Upload your own pictures, or continue without any.";
 }
@@ -159,20 +172,32 @@ export function createProjectWizard({ modal, confirmBox, toast, api, pickFolder 
     }
     /** SAVE is only ever bypassed after a yes in this dialog. -> the backend to ask for, or false */
     async function backendToUse() {
-      if (m.image?.preferredImageBackend || !m.image?.geminiOnSave) return null;
+      const first = m.image?.preferredImageBackend; // a paid service the page names is asked for by that name, never found by itself
+      if (first) return PAID_BACKENDS.includes(first) ? first : null;
+      if (!m.image?.geminiOnSave) { // v2.8.4: Nano Banana is cooling down and nothing else can paint
+        if (!m.image?.nanoBananaCoolingDown || !m.image?.hasGeminiSeat || m.image.geminiAtLimit) return null;
+        return (await confirmBox({ title: "Try Nano Banana while it is cooling down?", text: "Gemini's image tool reported its own limit, so this will probably fail until it resets.", ok: "Try anyway", danger: false, overlay: true })) ? "gemini" : false;
+      }
       if (m.saveOk) return "gemini";
       const yes = await confirmBox({ title: "Use Gemini while it is on SAVE?", text: "Gemini is set to SAVE. It is used only for the pictures in this dialog.", ok: "Use Gemini", danger: false, overlay: true });
       if (yes) m.saveOk = true; return yes ? "gemini" : false;
     }
-    async function generate(ids) {
-      const backend = await backendToUse(); if (backend === false || closed) return;
+    async function generate(ids, named = null) {
+      const backend = named || await backendToUse(); if (backend === false || closed) return;
+      const unpaid = []; // slots nothing free could paint
       await Promise.all(ids.filter((id) => !runs.has(id)).map(async (id) => {
         const c = concept(id); const was = Boolean(c.approved); const ctl = new AbortController(); runs.set(id, ctl); Object.assign(c, { busy: "generate", error: "", notice: "", approved: false }); render();
         try {
           const r = await api("/api/v2/wizard/concept", { typeId: m.typeId, slotId: id, answers: { ...answersNow(), followUps: followUps() }, customPrompt: c.tweak || "", backend }, { signal: ctl.signal });
           Object.assign(c, { url: r.url, name: r.name, prompt: r.prompt || "", backend: r.backend, notice: r.notice || "", tweakOpen: false });
-        } catch (e) { c.approved = was; if (!ctl.signal.aborted) c.error = e.message; } finally { if (runs.get(id) === ctl) runs.delete(id); c.busy = null; render(); }
+        } catch (e) { c.approved = was; if (!ctl.signal.aborted) { c.error = e.message; if (e.data?.code === "paid_confirm") unpaid.push(id); } } finally { if (runs.get(id) === ctl) runs.delete(id); c.busy = null; render(); }
       }));
+      if (closed) return; // v2.8.4: a generator may have hit its limit just now, so the next click knows what is left
+      try { const r = await api("/api/v2/wizard/meta"); if (!closed && r?.image) { m.image = r.image; render(); } } catch { /* the old line stays */ }
+      const paid = named ? null : arr(m.image?.order).find((id) => PAID_BACKENDS.includes(id));
+      if (!unpaid.length || !paid || closed) return;
+      const yes = await confirmBox({ title: "Use a paid image service?", text: `The free generators could not make ${plural(unpaid.length, "picture")}. ${BACKEND_LABELS[paid]} can.`, ok: `Generate ${plural(unpaid.length, "picture")}`, danger: false, overlay: true });
+      if (yes && !closed) await generate(unpaid, paid);
     }
     function upload(id) {
       const input = Object.assign(document.createElement("input"), { type: "file", accept: "image/png,image/jpeg,image/webp" });

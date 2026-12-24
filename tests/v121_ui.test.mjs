@@ -127,7 +127,7 @@ describe("v1.2.1: single-row LIVE USAGE header", () => {
     assert.ok(!/LIVE USAGE</.test(usage) && !usage.includes("u-title"), "no second LIVE USAGE row inside the panel");
     const head = between(usage, 'id="uHead"', 'class="u-exp"');
     assert.ok(head.includes('id="uChips"') && head.includes('id="uToggle"'));
-    assert.match(app, /headExtras: \{ charts: \$\("#uHead"\) \}/);
+    assert.match(app, /headExtras: \{ charts: \$\("#uHead"\), models: \$\("#toolCooldowns"\) \}/);
     assert.ok(dock.includes("acts.prepend(extra.el)"), "placed beside the ↗ pop-out button");
     assert.match(css, /\.dock-pane\[data-narrow\] \.dock-acts \.u-chip \{ font-size: 0;/, "narrow: compact % chips");
     assert.match(css, /\.dock-pane\[data-narrow\] \.u-toggle \.lbl \{ display: none; \}/, "narrow: icon-only toggle");

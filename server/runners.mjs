@@ -187,6 +187,22 @@ let storedOpenAiKey = null; // v1.2.26 audit: only ever used to scrub worker out
 /** v1.2.26 audit: env credentials a child process inherits; a worker running `env` must not persist them. */
 const SECRET_ENV_NAMES = Object.freeze(["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "HIVEMIND_ACCESS_TOKEN"]);
 
+/** v2.8.4 (WRK-26): local image tokens. One of a running bee stays until it is revoked; of the ended ones the last 200 (late output is still scrubbed). */
+const liveImageTokens = new Set();
+const retiredImageTokens = new Set();
+const IMAGE_TOKENS_KEPT = 200;
+function retireImageToken(token) {
+  if (!liveImageTokens.delete(token)) return;
+  retiredImageTokens.add(token);
+  if (retiredImageTokens.size > IMAGE_TOKENS_KEPT) retiredImageTokens.delete(retiredImageTokens.values().next().value);
+}
+/** An environment without the image variables of an outer bee (Hivemind started from a bee's own shell). */
+function withoutImageEnv(env) {
+  const out = { ...env };
+  for (const k of Object.keys(out)) if (/^HIVEMIND_IMAGE_/i.test(k)) delete out[k];
+  return out;
+}
+
 /** Hand the decrypted stored Anthropic key to the runner (null clears it). Only used when claudeApiKeyMode is ON. */
 export function configureSecrets({ anthropicApiKey = null, openaiApiKey = null } = {}) {
   storedAnthropicKey = typeof anthropicApiKey === "string" && anthropicApiKey ? anthropicApiKey : null;
@@ -196,11 +212,11 @@ export function configureSecrets({ anthropicApiKey = null, openaiApiKey = null }
 }
 /** Scrub the stored Anthropic key (and any sk-ant-... key) from worker output before it is emitted or saved. */
 export function scrubSecrets(text) {
-  return scrubWorkerText(text, [storedAnthropicKey, storedOpenAiKey, ...SECRET_ENV_NAMES.map((n) => process.env[n])]);
+  return scrubWorkerText(text, [storedAnthropicKey, storedOpenAiKey, ...SECRET_ENV_NAMES.map((n) => process.env[n]), ...liveImageTokens, ...retiredImageTokens]);
 }
 /** v1.2.26 audit R3: the secrets scrubSecrets() removes (for the streaming scrubber's half-key check; memory only). */
 export function secretValues() {
-  return [storedAnthropicKey, storedOpenAiKey, ...SECRET_ENV_NAMES.map((n) => process.env[n])].filter((v) => typeof v === "string" && v.length >= 8);
+  return [storedAnthropicKey, storedOpenAiKey, ...SECRET_ENV_NAMES.map((n) => process.env[n]), ...liveImageTokens, ...retiredImageTokens].filter((v) => typeof v === "string" && v.length >= 8);
 }
 const claudeGate = { active: 0, lastStartAt: 0, waiters: [], timer: null };
 const REAL_CLOCK = Object.freeze({ now: () => Date.now(), setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (t) => clearTimeout(t) });
@@ -437,7 +453,7 @@ export async function sampleProcessTreeActivity(rootPid, { execImpl = execHidden
   }
 }
 
-export function spawnTracked(file, args = [], { cwd = process.cwd(), env = process.env, stdinText = null, providerId = "custom", kind = "cli", label = "", onLine, onStderr, runId: givenRunId = null, stallTimeoutMs = 0, checkActivity = null, maxStallExtensions = STALL_MAX_EXTENSIONS, onStallExtend = null, exitDrainMs = 1500, resultGraceMs = 4000, maxRunMs = 0, pollStallMs = null, pollStreakMin = 3, watchTickMs = null, now = Date.now } = {}) {
+export function spawnTracked(file, args = [], { cwd = process.cwd(), env = process.env, stdinText = null, providerId = "custom", kind = "cli", label = "", onLine, onStderr, runId: givenRunId = null, stallTimeoutMs = 0, checkActivity = null, maxStallExtensions = STALL_MAX_EXTENSIONS, onStallExtend = null, exitDrainMs = 1500, resultGraceMs = 4000, maxRunMs = 0, pollStallMs = null, pollStreakMin = 3, watchTickMs = null, workerId = null, now = Date.now } = {}) {
   // v1.2.24: EVERY automated bee run enters a Windows kill-on-close Job Object (`--reap-tree`), so clicking Stop,
   // END NOW, or closing Hivemind Desktop terminates 100 % of descendants (including detached/reparented subshells,
   // bash test loops, and child GUI apps). Interactive CLI Terminal / sign-in sessions still keep `reapTree: false`.
@@ -447,7 +463,7 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
   delete childEnv.HIVEMIND_EXEC_HELPER;
   const child = spawn(r.file, r.args, { cwd, env: childEnv, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: !isWin, ...extra });
   const runId = givenRunId || `run_${crypto.randomBytes(6).toString("hex")}`;
-  const rec = { runId, pid: child.pid, providerId, kind, label, startedAt: Date.now(), child, stopped: false };
+  const rec = { runId, pid: child.pid, providerId, kind, label, startedAt: Date.now(), child, stopped: false, ...(workerId ? { workerId } : {}) };
   activeRuns.set(runId, rec);
   changed();
   let buf = ""; let settled = false; let killing = false;
@@ -484,6 +500,7 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
     stallDueAt = Date.now() + stallMs;
     if (stallTimer) stallTimer.refresh(); else stallTimer = setTimeout(() => onStall?.(), stallMs);
   };
+  rec.keepAlive = () => { if (finished()) return; markProgress(); alive({ resetExtensions: true }); };
   child.stdout.setEncoding("utf8");
   child.stderr.setEncoding("utf8");
   child.stdout.on("data", (chunk) => {
@@ -639,6 +656,32 @@ export function mintRunBrowserEnv({ scope = null, label = "", tabKey = null } = 
   for (const [k, v] of Object.entries(minted?.env || {})) if (/^HIVEMIND_BROWSER_[A-Z_]+$/.test(k) && typeof v === "string") env[k] = v;
   let done = false;
   return { env, revoke: () => { if (done) return; done = true; try { minted?.revoke?.(); } catch { /* already gone */ } } };
+}
+// v2.8.4 (WRK-25): the same pattern for the local image generator (server/local_image.mjs): a short-lived token that opens
+// POST /api/tools/local-image only. Never minted for a read-only run; revoking it also ends the picture the bee waits for.
+let localImageHook = null;
+/** hook: { mint({ workerId }) -> { env: { HIVEMIND_IMAGE_TOKEN, HIVEMIND_IMAGE_URL, ... }, revoke() } | null } | null. */
+export function configureLocalImage(hook = null) { localImageHook = hook && typeof hook.mint === "function" ? hook : null; return Boolean(localImageHook); }
+/** Mint the run's image env (never HIVEMIND_ACCESS_TOKEN). Returns { env, revoke } where revoke() is idempotent. */
+export function mintRunImageEnv({ workerId = null } = {}) {
+  if (!localImageHook || !workerId) return { env: {}, revoke: () => {} };
+  let minted = null;
+  try { minted = localImageHook.mint({ workerId }); } catch { minted = null; }
+  const env = {};
+  for (const [k, v] of Object.entries(minted?.env || {})) if (/^HIVEMIND_IMAGE_[A-Z_]+$/.test(k) && typeof v === "string") env[k] = v;
+  const token = env.HIVEMIND_IMAGE_TOKEN;
+  if (token) liveImageTokens.add(token);
+  let done = false;
+  return { env, revoke: () => { if (done) return; done = true; if (token) retireImageToken(token); try { minted?.revoke?.(); } catch { /* already gone */ } } };
+}
+/**
+ * v2.8.4 (WRK-25): this bee waits for a picture (queued or rendering), so it is not hanging: its silence and poll watchdogs
+ * start over. The run's hard time limit is not moved. Returns how many live runs were told.
+ */
+export function noteRunProgress(workerId) {
+  let n = 0;
+  if (workerId) for (const rec of activeRuns.values()) if (rec.workerId === workerId && rec.keepAlive) { rec.keepAlive(); n++; }
+  return n;
 }
 export function mcpLaunchOptions() { return { ...mcpLaunch, disallow: [...mcpLaunch.disallow] }; }
 
@@ -1213,7 +1256,7 @@ export function resolveReadOnly(readOnly, provider = {}) {
  * while the run waits for a slot, the Claude cooldown or a CLI update. A stopped-by-watchdog run also has
  * { timedOut, stallKind: "silence" | "poll" | "deadline", lastTool? }.
  */
-export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl, web = false, stallTimeoutMs = 0, maxRunMs = 0, pollStallMs = null, pollStreakMin = 3, watchTickMs = null, firstTokenGraceMs = null, browserScope = null, browserTabKey = null, accountEnv = null, checkPermission = null, noSubagents = false, readOnlyDirs = [], disableFeatures = [] } = {}) {
+export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl, web = false, stallTimeoutMs = 0, maxRunMs = 0, pollStallMs = null, pollStreakMin = 3, watchTickMs = null, firstTokenGraceMs = null, browserScope = null, browserTabKey = null, imageWorkerId = null, accountEnv = null, checkPermission = null, noSubagents = false, readOnlyDirs = [], disableFeatures = [] } = {}) {
   if (!provider) throw new Error("provider required");
   // v1.2.6 explicit per-run model override (Direct model chat): strictly validated, never a flag-looking value.
   if (model != null && model !== "" && !isValidModelId(model)) throw new Error("invalid model id");
@@ -1259,13 +1302,15 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   // v2.4.2 (BRW-07): approvals stay per chat (browserScope); the agent tab is this bee's own (browserTabKey = bee:<workerId>)
   // v2.5.3 (BRW-04): read-only runs never get a browser token
   const browser = ro ? { env: {}, revoke: () => {} } : mintRunBrowserEnv({ scope: browserScope, label: provider.label || provider.id, tabKey: browserTabKey });
+  // v2.8.4 (WRK-25): a local image token, for writable runs only
+  const image = ro ? { env: {}, revoke: () => {} } : mintRunImageEnv({ workerId: imageWorkerId });
   // v2.4 Wave C2: a pooled account only adds its provider's config-dir variable; spawnTracked() still strips the access
   // token from the merged env (BG-02 stripAccessToken) before the child starts.
-  const env = { ...(provider.runner === "claude" ? claudeChildEnv(process.env) : process.env), ...sanitizeAccountEnv(accountEnv), ...browser.env };
+  const env = { ...withoutImageEnv(provider.runner === "claude" ? claudeChildEnv(process.env) : process.env), ...image.env, ...sanitizeAccountEnv(accountEnv), ...browser.env };
   const spawnNow = (runId) => {
     let handle = null; let lastEventAt = Date.now();
     handle = spawnTracked(provider.binPath, args, {
-      cwd, env, stdinText, providerId: provider.id, kind: provider.runner, label: provider.label, runId, stallTimeoutMs, maxRunMs, pollStallMs, pollStreakMin, watchTickMs,
+      cwd, env, stdinText, providerId: provider.id, kind: provider.runner, label: provider.label, runId, stallTimeoutMs, maxRunMs, pollStallMs, pollStreakMin, watchTickMs, workerId: imageWorkerId,
       onStallExtend: ({ elapsedSec }) => onEvent?.({ type: "status", text: `Running long command (${Math.max(1, Math.round(elapsedSec / 60))}m)` }),
       onLine: (line) => {
         if (parserKind === "text") { rawLines.push(line); onEvent?.({ type: "text", text: line + "\n" }); return; }
@@ -1286,7 +1331,7 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
     return handle;
   };
   const finish = ({ code, stopped, error, stalled, timedOut = false, stallKind = null, killConfirmed = true, permissionDowngraded }) => {
-    cleanupPrompt(); browser.revoke();
+    cleanupPrompt(); browser.revoke(); image.revoke();
     const r = parserKind === "text" ? { text: rawLines.join("\n"), steps: [], sessionId: null, isError: false } : parser.finish();
     return { ok: code === 0 && !r.isError && !stopped, code, stopped, ...r, stderr, error: error || r.error || null, ...(stalled ? { stalled: true, killConfirmed } : {}), timedOut, stallKind, ...(stalled && parser.lastTool() ? { lastTool: parser.lastTool() } : {}), ...(permissionDowngraded ? { permissionDowngraded: true } : {}), providerId: provider.id, model: m, args: redactArgs(args) };
   };
@@ -1297,7 +1342,7 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   if (provider.runner !== "claude") {
     if (!(cliLock && runCli && cliLock.holder(runCli))) { // free right now: spawn in this same tick (unchanged fast path)
       let h;
-      try { h = spawnNow(null); } catch (e) { cleanupPrompt(); browser.revoke(); throw e; }
+      try { h = spawnNow(null); } catch (e) { cleanupPrompt(); browser.revoke(); image.revoke(); throw e; }
       const { runId, pid, done } = h;
       return { runId, pid, promise: done.then(finish) };
     }
@@ -1314,7 +1359,7 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
         onEvent?.({ type: "started", pid: r.handle.pid });
         return finish(await r.handle.done);
       },
-      (e) => { dropWait(); cleanupPrompt(); browser.revoke(); throw e; },
+      (e) => { dropWait(); cleanupPrompt(); browser.revoke(); image.revoke(); throw e; },
     );
     return { runId, pid: null, promise };
   }
@@ -1342,7 +1387,7 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
         }
         h = r.handle;
       } catch (e) {
-        release(); browser.revoke();
+        release(); browser.revoke(); image.revoke();
         // v1.2.26 audit: a synchronous spawn failure (e.g. an unsafe .cmd argument) must not leave a phantom
         // "claude-queued" run tracked forever (END NOW counted it, the runs list showed a ghost entry).
         if (activeRuns.get(runId)?.kind === "claude-queued") { activeRuns.delete(runId); changed(); }

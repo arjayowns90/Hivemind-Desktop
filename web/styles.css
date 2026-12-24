@@ -576,6 +576,26 @@ table.tasks { width: 100%; border-collapse: collapse; font-size: 12px; table-lay
 /* v1.2.28 one-click "Update Models" pill in the Model Controls header (one line at every width; icon-only <= 200 px) */
 .dpanel[data-panel="models"] .dh { align-items: center; }
 .dpanel[data-panel="models"] .dh .muted { margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* v2.8.4 (HST-12) image tools strip: two pills that shrink and wrap, never scroll (MNU-08). At home (a popped-out window)
+   under the model cards; docked, on the MODEL CONTROLS title bar (flex_dock headExtras), see .dock-acts .tcool */
+.tcool { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 6px; min-width: 0; overflow: hidden; font-size: 10.5px; }
+.tcool[hidden] { display: none; }
+.tc-pill { display: inline-flex; align-items: center; gap: 5px; box-sizing: border-box; flex: 0 1 auto; min-width: 0; max-width: 100%; height: 20px; margin: 0; padding: 0 8px; border: 1px solid var(--line); border-radius: 10px; background: none; color: var(--text-2); font: inherit; line-height: 1; white-space: nowrap; overflow: hidden; }
+button.tc-pill { cursor: pointer; }
+button.tc-pill:hover { border-color: var(--accent); }
+.tc-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+.tc-pill[data-state="ready"] .tc-dot { background: #34d399; }
+.tc-pill[data-state="busy"] .tc-dot { background: var(--accent); }
+.tc-pill[data-state="cooling"] { border-color: rgba(245, 158, 11, .45); }
+.tc-pill[data-state="cooling"] .tc-dot { background: var(--save); }
+.tc-pill[data-state="cooling"] .tc-val, .tc-pill[data-state="cooling"] .tc-brief { color: var(--save); }
+.tc-pill[data-state="off"] { color: var(--muted); }
+.tc-name, .tc-abbr { flex: none; font-weight: 600; }
+.tc-val, .tc-brief { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.tc-abbr, .tc-brief { display: none; }
+.tc-x { flex: none; width: 16px; height: 16px; margin: 0 -4px 0 0; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted); font: inherit; font-size: 12px; line-height: 16px; cursor: pointer; }
+.tc-x:hover { color: var(--text); background: var(--surface); }
+.tc-x[hidden] { display: none; }
 .models-refresh { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; height: 18px; padding: 0 7px; border: 1px solid var(--line); border-radius: 9px; background: none; color: var(--muted); font: inherit; font-size: 10.5px; font-weight: 600; letter-spacing: .3px; line-height: 1; white-space: nowrap; cursor: pointer; }
 .models-refresh:hover { color: var(--accent); border-color: var(--accent); }
 .models-refresh svg { width: 11px; height: 11px; }
@@ -765,6 +785,9 @@ body[data-palette="light"] .wt-row input, body[data-palette="light"] .wt-row sel
 .modal.options-a1 .opt-row-info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .modal.options-a1 .opt-row-title { font-size: 13px; font-weight: 500; color: var(--text); }
 .modal.options-a1 .opt-row-hint { font-size: 11.5px; color: var(--muted); line-height: 1.35; }
+.modal.options-a1 .opt-row .path-row > input { height: 32px; border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 0 9px; color: var(--text); }
+.modal.options-a1 .opt-row-hint.ok { color: #34d399; }
+.modal.options-a1 .opt-row-hint.err { color: #f87171; }
 .modal.options-a1 .opt-row-ctl { flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
 /* Options > Typing & Spelling: learned auto-corrections list (plain in-DOM rows; no layer/filter churn on hover) */
 .modal.options-a1 .spell-learned-head { display: flex; align-items: center; justify-content: space-between; gap: 18px; }
@@ -1430,6 +1453,14 @@ body[data-palette="light"] .u-tip { background: #202124; color: #e8eaed; }
 .dock-pane[data-narrow] .dock-acts .u-chip { font-size: 0; padding: 0 4px; }
 .dock-pane[data-narrow] .dock-acts .u-chip b { font-size: 10px; }
 .dock-pane[data-narrow] .dock-acts .u-toggle { padding: 0 5px; }
+
+/* ---- v2.8.4 (HST-12) MODEL CONTROLS header: the image tools pills, shorter first and then fewer as the pane narrows */
+.dock-acts .tcool { flex: 1 1 auto; flex-wrap: nowrap; justify-content: flex-end; gap: 4px; margin: 0; font-size: 10px; }
+.dock-acts .tc-pill { flex: none; height: 17px; padding: 0 6px; gap: 4px; }
+.dock-acts .tc-x { height: 15px; line-height: 14px; }
+@container (max-width: 470px) { .dock-acts :is(.tc-name, .tc-val) { display: none; } .dock-acts :is(.tc-abbr, .tc-brief) { display: inline; } }
+@container (max-width: 330px) { .dock-acts .tcool { gap: 2px; } .dock-acts .tc-pill { padding: 0 4px; gap: 3px; } .dock-acts .tc-pill:not([data-state="cooling"]) .tc-brief { display: none; } .dock-acts .tc-pill[data-state="cooling"] .tc-abbr { display: none; } .dock-acts .tc-x { margin: 0 -2px 0 0; } }
+@container (max-width: 240px) { .dock-acts .tc-pill { padding: 0; border-color: transparent; } .dock-acts :is(.tc-dot, .tc-x) { display: none; } .dock-acts .tc-pill[data-state="ready"] .tc-abbr { color: #34d399; } .dock-acts .tc-pill[data-state="busy"] .tc-abbr { color: var(--accent); } }
 
 /* ---- Bees: Queen Bee -> Queued -> Buzzing Now -> Finished */
 .bees { display: flex; flex-direction: column; gap: 12px; min-width: 0; }

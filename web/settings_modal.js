@@ -13,6 +13,7 @@ import { mountLiveSyncPanel } from "./live_sync_panel.js";
 import { learnedCorrectionsHtml, wireLearnedCorrections } from "./spell_learned_ui.js";
 import { mountBrowserImportPanel } from "./browser_import_panel.js";
 import { mountBackupSyncPanel } from "./backup_sync_panel.js"; // v2.0.0 Phase 1 Backup & Sync
+import { mountLocalImagePanel } from "./local_image_panel.js"; // v2.8.4 (WRK-25)
 import { mountStoragePanel, modelsDirBadgeHtml } from "./storage_panel.js"; // v2.4.3 Storage & Cleanup + models folder
 import { mountV2OptionsPanel } from "./v2_options_panel.js"; // v2.0.0 Int 4B v2.0 Tools cards
 import { capabilityDefaultsRows } from "./capability_picker.js";
@@ -24,7 +25,7 @@ const PALETTES = [
   ["obsidian", "Obsidian", "#f5b942"], ["amber", "Amber", "#f59e0b"], ["emerald", "Emerald", "#34d399"], ["sakura", "Sakura", "#fb7185"],
   ["amethyst", "Amethyst", "#c084fc"], ["cyan", "Cyan", "#38bdf8"], ["light", "Light", "#c98b1e"],
 ];
-const SECTIONS = [["appearance", "Appearance & Customizer"], ["ai_head", "AI Head"], ["layout", "Layout Profiles & Docking"], ["keybinds", "Keybinds"], ["window", "Window, Tray & Startup"], ["safety", "Account Safety Guards"], ["hardware", "Hardware & Anti-Lockup"], ["voice", "Voice"], ["clis", "CLI Paths & Accounts"], ["cli_updates", "CLI & Model Updates"], ["council", "Review Council"], ["routing", "Smart Capability Routing"], ["rules", "User Rules"], ["workflows", "Saved Workflows"], ["extensions", "Extensions & Plugins"], ["about", "Profile & Updates"], ["browser_import", "Browser & Ad Blocker"], ["backup_sync", "Backup, Sync & Peers"], ["storage", "Storage & Cleanup"], ["remote_companion", "Remote Companion"], ["appinfo", "About"]]; // v1.2.34: About stays last
+const SECTIONS = [["appearance", "Appearance & Customizer"], ["ai_head", "AI Head"], ["layout", "Layout Profiles & Docking"], ["keybinds", "Keybinds"], ["window", "Window, Tray & Startup"], ["safety", "Account Safety Guards"], ["hardware", "Hardware & Anti-Lockup"], ["voice", "Voice"], ["clis", "CLI Paths & Accounts"], ["cli_updates", "CLI & Model Updates"], ["council", "Review Council"], ["routing", "Smart Capability Routing"], ["local_image", "Local Image Generator"], ["rules", "User Rules"], ["workflows", "Saved Workflows"], ["extensions", "Extensions & Plugins"], ["about", "Profile & Updates"], ["browser_import", "Browser & Ad Blocker"], ["backup_sync", "Backup, Sync & Peers"], ["storage", "Storage & Cleanup"], ["remote_companion", "Remote Companion"], ["appinfo", "About"]]; // v1.2.34: About stays last
 /** v1.2.3 Wave 2: the Settings sections (ids every OPTIONS_TREE leaf maps to; Quick Search uses settingsSearchIndex()). */
 export const SETTINGS_SECTIONS = Object.freeze(SECTIONS.map((x) => Object.freeze([...x])));
 
@@ -101,6 +102,7 @@ export const OPTIONS_TREE = Object.freeze([
       Object.freeze({ id: "clis", sec: "clis", label: "CLI Paths & Accounts", keywords: "cli paths claude codex agy qwen copilot aider opencode ollama lm studio local model pin plan label account pool extra clis watcher" }),
       Object.freeze({ id: "cli_updates", sec: "cli_updates", label: "CLI & Model Updates", keywords: "cli updates update now check for updates native npm install channel version auto-update model catalog new models opus upgrade pinned follow latest live verified reconcile refresh" }), // v2.5.0
       Object.freeze({ id: "council", sec: "council", label: "Review Council", keywords: "review council seats quick decision high council" }),
+      Object.freeze({ id: "local_image", sec: "local_image", label: "Local Image Generator", keywords: "local image generator picture flux stable diffusion vulkan gpu nano banana cooldown folder steps size offline unlimited" }),
       Object.freeze({ id: "rules", sec: "rules", label: "User Rules", keywords: "user rules global rules.md instructions" }),
       Object.freeze({ id: "workflows", sec: "workflows", label: "Saved Workflows", keywords: "saved workflows automation reusable steps" }),
       Object.freeze({ id: "extensions", sec: "extensions", label: "Extensions & Plugins", keywords: "extensions local plugins skills mcp servers" }),
@@ -358,7 +360,7 @@ export function createSettings({ dismissHosted = () => {}, backgrounds = null, g
   let openerEl = null;
   let loadedSections = new Set();
   let deferApi = false;
-  const API_SECTIONS = new Set(["window", "hardware", "voice", "rules", "extensions", "clis", "cli_updates", "workflows", "remote_companion", "browser_import", "backup_sync", "storage", "appinfo"]);
+  const API_SECTIONS = new Set(["window", "hardware", "voice", "rules", "extensions", "clis", "cli_updates", "local_image", "workflows", "remote_companion", "browser_import", "backup_sync", "storage", "appinfo"]);
   let onVoiceModels = null;
   let micTestStop = null;
   let closingConfirm = false;
@@ -1006,6 +1008,9 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       // v2.5.0 Wave 3: installed CLIs (Native / npm), Update Now, per-CLI resolved models + Upgrade, 3 toggles (in-modal DOM only)
       if (deferApi) c.innerHTML = cliUpdatesHtml(null);
       else renderCliUpdates(c, { api, toast, onPinUpgraded: syncUpgradedPin });
+    } else if (section === "local_image") { // v2.8.4 (WRK-25): saves at once; opening it never starts the generator
+      if (deferApi) c.innerHTML = "";
+      else mountLocalImagePanel(c, { api, toast, esc, pickFolder, settings: getState().settings || {}, onSettings: (saved) => { const cur = getState(); if (cur && saved && typeof saved === "object") cur.settings = saved; } });
     } else if (section === "rules") {
       // v1.2.15 Global User Rules: <dataDir>/rules.md (Queen Bee + every bee follow it). Saves immediately.
       c.innerHTML = `<div class="set-sec rules-sec"><h3>User Rules</h3><p class="desc">Your global rules for Queen Bee and every bee: writing style, honesty, question gates, safety. Stored only on this PC in <code data-rules-path>rules.md</code> and sent with every fresh Queen session (and again only when they change).</p>

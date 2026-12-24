@@ -13,7 +13,7 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import zlib from "node:zlib";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { findBrowser, rmDirRetry } from "../scripts/boot_probe.mjs";
 import { startDemo } from "../scripts/demo_server.mjs";
 import { openCdpPage } from "../scripts/v1210_scrubber_proof.mjs";
@@ -784,7 +784,7 @@ describe("v1.2.18 full-window image viewer: every chat image opens full-window (
     assert.ok(hover[0] > 20 && hover[3] > 0.55, "brighter on hover");
   });
 
-  test("routing: image links follow Settings › Chat Links (v2.3 default Side Panel; 'Full-window viewer' -> openLightbox with the link as the focus return)", () => {
+  test("routing: image links follow Settings › Chat Links (v2.8.4 default 'Full-window viewer' -> openLightbox with the link as the focus return)", () => {
     const ol = APP.slice(APP.indexOf("function openLink(kind, target, from = null) {"), APP.indexOf("async function copyText("));
     assert.match(ol, /const type = classifyLinkTarget\(kind, target\);\n  const action = linkClickAction\(S\.st\?\.settings, type\);/);
     assert.match(ol, /if \(action === "lightbox"\) \{ openLightbox\(target, from\); return; \}/);
@@ -836,21 +836,23 @@ function makeBmp(w, h, [r, g, b]) {
   return buf;
 }
 
-describe("v1.2.18 real headless Chrome: clicking ANY chat image opens the full-window viewer (v2.3: Chat Links › Images = Full-window viewer)", { skip: findBrowser() ? false : "no Chrome / Edge found" }, () => {
+describe("v1.2.18 real headless Chrome: clicking ANY chat image opens the full-window viewer (v2.8.4: the default again)", { skip: findBrowser() ? false : "no Chrome / Edge found" }, () => {
   let demo; let page; const W = 1300, H = 800;
   before(async () => {
     demo = await startDemo({ port: 0, names: { user: "Demo", projects: ["acme-web-app", "billing-service"] }, serverOptions: { requireAuth: true } });
     const shots = path.join(demo.projectDir, "shots"); fs.mkdirSync(shots, { recursive: true });
     fs.writeFileSync(path.join(shots, "wide.png"), makePng(160, 90, [40, 120, 230]));
     fs.writeFileSync(path.join(shots, "tall.bmp"), makeBmp(30, 60, [230, 160, 40]));
+    fs.writeFileSync(path.join(shots, "mack poses.png"), makePng(48, 24, [200, 80, 60]));
     const st = demo.app.store;
+    assert.equal(st.state.settings.linkClick.image, "lightbox", "v2.8.4: a fresh install starts on the full-window viewer"); // nothing here picks it
     const tid = st.importThread({ projectId: demo.projectId, title: "Image viewer demo", importedFrom: "codex", importedKey: "demo:v1218:viewer", messages: [
       { role: "user", text: "show me the screenshots", at: Date.UTC(2026, 11, 13, 10) },
-      { role: "assistant", text: "Here: [wide.png](shots/wide.png) and [tall.bmp](shots/tall.bmp); notes in `shots/notes.md`.", at: Date.UTC(2026, 11, 13, 10, 1) },
+      { role: "assistant", text: "Here: [wide.png](shots/wide.png) and [tall.bmp](shots/tall.bmp); notes in `shots/notes.md`." + ` [Mack's poses](${pathToFileURL(path.join(shots, "mack poses.png")).href}) [Lost poses](${pathToFileURL(path.join(shots, "lost.png")).href})`, at: Date.UTC(2026, 11, 13, 10, 1) },
     ] }).thread.id;
+    fs.mkdirSync(path.join(demo.dataDir, "attachments"), { recursive: true }); fs.writeFileSync(path.join(demo.dataDir, "attachments", "up_0123456789.png"), makePng(40, 20, [90, 90, 200])); // v2.8.4: a missing picture no longer keeps the viewer open
     st.addMessage(tid, { role: "user", text: "uploaded", meta: { attachments: [{ name: "up.png", url: "/api/attachments/up_0123456789.png" }] } });
     st.addMessage(tid, { role: "user", text: "imported", meta: { attachments: [{ name: "imported.png", path: path.join(shots, "wide.png"), kind: "image" }] } });
-    st.updateSettings({ linkClick: { image: "lightbox" } }); // v2.3: the full-window viewer is now a Settings › Chat Links choice (default: Side Panel)
     page = await openCdpPage(`${demo.url}/#token=${encodeURIComponent(demo.app.accessToken)}`, { width: W, height: H });
     await page.openThread(tid);
   });
@@ -905,6 +907,24 @@ describe("v1.2.18 real headless Chrome: clicking ANY chat image opens the full-w
     await page.waitFor(`${LB}.hidden`, 3000);
   });
 
+  // the first line box of the link: one that wraps has its middle between two lines
+  const byText = (t) => `[...document.querySelectorAll("#chatList a.lnk-image")].find((a) => a.textContent.trim() === ${JSON.stringify(t)})`;
+  const clickText = async (t) => { await page.waitFor(`!!${byText(t)}`, 4000); const c = await page.evaluate(`(() => { const el = ${byText(t)}; el.scrollIntoView({ block: "center" }); const r = el.getClientRects()[0]; return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`); await page.click(c.x, c.y); };
+  test("v2.8.4: [Mack's poses](file:///...) opens #lightbox by default, not the Side Panel", async () => {
+    await clickText("Mack's poses");
+    await page.waitFor(`!${LB}.hidden && document.getElementById("lightboxImg").naturalWidth === 48`, 6000);
+    assert.equal((await state()).side, false, "the Side Panel stays closed");
+    await page.evaluate(`${LB}.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); true`);
+    await page.waitFor(`${LB}.hidden`, 3000);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(await page.evaluate(`document.getElementById("toast").classList.contains("err") && !document.getElementById("toast").hidden`), false, "closing a good picture shows no error");
+  });
+  test("v2.8.4: a missing picture closes the viewer and says so instead of leaving an empty window", async () => {
+    await clickText("Lost poses");
+    await page.waitFor(`${LB}.hidden && !document.getElementById("toast").hidden && /Could not open lost\\.png/.test(document.getElementById("toast").textContent)`, 6000);
+    assert.equal(await page.evaluate(`document.getElementById("lightboxImg").hasAttribute("src")`), false);
+  });
+
   test("right-click on a chat image link still opens its menu (Open in File Explorer / Default app / Copy path)", async () => {
     const c = await center('#chatList a.lnk-image[data-href="shots/wide.png"]');
     await page.evaluate("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"); // v1.2.29: centring really scrolls now (bottom breathing room); let its scroll event (which dismisses menus) land first
@@ -916,7 +936,7 @@ describe("v1.2.18 real headless Chrome: clicking ANY chat image opens the full-w
     await page.evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); true`);
   });
 
-  test("v2.3 default (Chat Links › Images = Side Panel): a click opens the image in the Side Panel, not the viewer", async () => {
+  test("v2.3 Chat Links › Images = Side Panel: a click opens the image in the Side Panel, not the viewer", async () => {
     demo.app.store.updateSettings({ linkClick: { image: "side_panel" } });
     demo.app.store.emit("state", { settings: true }); // SSE "state" -> the client re-reads /api/state (settings included)
     await new Promise((r) => setTimeout(r, 900));

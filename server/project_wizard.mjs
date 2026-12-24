@@ -11,7 +11,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { API_OPTIONS, buildCapabilityPromptPrefix, capabilityOptions } from "./capabilities.mjs";
+import { API_OPTIONS, buildCapabilityPromptPrefix, capabilityOptions, imageToolOption } from "./capabilities.mjs";
 import { git } from "./checkpoints.mjs";
 import { sniffImage } from "./local_open.mjs";
 import { isExhausted, pickCoordinator, pickForTask } from "./router.mjs";
@@ -461,9 +461,11 @@ export function imagePathsInReply(text) {
 // ------------------------------------------------------------------------------------------------ service
 /**
  * deps: store, orchestrator (object or getter), studio (object or getter), dataDir, generateImage({ optionId, prompt, signal }),
+ * localImage() -> the generator on this PC ({ ready, state, modelLabel }), nanoBanana() -> { status, resetsAt }, onImageRun(run) -> its
+ * evidence (tool_cooldowns.mjs),
  * runCommand(file, args, opts) for git, imageKeys() -> { openai, gemini }, saveUpload([{ name, dataUrl }]) -> [{ name, url, path }].
  */
-export function createProjectWizardService({ store, orchestrator, studio, dataDir, generateImage = null, runCommand = execHiddenAsync, imageKeys = () => ({}), saveUpload = null, home = os.homedir(), env = process.env, questionsTimeoutMs = QUESTIONS_TIMEOUT_MS, conceptTimeoutMs = CONCEPT_TIMEOUT_MS }) {
+export function createProjectWizardService({ store, orchestrator, studio, dataDir, generateImage = null, runCommand = execHiddenAsync, imageKeys = () => ({}), localImage = () => null, nanoBanana = () => null, onImageRun = null, saveUpload = null, home = os.homedir(), env = process.env, questionsTimeoutMs = QUESTIONS_TIMEOUT_MS, conceptTimeoutMs = CONCEPT_TIMEOUT_MS }) {
   const attDir = path.join(dataDir, "attachments");
   const live = (x) => (typeof x === "function" ? x() : x) || null;
   const building = new Set(); // target folders a scaffold is writing right now
@@ -478,13 +480,19 @@ export function createProjectWizardService({ store, orchestrator, studio, dataDi
 
   async function backends() {
     const st = await providersNow();
-    const options = capabilityOptions("image_gen", { providers: st.providers, keys: keysNow() });
+    let tool = null; try { tool = localImage(); } catch { tool = null; }
+    let nano = null; try { nano = nanoBanana(); } catch { nano = null; }
+    const cooling = nano?.status === "cooling_down";
+    const options = capabilityOptions("image_gen", { providers: st.providers, keys: keysNow(), localImage: tool?.ready === true, nanoBananaCoolingDown: cooling });
     const seat = options.find((o) => o.id === "gemini") || null;
     const full = seat ? isExhausted(st.providers.gemini, "worker", st) : false;
     const has = (id) => typeof generateImage === "function" && options.some((o) => o.id === id);
-    const s = { hasGeminiSeat: Boolean(seat), geminiOnSave: seat?.save === true, geminiAtLimit: Boolean(full), hasGeminiApi: has("gemini_image"), hasOpenAiApi: has("openai_image") };
-    const order = [...(s.hasGeminiSeat && !s.geminiOnSave && !full ? ["gemini"] : []), ...(s.hasGeminiApi ? ["gemini_image"] : []), ...(s.hasOpenAiApi ? ["openai_image"] : [])];
-    return { ...s, order, preferredImageBackend: order[0] || null, provider: st.providers?.gemini || null };
+    const s = { hasGeminiSeat: Boolean(seat), geminiOnSave: seat?.save === true, geminiAtLimit: Boolean(full), hasGeminiApi: has("gemini_image"), hasOpenAiApi: has("openai_image"), hasLocalImage: has("local_image"), localImageBusy: tool?.state === "busy", localImageLabel: tool?.modelLabel || null, nanoBananaCoolingDown: cooling, nanoBananaResetsAt: cooling ? nano.resetsAt || null : null };
+    // v2.8.4: what costs nothing extra comes first: the sign-in, then this PC, and only then a paid key
+    const order = [...(s.hasGeminiSeat && !s.geminiOnSave && !full && !cooling ? ["gemini"] : []), ...(s.hasLocalImage ? ["local_image"] : []), ...(s.hasGeminiApi ? ["gemini_image"] : []), ...(s.hasOpenAiApi ? ["openai_image"] : [])];
+    // a generator that costs nothing extra is set up, whether or not it can paint this minute
+    const hasFree = s.hasGeminiSeat || (tool?.enabled !== false && (tool?.ready === true || tool?.source === "saved"));
+    return { ...s, hasFree, order, preferredImageBackend: order[0] || null, provider: st.providers?.gemini || null };
   }
 
   /** The parent folder of the active project (or the newest one that is usable) as a starting suggestion, else "". */
@@ -495,7 +503,7 @@ export function createProjectWizardService({ store, orchestrator, studio, dataDi
   }
 
   async function meta() {
-    const { provider, ...image } = await backends(); // image.order = every generator a picture may use, in order
+    const { provider, hasFree, ...image } = await backends(); // image.order = every generator a picture may use, in order
     const types = Object.values(WIZARD_TYPES).map(({ scaffoldFolders: _f, ...t }) => ({ ...structuredClone(t), conceptSlots: t.conceptSlots.map(({ brief: _b, ...s }) => ({ ...s })), departments: STUDIO_PRESETS[t.presetId].departments.length }));
     return { ok: true, types, image, defaultParentDir: defaultParentDir() };
   }
@@ -557,7 +565,8 @@ export function createProjectWizardService({ store, orchestrator, studio, dataDi
       const startedAt = Date.now();
       const text = [buildCapabilityPromptPrefix("image_gen", { optionId: "gemini" }), "", `Save the finished picture in your current working folder as ${slotId}.png. Create no other files and change nothing outside that folder.`, "", prompt].join("\n");
       const r = await runSeat({ provider, prompt: text, cwd: stage, readOnly: false, task: "Guided Creator: concept art" }, { timeoutMs: conceptTimeoutMs, signal });
-      if (!r.ok) return { ok: false, error: oneLine(r.error, 300) || "the image run failed" };
+      const note = (imageProduced) => { try { onImageRun?.({ providerId: provider.id, res: r, imageProduced, runId: r.workerId || null, workerId: r.workerId || null, startedAt }); } catch { /* the picture matters more */ } };
+      if (!r.ok) { note(false); return { ok: false, error: oneLine(r.error, 300) || "the image run failed" }; }
       const own = []; // the working folder first, then a file Antigravity kept in its own artifact folder
       try { for (const e of fs.readdirSync(stage, { recursive: true, withFileTypes: true })) if (e.isFile() && /\.(?:png|jpe?g|webp)$/i.test(e.name)) own.push(path.join(e.parentPath || e.path, e.name)); } catch { /* nothing saved here */ }
       own.sort((x, y) => Number(path.basename(y).startsWith(slotId)) - Number(path.basename(x).startsWith(slotId)));
@@ -567,41 +576,52 @@ export function createProjectWizardService({ store, orchestrator, studio, dataDi
         const img = readConfinedImage(f, roots, { sinceMs: startedAt });
         if (img.error) { error = img.error; continue; }
         const name = `wiz_${shortId()}${img.ext}`; fs.writeFileSync(path.join(attDir, name), img.buf, { flag: "wx" });
-        return { ok: true, name };
+        note(true); return { ok: true, name };
       }
-      return { ok: false, error };
+      note(false); return { ok: false, error };
     });
   }
   async function conceptFromApi({ optionId, prompt, signal }) {
     let r; try { r = await generateImage({ optionId, prompt, signal }); } catch (e) { r = { ok: false, error: e?.message }; }
-    if (signal?.aborted) return { ok: false, error: "cancelled" };
-    if (!r?.ok) return { ok: false, error: oneLine(r?.error, 300) || "the image service failed" };
+    if (signal?.aborted) return { ok: false, cancelled: true, error: "cancelled" };
+    if (!r?.ok) return { ok: false, ...(r?.cancelled ? { cancelled: true } : {}), error: `${oneLine(r?.error, 300) || "the image service failed"}${r?.retryAfterSec ? ` (try again in ${r.retryAfterSec} s)` : ""}` };
     const name = path.basename(String(r.name || r.url || "")); const img = readConfinedImage(path.join(attDir, name), [attDir]);
     return img.error ? { ok: false, error: img.error } : { ok: true, name };
   }
 
   /**
-   * One picture for one slot. backend: null / "auto" = the Gemini seat, then a configured image API; or exactly one of
-   * "gemini", "gemini_image", "openai_image". A Gemini seat on SAVE is only used when it was picked by name.
+   * One picture for one slot. backend: null / "auto" = the Gemini seat, then the generator on this PC; or exactly one of
+   * "gemini", "local_image", "gemini_image", "openai_image". A Gemini seat on SAVE is only used when it was picked by name.
+   * v2.8.4: a paid key never steps in for a free generator that failed or is busy (409 paid_confirm, the page asks). "auto"
+   * reaches a key only when no free generator is set up at all, and then the first one only.
    */
   async function generateConcept({ typeId, slotId, answers = {}, customPrompt = "", backend = null, signal = null } = {}) {
     const prompt = buildConceptPrompt({ typeId, slotId, answers, customPrompt }); refuseIfPaused();
     const b = await backends(); const wanted = backend == null || backend === "" || backend === "auto" ? null : String(backend);
-    if (wanted && wanted !== "gemini" && !Object.hasOwn(API_OPTIONS, wanted)) throw httpError(400, "Unknown image generator.");
-    const order = wanted ? [wanted] : b.order;
-    if (wanted === "gemini" ? !b.hasGeminiSeat : wanted ? !b[wanted === "gemini_image" ? "hasGeminiApi" : "hasOpenAiApi"] : !order.length) {
+    const usable = { gemini: b.hasGeminiSeat, local_image: b.hasLocalImage, gemini_image: b.hasGeminiApi, openai_image: b.hasOpenAiApi };
+    if (wanted && !Object.hasOwn(usable, wanted)) throw httpError(400, "Unknown image generator.");
+    const isPaid = (id) => Object.hasOwn(API_OPTIONS, id); const paid = b.order.filter(isPaid);
+    const order = wanted ? [wanted] : b.hasFree ? b.order.filter((id) => !isPaid(id)) : b.order.slice(0, 1);
+    const askPaid = (why) => httpError(409, `${why} ${paid.map((id) => API_OPTIONS[id].label).join(" or ")} can make this picture, billed to your API key, if you choose it.`, { code: "paid_confirm" });
+    if (wanted ? !usable[wanted] : !order.length) {
+      if (!wanted && paid.length) throw askPaid(b.geminiOnSave ? "Gemini is on SAVE." : b.geminiAtLimit ? "Gemini is at its usage limit." : b.nanoBananaCoolingDown ? "Nano Banana (Gemini's image tool) is cooling down." : "The local image generator is not ready.");
       if (!wanted && b.geminiOnSave) throw httpError(409, "Gemini is on SAVE. Use it anyway for this picture, or upload your own.", { code: "gemini_on_save" });
+      if (!wanted && b.hasGeminiSeat && !b.geminiAtLimit && b.nanoBananaCoolingDown) throw httpError(409, "Nano Banana (Gemini's image tool) is cooling down and no other image generator is set up. Try it anyway for this picture, wait, or upload your own.", { code: "nano_banana_cooling" });
       throw httpError(409, b.geminiAtLimit ? "Gemini is at its usage limit and no image API key is set. Upload your own picture instead." : "No image generator is set up. Sign in to Antigravity or add an image API key, or upload your own picture.", { code: "no_image_backend" });
     }
-    const errors = [];
+    const errors = []; let stopped = false;
     for (const id of order) {
       if (signal?.aborted) throw httpError(409, "Cancelled.");
       refuseIfPaused();
       const r = id === "gemini" ? await conceptFromSeat({ provider: b.provider, slotId, prompt, signal }) : await conceptFromApi({ optionId: id, prompt, signal });
       if (r.ok) return { ok: true, slotId, name: r.name, url: `/api/attachments/${r.name}`, prompt, backend: id, ...(errors.length ? { notice: `${errors.join(" ")} Another image service was used.` } : {}) };
-      errors.push(`${id === "gemini" ? "Gemini" : API_OPTIONS[id].label}: ${r.error}.`);
+      errors.push(`${id === "gemini" ? "Gemini" : imageToolOption(id).label}: ${r.error}.`);
+      if (r.cancelled) { stopped = true; break; } // a stopped picture never moves on to another (maybe paid) service
     }
     if (signal?.aborted) throw httpError(409, "Cancelled.");
+    refuseIfPaused();
+    const other = paid.filter((id) => !order.includes(id));
+    if (!wanted && !stopped && other.length) { paid.splice(0, paid.length, ...other); throw askPaid(`The picture could not be made. ${errors.join(" ")}`); }
     throw httpError(409, `The picture could not be made. ${errors.join(" ")}`, { code: "image_failed" });
   }
 

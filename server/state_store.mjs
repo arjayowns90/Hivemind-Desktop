@@ -1537,6 +1537,8 @@ function freshState() {
       spellLearned: {}, // learned auto-corrections { typo: correction } from right-click spelling picks
       // v2.3 Settings › Chat Links: what a left-click on each type of chat link does (validated allowlist, web/link_click.js)
       linkClick: { ...LINK_CLICK_DEFAULTS },
+      // v2.8.4 local image generator: on / off + defaults (null = the generator's own config.json). Its folder is machine-local.
+      localImage: { ...DEFAULT_LOCAL_IMAGE_SETTINGS },
     },
     protocol: "normal",
     protocolUpdatedAt: 0,
@@ -1550,6 +1552,27 @@ function freshState() {
     planRuns: {}, // v2.3 whole-plan Start Work controllers, keyed by projectId (normalizePlanRuns)
     activeProjectId: null,
   };
+}
+
+/** v2.8.4 settings.localImage: { enabled, steps, width, height }; null = use config.json. strict: throw instead of dropping. */
+export const DEFAULT_LOCAL_IMAGE_SETTINGS = Object.freeze({ enabled: true, steps: null, width: null, height: null });
+const LOCAL_IMAGE_RANGES = Object.freeze({ steps: [1, 30], width: [256, 1536], height: [256, 1536] });
+export function normalizeLocalImageSettings(patch, base = DEFAULT_LOCAL_IMAGE_SETTINGS, { strict = false } = {}) {
+  const obj = (v) => v && typeof v === "object" && !Array.isArray(v);
+  const out = { ...DEFAULT_LOCAL_IMAGE_SETTINGS };
+  const merge = (src, hard) => {
+    for (const [k, v] of Object.entries(src)) {
+      if (k === "enabled") { if (typeof v === "boolean") out.enabled = v; else if (hard) throw new Error("localImage.enabled must be true or false"); continue; }
+      const range = Object.hasOwn(LOCAL_IMAGE_RANGES, k) ? LOCAL_IMAGE_RANGES[k] : null;
+      if (!range) { if (hard) throw new Error(`localImage: unknown setting "${String(k).slice(0, 40)}"`); continue; }
+      if (v === null || v === "") out[k] = null;
+      else if (typeof v === "number" && Number.isInteger(v) && v >= range[0] && v <= range[1]) out[k] = v;
+      else if (hard) throw new Error(`localImage.${k} must be a whole number from ${range[0]} to ${range[1]}`);
+    }
+  };
+  if (obj(base)) merge(base, false);
+  if (obj(patch)) merge(patch, strict); else if (patch != null && strict) throw new Error("localImage must be an object of { enabled, steps, width, height }");
+  return out;
 }
 
 const SPELL_WORD_RE = /^[a-z][a-z'-]{0,63}$/;
@@ -1989,7 +2012,17 @@ export class StateStore {
     if (typeof this.state.settings.spellCheck !== "boolean") this.state.settings.spellCheck = true; // v1.3.26
     this.state.settings.spellDictionary = normalizeSpellDictionary(this.state.settings.spellDictionary);
     this.state.settings.spellLearned = normalizeSpellLearned(this.state.settings.spellLearned); // corruption-safe
+    // v2.8.4 (SET-07) one-time: a saved "side_panel" for images was only the old default written out, so it moves to the
+    // full-window viewer once. Decided on the RAW saved value; the marker is stamped on every start (fresh installs too), so a
+    // Side Panel the user picks later stays. Kept inside settings: works in SQLite and JSON storage, never counts as a repair.
+    let linkClickMoved = false;
+    if (savedSettings.linkClickLightboxV284 !== true) {
+      if (saved && savedSettings.linkClick?.image === "side_panel") this.state.settings.linkClick = { ...savedSettings.linkClick, image: "lightbox" };
+      linkClickMoved = Boolean(saved);
+    }
+    this.state.settings.linkClickLightboxV284 = true;
     this.state.settings.linkClick = normalizeLinkClick(null, this.state.settings.linkClick); // v2.3 (corruption-safe, every type present)
+    this.state.settings.localImage = normalizeLocalImageSettings(null, this.state.settings.localImage); // v2.8.4 (corruption-safe)
     // v1.2.19: a thread's stored next-prompt suggestion is a short single line or null
     for (const t of this.state.threads || []) if (t && "nextSuggestion" in t) t.nextSuggestion = cleanSuggestion(t.nextSuggestion);
     try { this.state.settings.capabilityDefaults = normalizeCapabilityDefaults(this.state.settings.capabilityDefaults); } catch { this.state.settings.capabilityDefaults = {}; }
@@ -2093,7 +2126,7 @@ export class StateStore {
         }
       }
     }
-    if (stale || timesFixed || migrated || repaired || bgZonesMoved || planRunsChanged || archivesMoved || loaded.status === "corrupt") { try { this.save(); } catch { /* reported on the next save */ } }
+    if (stale || timesFixed || migrated || repaired || bgZonesMoved || linkClickMoved || planRunsChanged || archivesMoved || loaded.status === "corrupt") { try { this.save(); } catch { /* reported on the next save */ } }
     this.syncShellSettings();
   }
 
@@ -2680,6 +2713,7 @@ export class StateStore {
     }
     // v2.3 Chat Links: per-file-type left-click action (merged per type; null resets one type; unknown types / actions rejected)
     if ("linkClick" in patch) ui.linkClick = normalizeLinkClick(patch.linkClick, this.state.settings.linkClick, { strict: true });
+    if ("localImage" in patch) ui.localImage = normalizeLocalImageSettings(patch.localImage, this.state.settings.localImage, { strict: true }); // v2.8.4
     // v1.2.30 backgrounds: global mode, folder slideshow (folder must exist); v1.3.x whole-zone overrides (null = follow global)
     if ("bgMode" in patch) ui.bgMode = normalizeBgMode(patch.bgMode);
     if ("bgSlideshow" in patch) ui.bgSlideshow = normalizeSlideshow(patch.bgSlideshow, this.state.settings.bgSlideshow);

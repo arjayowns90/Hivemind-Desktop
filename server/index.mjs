@@ -52,6 +52,8 @@ import { threadToMarkdown, markdownFileName, uiBootstrap, injectBootstrap } from
 import { handoffPrompt } from "./handoff.mjs";
 import { resolveCapabilityRoute, resolveCapabilityChoice, buildCapabilityPromptPrefix, fetchYoutubeContext, generateImageViaApi, CAPABILITIES, detectBrowseIntent } from "./capabilities.mjs";
 import { validateBrowserUrl, buildBrowserPromptBlock } from "./browser_engine.mjs";
+import { createLocalImageService, LOCAL_IMAGE_BODY_MAX, LOCAL_IMAGE_ROUTE, LOCAL_IMAGE_TOKEN_HEADER } from "./local_image.mjs"; // v2.8.4 (WRK-25)
+import { createToolCooldowns, isImageToolLimit } from "./tool_cooldowns.mjs"; // v2.8.4 (HST-12)
 import { createAgentBrowser, isScopedBrowserPath, BROWSER_TOKEN_HEADER } from "./agent_browser.mjs"; // v2.3 (BRW-03/04) one signed-in native Browser
 import { applyPermissionsPatch } from "./browser_approvals.mjs"; // v2.4.4 (BRW-04) revocable approval scopes
 import { createBrowserStore } from "./browser_store.mjs";
@@ -373,6 +375,7 @@ export async function startServer({
   workTimerOptions = {}, // v1.2.29 Start / Stop Work timers: { clock, heartbeatMs, horizonMs }; false = engine off (tests)
   grammarOptions = {}, // one-shot Fix grammar options: { timeoutMs } (tests)
   storage = undefined, // v2.0.0: defaults to "sqlite" (auto-migrates state.json with backup); HIVEMIND_STORAGE=json overrides
+  localImageOptions = {}, // v2.8.4: { spawnImpl, killTree, checkHardware, timeoutMs, ... } for createLocalImageService (tests inject fakes)
   storageHygiene = {}, // v2.4.3: weekly hygiene schedule { firstDelayMs, intervalMs, busyRetryMs }; false = off (tests)
 } = {}) {
   const token = resolveAccessToken({ requireAuth, accessToken });
@@ -579,11 +582,11 @@ export async function startServer({
   const getRouterState = async () => {
     const d = await getDiscovery();
     const t = await freshTelemetry();
-    return buildRouterState({
+    return { ...buildRouterState({
       providers: d.providers, telemetry: t.providers, priorities: store.state.priorities,
       enabled: store.state.settings.enabled, order: store.state.order, protocol: store.getProtocol(),
       safety: routerSafety(), claudeActive: runners.claudeStatus ? runners.claudeStatus().active : 0,
-    });
+    }), ...routerImageFlags() };
   };
 
   // v1.2.13: GET /api/state only needs provider availability for the slash table + model catalog. It used to await
@@ -595,11 +598,11 @@ export async function startServer({
     const t = telemetry.peek();
     if (!disc || !t) return getRouterState(); // first load: nothing cached yet
     if (telemetry.isStale(telemetryMaxAgeMs) || Date.now() - discAt >= discoveryTtlMs) getRouterState().catch(() => { /* next request retries */ });
-    return buildRouterState({
+    return { ...buildRouterState({
       providers: disc.providers, telemetry: t.providers, priorities: store.state.priorities,
       enabled: store.state.settings.enabled, order: store.state.order, protocol: store.getProtocol(),
       safety: routerSafety(), claudeActive: runners.claudeStatus ? runners.claudeStatus().active : 0,
-    });
+    }), ...routerImageFlags() };
   };
 
   // ---- automatic quota-reset wake-up ----
@@ -803,10 +806,47 @@ export async function startServer({
     try { openai = openai || keystore.status().hasOpenAiKey === true; } catch { /* key store unreadable: env only */ }
     return { openai, gemini: Boolean(envKey("GEMINI_API_KEY", "GOOGLE_API_KEY")) };
   };
-  const generateImage = async ({ optionId, prompt, signal = null }) => {
+  // v2.8.4 (WRK-25): the one generator on this PC. The folder is machine-local (never in a backup), like the voice models folder.
+  let machineLocal = readMachineLocal(dataDir);
+  let endingNow = 0; // END NOW runs that still tear things down: no picture is admitted, whatever the protocol says meanwhile
+  const localImage = createLocalImageService({
+    dataDir,
+    getSavedDir: () => (typeof machineLocal.localImageGenDir === "string" && machineLocal.localImageGenDir ? machineLocal.localImageGenDir : null),
+    getProjectPaths: () => (store.state.projects || []).map((x) => x?.path),
+    getBlockedRoots: () => (store.state.projects || []).flatMap((x) => [x?.path, ...(Array.isArray(x?.extraFolders) ? x.extraFolders : [])]),
+    getSettings: () => store.state.settings.localImage, getProtocol: () => (endingNow ? "end_now" : store.getProtocol()), isHeld: () => Boolean(orchestrator.updateHold),
+    checkHardware: (o) => hardware.check(store.getSafety(), o),
+    // everything heavy but the asking bee itself (it would wait for its own slot forever), and local models that hold video memory
+    otherHeavy: (workerId) => [...orchestrator.heavyWorkers].filter((id) => id !== workerId).length + (runners.listRuns ? runners.listRuns() : []).filter((r) => r.kind === "local").length,
+    onProgress: (workerId) => runners.noteRunProgress?.(workerId),
+    onChange: () => toolCooldowns.publish(), onIdle: () => orchestrator.wakeGuardWaiters(),
+    ...localImageOptions,
+  });
+  const toolCooldowns = createToolCooldowns({ store, emit: (type, data) => broadcast(type, data), getLocalImage: () => localImage.status(), scrub: (s) => (runners.scrubSecrets ? runners.scrubSecrets(s) : s) });
+  /** Is this image run's failure Nano Banana's own limit? Pictures the bee made on this PC say nothing about Nano Banana. */
+  const noteImageRun = ({ providerId, res, imageProduced = false, runId = null, workerId = null, startedAt = null }) => {
+    toolCooldowns.noteImageRun({ providerId, res, runId, startedAt, imageProduced: imageProduced && !localImage.madeBy(workerId) });
+    // any other failure, Gemini's own text quota included, is judged as usual
+    return !imageProduced && providerId === "gemini" && toolCooldowns.isCooling() && isImageToolLimit(res);
+  };
+  const imageRouting = () => { const s = localImage.status(); return { localImage: s.ready, localImageLabel: s.modelLabel, nanoBananaCoolingDown: toolCooldowns.isCooling() }; };
+  const routerImageFlags = () => ({ localImageReady: localImage.status().ready, nanoBananaCoolingDown: toolCooldowns.isCooling() });
+  /** The pictures attached to a chat message, as reference bytes (attachments folder only, by plain file name). */
+  const attachedPictures = (urls) => (Array.isArray(urls) ? urls : []).map((u) => /^\/api\/attachments\/([\w-]+\.(?:png|jpg|webp))$/.exec(String(u || ""))?.[1]).filter(Boolean).slice(0, 4)
+    .map((name) => { try { return { bytes: fs.readFileSync(path.join(dataDir, "attachments", name)) }; } catch { return null; } }).filter(Boolean);
+  const generateImage = async ({ optionId, prompt, signal = null, pictures = [] }) => {
     let key = null;
     if (optionId === "openai_image") { try { key = keystore.status().hasOpenAiKey ? await keystore.getKey("openaiApiKey") : null; } catch { key = null; } key = key || envKey("OPENAI_API_KEY"); }
     else if (optionId === "gemini_image") key = envKey("GEMINI_API_KEY", "GOOGLE_API_KEY");
+    if (optionId === "local_image") {
+      const l = await localImage.generate({ prompt, references: localImage.status().supportsReferenceImages ? attachedPictures(pictures) : [] }, { signal });
+      if (!l.ok) return l; // cancelled, busy or failed: nothing is saved, and no paid service is tried from here
+      const file = `gen_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}.png`;
+      fs.mkdirSync(path.join(dataDir, "attachments"), { recursive: true });
+      fs.writeFileSync(path.join(dataDir, "attachments", file), Buffer.from(l.base64, "base64"));
+      toolCooldowns.noteLocalImageSuccess();
+      return { ok: true, name: file, url: `/api/attachments/${file}`, text: `${l.modelLabel} · ${l.width} × ${l.height} · ${Math.max(1, Math.round(l.durationMs / 1000))} s on this PC` };
+    }
     const r = await generateImageViaApi({ optionId, prompt, key, signal, ...(imageFetch ? { fetchImpl: imageFetch } : {}) });
     if (!r.ok) return r; // a cancelled call ends here too, so nothing is saved
     const ext = IMAGE_TYPES[r.mime] || ".png";
@@ -848,7 +888,12 @@ export async function startServer({
     undoCheckpoint: ({ threadId, checkpointId }) => revertCheckpoint(threadId, checkpointId, { allowBusy: true }), // v1.3.12: instant Checkpoint Undo from chat
     onAuthError: (info) => markAuthFailed(info), // v1.2.22: runtime "not signed in" -> Sign-In prompt bar
     // Anti-lockup guards run before EVERY worker start, against live RAM / GPU / VRAM readings.
-    checkGuards: async ({ isLocal, isHeavy, isGpu, heavyActive }) => hardware.check(store.getSafety(), { isLocal, isHeavy, isGpu, heavyActive }),
+    checkGuards: async ({ isLocal, isHeavy, isGpu, heavyActive }) => {
+      // v2.8.4 (WRK-25): a local model and a local render would both load gigabytes into the same video memory
+      if (isLocal && localImage.running && store.getSafety()?.singleHeavyTask !== false) return { ok: false, guard: "localImage", reason: "anti-lockup: a picture is rendering on this PC's GPU" };
+      return hardware.check(store.getSafety(), { isLocal, isHeavy, isGpu, heavyActive });
+    },
+    localImage: { ready: () => localImage.status().ready, coolingDown: () => toolCooldowns.isCooling(), running: () => localImage.running, cancelAll: (reason) => localImage.cancelAll(reason), noteRun: noteImageRun },
     getHardware: async () => { await Promise.race([hardware.ready, new Promise((r) => setTimeout(r, 3000).unref?.())]); return hardwareSnapshot(); },
     // Worker output is scrubbed of the stored Anthropic key before it is broadcast or saved.
     scrub: (s) => (runners.scrubSecrets ? runners.scrubSecrets(s) : s),
@@ -895,17 +940,19 @@ export async function startServer({
    * END NOW: stop first, save second. Latch in memory (no I/O), cancel queued dispatches, kill every worker process
    * tree, stop the interactive terminal session, and only then persist. A locked state file can never block the kill.
    */
-  const endNow = async (reason = "") => {
+  const endNow = async (reason = "") => { endingNow++; try { return await endEverything(reason); } finally { endingNow--; } };
+  const endEverything = async (reason) => {
     store.latchProtocol("end_now");
     // v1.2.24: mark every in-flight Queen/review turn stopped & hold every thread message queue BEFORE killing PIDs,
     // so no turn mid-await between workers and review (or waiting queue) can fire another step.
     const cancelledQueued = orchestrator.stopAllTurns ? orchestrator.stopAllTurns("protocol end_now") : orchestrator.cancelQueued("protocol end_now");
+    const imagesStopped = localImage.cancelAll("END NOW"); // v2.8.4 (WRK-25)
     const jobsStopped = jobRegistry.stopAll("end_now"); // v2.6.0: marked stopped right here, so nothing relaunches what killAll() ends
     let killed = []; let killError = null;
     try { killed = await runners.killAll(); } catch (e) { killError = String(e?.message || e); }
     let terminalStopped = false;
     try { terminalStopped = await terminal.stopAll(); } catch { /* best effort */ }
-    await Promise.race([jobsStopped, new Promise((r) => setTimeout(r, 5000).unref?.())]);
+    await Promise.race([Promise.all([jobsStopped, imagesStopped]), new Promise((r) => setTimeout(r, 5000).unref?.())]);
     let saveError = null;
     try { store.setProtocol("end_now", reason); } catch (e) { saveError = String(e?.message || e); }
     return { protocol: store.getProtocol(), killed, cancelledQueued, terminalStopped, saveError, killError };
@@ -924,18 +971,19 @@ export async function startServer({
     const active = runners.listRuns ? runners.listRuns().length : 0;
     const queued = orchestrator.workerSlots().queued;
     const busyThreads = orchestrator.busyThreadIds ? orchestrator.busyThreadIds().length : 0;
-    if (!active && !queued && !busyThreads && !jobRegistry.activeCount() && !terminal.session?.running) return;
-    syncKilling = true;
+    if (!active && !queued && !busyThreads && !jobRegistry.activeCount() && !terminal.session?.running && !localImage.running && !localImage.queued) return;
+    syncKilling = true; endingNow++;
     try {
       const cancelledQueued = orchestrator.stopAllTurns ? orchestrator.stopAllTurns("antigravity end_now") : orchestrator.cancelQueued("antigravity end_now");
+      const imagesStopped = localImage.cancelAll("END NOW"); // v2.8.4 (WRK-25)
       const jobsStopped = jobRegistry.stopAll("end_now"); // v2.6.0: before killAll(), see endNow()
       let killed = [];
       try { killed = await runners.killAll(); } catch { /* best effort */ }
-      await Promise.race([jobsStopped, new Promise((r) => setTimeout(r, 5000).unref?.())]);
+      await Promise.race([Promise.all([jobsStopped, imagesStopped]), new Promise((r) => setTimeout(r, 5000).unref?.())]);
       let terminalStopped = false;
       try { terminalStopped = await terminal.stopAll(); } catch { /* best effort */ }
       broadcast("sync_end_now", { killed, cancelledQueued, terminalStopped, at: Date.now() });
-    } finally { syncKilling = false; }
+    } finally { syncKilling = false; endingNow--; }
   };
   const updateSyncWatcher = () => {
     if (store.syncOn && !syncTimer) {
@@ -1029,7 +1077,6 @@ export async function startServer({
   // v2.4.3 (SET-06): a machine-local custom folder (<dataDir>/machine_local.json, never exported / restored) may point
   // elsewhere; ONE dynamic resolver feeds the model manager and the Sherpa worker's runtime thunk.
   const voiceModelsDir = voiceModelOptions.modelsDir || path.join(dataDir, "models");
-  let machineLocal = readMachineLocal(dataDir);
   const customModelsDir = () => (typeof machineLocal.modelsDir === "string" && machineLocal.modelsDir ? machineLocal.modelsDir : null);
   const resolveModelsDir = () => customModelsDir() || voiceModelsDir;
   const modelsFolderStatus = () => modelsDirStatus({ customDir: customModelsDir(), defaultDir: voiceModelsDir });
@@ -1372,6 +1419,15 @@ export async function startServer({
       return { env: { HIVEMIND_BROWSER_TOKEN: t.token, HIVEMIND_BROWSER_URL: `http://127.0.0.1:${boundPort}/api/agent-browser`, HIVEMIND_BROWSER_CLI: agentBrowserCli, HIVEMIND_BROWSER_NODE: process.execPath }, revoke: t.revoke };
     },
   });
+  // v2.8.4 (WRK-25): the same for the generator on this PC, only while it is ready; the CLI's port is known at this point
+  const localImageCli = path.join(HERE, "local_image_cli.mjs");
+  runners.configureLocalImage?.({
+    mint: ({ workerId }) => {
+      if (!localImage.status().ready) return null;
+      const t = localImage.mintToken({ workerId });
+      return { env: { HIVEMIND_IMAGE_TOKEN: t.token, HIVEMIND_IMAGE_URL: `http://127.0.0.1:${boundPort}${LOCAL_IMAGE_ROUTE}`, HIVEMIND_IMAGE_CLI: localImageCli, HIVEMIND_IMAGE_NODE: process.execPath }, revoke: t.revoke };
+    },
+  });
   /**
    * Agent browsing ("open <url>" in chat): the page opens in a background tab of the user's real signed-in native Browser
    * and the active model gets its text snapshot (+ a screenshot when the page could paint). No host = an honest error.
@@ -1559,6 +1615,7 @@ export async function startServer({
   // v2.7.0 Guided Project Creator: concept images, follow-up questions and the project scaffold (all user clicks)
   const wizard = createProjectWizardService({
     store, dataDir, orchestrator: () => orchestrator, studio: () => hive.studio, generateImage, imageKeys: capabilityKeys,
+    localImage: () => localImage.status(), nanoBanana: () => toolCooldowns.snapshot().nano_banana, onImageRun: noteImageRun, // v2.8.4
     saveUpload: (list) => saveMessageAttachments(list, dataDir), ...(homeDir ? { home: homeDir } : {}),
   });
   const v2 = createV2Router({
@@ -1609,6 +1666,25 @@ export async function startServer({
       const agentRec = browserTok !== undefined && m === "POST" && isScopedBrowserPath(p) ? agentBrowser.authenticate(String(browserTok)) : null;
       if ((browserTok !== undefined && !agentRec) || (isScopedBrowserPath(p) && !agentRec)) {
         return send(res, 401, { error: "unauthorized: browser tokens are only valid on /api/agent-browser/action and /api/agent-browser/snapshot while their bee runs" });
+      }
+      // v2.8.4 (WRK-25): a bee's local image token opens ONLY POST /api/tools/local-image, and that route takes nothing else
+      const imageTok = req.headers[LOCAL_IMAGE_TOKEN_HEADER];
+      const imageRec = imageTok !== undefined && m === "POST" && p === LOCAL_IMAGE_ROUTE ? localImage.authenticate(String(imageTok)) : null;
+      if ((imageTok !== undefined && !imageRec) || (p === LOCAL_IMAGE_ROUTE && !imageRec)) {
+        return send(res, 401, { error: "unauthorized: local image tokens are only valid on POST /api/tools/local-image while their bee runs" });
+      }
+      if (imageRec) {
+        const gone = new AbortController(); res.on("close", () => { if (!res.writableEnded) gone.abort(); }); // the bee's command was stopped
+        const body = await readBody(req, LOCAL_IMAGE_BODY_MAX);
+        if (res.destroyed && !res.writableEnded) gone.abort();
+        // the bee may have ended while its (up to 40 MB) body arrived
+        if (localImage.authenticate(String(imageTok)) !== imageRec) return send(res, 401, { error: "unauthorized: this local image token has ended" });
+        const r = await localImage.generateForToken(imageRec, body, { signal: gone.signal });
+        if (r.ok) toolCooldowns.noteLocalImageSuccess();
+        const requestId = /^[\w-]{1,64}$/.test(String(body?.requestId || "")) ? { requestId: String(body.requestId) } : {};
+        const { ok, mime, base64, width, height, seed, durationMs, error, code, retryAfterSec } = r;
+        return ok ? send(res, 200, { ok, mime, base64, width, height, seed, durationMs, ...requestId })
+          : send(res, retryAfterSec ? 429 : code || r.cancelled ? 409 : 502, { ok: false, error, ...(retryAfterSec ? { retryAfterSec } : {}), ...requestId });
       }
       if (token && p.startsWith("/api/") && !vizScoped && !pluginScoped && !agentRec && !tokenMatches(String(req.headers["x-hivemind-token"] || url.searchParams.get("token") || ""), token)) {
         res.setHeader("www-authenticate", "X-Hivemind-Token");
@@ -1681,6 +1757,22 @@ export async function startServer({
         const run = typeof launchSignIn === "function" ? launchSignIn : launchSignInTerminal;
         const out = await run(cli, c.path, { cwd, onExit });
         return send(res, 200, out);
+      }
+      // ---- v2.8.4 Local image generator (Settings) + tool cooldowns (right rail). Status only looks at files, never starts anything.
+      if (m === "GET" && p === "/api/local-image/status") return send(res, 200, localImage.status({ fresh: true }));
+      if (m === "POST" && p === "/api/local-image/detect") { await readBody(req, 1024); return send(res, 200, localImage.detect()); }
+      if (m === "POST" && p === "/api/local-image/dir") {
+        const body = await readBody(req, 8 * 1024);
+        const dir = body?.path === null || body?.path === "" ? null : body?.path;
+        const v = dir === null ? { ok: true, dir: null } : localImage.validate(dir);
+        if (!v.ok) return send(res, 400, { error: `This folder cannot be used: ${v.error}` });
+        machineLocal = writeMachineLocal(dataDir, { localImageGenDir: v.dir });
+        return send(res, 200, localImage.refresh());
+      }
+      if (m === "GET" && p === "/api/tool-cooldowns") return send(res, 200, toolCooldowns.snapshot());
+      if (m === "POST" && p === "/api/tool-cooldowns/reset") {
+        const body = await readBody(req, 1024);
+        return send(res, 200, toolCooldowns.reset({ tool: body?.tool, action: body?.action, minutes: body?.minutes ?? null }));
       }
       if (m === "GET" && p === "/api/metrics") {
         return send(res, 200, metrics.snapshot());
@@ -1848,6 +1940,7 @@ export async function startServer({
         const pinsBefore = JSON.stringify(store.state.settings.modelPins || {});
         const plansBefore = JSON.stringify(store.state.settings.planLabels || {});
         const s = store.updateSettings(body);
+        if ("localImage" in body) toolCooldowns.publish(); // v2.8.4: the header pill follows the switch at once
         applySafety();
         orchestrator.pumpSlots(); // a raised maxParallelWorkers releases queued dispatches immediately
         orchestrator.wakeGuardWaiters(); // relaxed anti-lockup thresholds re-check held-back items now
@@ -2340,7 +2433,7 @@ export async function startServer({
             ...(Array.isArray(body.attachments) ? body.attachments : []).map((a) => ({ name: String(a?.name || "") })),
             ...localFiles.map((f) => ({ name: f.name, path: f.path })),
           ];
-          const ctx = { text: body.text, attachments: capAtts, providers: provs, keys: capabilityKeys() };
+          const ctx = { text: body.text, attachments: capAtts, providers: provs, keys: capabilityKeys(), ...imageRouting() };
           if (choice) {
             capRoute = resolveCapabilityChoice(choice, ctx); // 400 on an unknown / unavailable option
             if (choice.remember === true && !capRoute.saveOverride) store.updateSettings({ capabilityDefaults: { ...(store.state.settings.capabilityDefaults || {}), [capRoute.capability]: capRoute.optionId } });
@@ -2997,6 +3090,7 @@ export async function startServer({
       // ---- v2.2.1 (DAT-02): authenticated bounded flush endpoint called by the desktop shell before process-tree exit
       if (m === "POST" && p === "/api/shutdown") {
         try { hygiene.stop(); } catch { /* v2.4.3: storage hygiene never runs on shutdown */ }
+        void localImage.close(); // v2.8.4 (WRK-25): the render's process tree goes now, the shell gives this call 500 ms
         void jobRegistry.stopAll("shutdown"); // v2.6.0: parked and saved right here; the shell gives this call 500 ms, so never wait
         try { store.flushHandoffs?.(); } catch { /* best effort */ }
         try { store.flush?.(); } catch { /* best effort */ }
@@ -3043,6 +3137,7 @@ export async function startServer({
         clients.add(res);
         const isNativeHost = url.searchParams.get("host") === "native-browser"; // v2.3: the main window that hosts the native Browser
         if (isNativeHost) nativeHosts.add(res);
+        res.write(sseFrame("tool_cooldowns", toolCooldowns.snapshot())); // v2.8.4: right after a reconnect too
         for (const card of agentBrowser.listApprovals()) res.write(sseFrame("agent_browser_approval", card)); // cards survive a reconnect
         for (const live of agentBrowser.listActive()) res.write(sseFrame("agent_browser_active", live)); // v2.4.1 Watch Agent pill survives a reconnect
         req.on("close", () => { clients.delete(res); nativeHosts.delete(res); });
@@ -3097,6 +3192,7 @@ export async function startServer({
 
   const close = async () => {
     if (closed) return; closed = true;
+    try { await localImage.close(); toolCooldowns.close(); runners.configureLocalImage?.(null); } catch { /* best effort: v2.8.4 no render outlives the app */ }
     await Promise.race([jobRegistry.stopAll("shutdown"), new Promise((r) => setTimeout(r, 4000).unref?.())]); // v2.6.0: parked, resumed only by the user
     hive.close();
     hygiene.stop(); // v2.4.3: storage hygiene never runs on shutdown (DAT-02)
@@ -3132,7 +3228,7 @@ export async function startServer({
     await closeP;
   };
 
-  return { server, url, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, stagedRestore, hygiene, installerPreset, chatImportDone, hive, jobRegistry, orchestrator, worktrees, checkpoints, updates, updateInstaller, scheduler, workTimers, telemetry, metrics, terminal, hardware, keystore, voice, voiceModels, sherpa, secretsReady, endNow, getDiscovery, broadcast, syncTick, scheduleResetWake, liveSync, agentBrowser, browserStore, close };
+  return { server, url, localImage, toolCooldowns, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, stagedRestore, hygiene, installerPreset, chatImportDone, hive, jobRegistry, orchestrator, worktrees, checkpoints, updates, updateInstaller, scheduler, workTimers, telemetry, metrics, terminal, hardware, keystore, voice, voiceModels, sherpa, secretsReady, endNow, getDiscovery, broadcast, syncTick, scheduleResetWake, liveSync, agentBrowser, browserStore, close };
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;

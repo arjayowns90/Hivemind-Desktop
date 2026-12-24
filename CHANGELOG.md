@@ -2,6 +2,15 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.8.4
+
+**Pictures on Your Own GPU, Nano Banana's Cooldown in Sight & Images That Open Full-Window Again**
+- **Local image generator (`WRK-25`):** Hivemind can now paint pictures with stable-diffusion.cpp on your own graphics card, without an account or a usage limit. Choose its folder in Options › AI Models & Routing › Local Image Generator, where you also set the default size and steps. If Hivemind finds an install on one of your drives, it shows you where, and uses it once you press Save. It paints one picture at a time and never next to a local AI model or another heavy job. Stop, END NOW and closing Hivemind end a picture at once.
+- **It steps in when Nano Banana rests:** While Gemini's image tool is cooling down, picture requests in a chat, in the Guided Creator and in Hive Studio go to your GPU. A paid image API never takes over by itself: chats and the Guided Creator ask you first, and an image model you pick yourself is always tried.
+- **Bees can paint too (`WRK-26`):** Every bee that may change files gets a small command for making or editing pictures, with up to four reference images. A bee that waits for its picture is no longer mistaken for one that hangs.
+- **Image tools in the Model Controls title bar (`HST-12`):** Two small pills show whether Nano Banana is ready or how long it still cools down, and whether your GPU is free, busy or not set up. Nano Banana's limit is separate from Gemini's text quota, so Gemini keeps working on text. The cooldown ends by itself as soon as Nano Banana makes a picture again. If Hivemind got it wrong, press × to clear the cooldown, or mark one by hand in the options.
+- **Images open full-window again (`SET-07`):** A click on a picture link in a chat opens the full-window viewer. Before, it opened the Side Panel. If your setting was Side Panel, this update changes it to Full-window viewer once; choose Side Panel again in Options › Chat Links and it stays. A missing picture now closes the viewer and tells you, instead of leaving an empty window.
+
 ## v2.8.3
 
 **Hung Scripts Can No Longer Hold a Bee Forever**

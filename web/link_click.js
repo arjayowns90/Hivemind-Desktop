@@ -2,8 +2,8 @@
 // dispatches with it, Settings › Chat Links renders it). A left-click on a chat link is classified into one of eight
 // file types and runs the action the user picked for that type. Right-click menus keep offering every action.
 //
-// Defaults: web pages open in the built-in Browser; images, code, Markdown and audio / video open in the chat's Side
-// Panel; PDFs open in the built-in Browser (a LOCAL PDF can never load from Hivemind's own server inside the Browser -
+// Defaults: web pages open in the built-in Browser; images open in the full-window viewer (v2.8.4, SET-07); code, Markdown
+// and audio / video open in the chat's Side Panel; PDFs open in the built-in Browser (a LOCAL PDF can never load from Hivemind's own server inside the Browser -
 // native_browser.rs blocks it on purpose - so it falls back to the default app); folders and anything else open in
 // File Explorer.
 
@@ -22,7 +22,7 @@ export const LINK_CLICK_OPTIONS = Object.freeze({
 });
 
 export const LINK_CLICK_DEFAULTS = Object.freeze({
-  web: "browser", image: "side_panel", code: "side_panel", markdown: "side_panel",
+  web: "browser", image: "lightbox", code: "side_panel", markdown: "side_panel",
   pdf: "browser", media: "side_panel", folder: "explorer", other: "explorer",
 });
 

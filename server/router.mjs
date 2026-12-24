@@ -762,6 +762,16 @@ export function pickForTask(taskType, state, { manual = null, exclude = [], loop
     const allowedIds = SPECIALIZED_TASKS[taskType];
     const capable = workers.filter((p) => (p.capabilities || []).includes(taskType) || allowedIds.includes(p.id));
     const r = special(capable) || pickFrom(state, capable, "worker", `${taskType} -> capability match`, o);
+    // v2.8.4 (WRK-25): with the generator on this PC ready, any seat that may write and has a shell (Aider has none) can make the picture
+    // through its helper CLI, in the user's own model order. SAVE, caps and `exclude` apply as always.
+    const resting = taskType === "image_gen" && state.nanoBananaCoolingDown === true;
+    if (taskType === "image_gen" && state.localImageReady === true && (!r || resting)) {
+      const writers = workers.filter((p) => p.tier !== "local" && p.runner !== "local" && p.readOnly !== true && p.id !== "aider" && (p.capabilities || []).includes("code"));
+      const why = `image_gen -> local GPU image generator (${resting ? "Nano Banana is cooling down" : "no image seat is free"})`;
+      // another seat first; when all of them are on SAVE or capped, the image seat itself uses the helper CLI
+      const own = (resting && pickFrom(state, writers.filter((p) => !allowedIds.includes(p.id)), "worker", why, o)) || pickFrom(state, writers, "worker", why, o);
+      if (own) return own;
+    }
     return r || { ok: false, providerId: null, reason: `no eligible ${taskType} provider (capable seats are SAVE, capped or missing — refusing to fall back to a plain coding seat)`, blocked: "capability" };
   }
   if (CHEAP_TASKS.has(taskType)) {

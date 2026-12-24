@@ -123,6 +123,7 @@ export async function startDemo({ port = 0, metricsOptions = {}, serverOptions =
     agyRunner: async () => agy,
     telemetryPaths: { claudeRl: path.join(dataDir, "rl-claude.json"), fableRl: path.join(dataDir, "rl-fable.json"), codexRl: path.join(dataDir, "rl-codex.json"), codexSessions: path.join(dataDir, "no-sessions"), ownClaudeRl: path.join(dataDir, "own-claude.json"), ownFableRl: path.join(dataDir, "own-fable.json"), browserUsage: path.join(dataDir, "browser-usage.json") },
     metricsOptions,
+    localImageOptions: { allowHostDetect: false }, // v2.8.4: a demo never looks for this PC's own image generator
     homeDir,
     // generic demo hardware specs for screenshots (live RAM / CPU readings stay real)
     hardwareOptions: { probe: async () => ({ cpuModel: "Demo 16-Core CPU", cpuCores: 16, totalRamGb: Math.round(os.totalmem() / 1024 ** 3 * 10) / 10, gpuModel: "Demo GPU 16 GB", vramTotalGb: 16, platform: process.platform, detectedAt: Date.now() }) },

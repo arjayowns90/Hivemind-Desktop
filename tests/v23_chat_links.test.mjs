@@ -40,18 +40,18 @@ describe("v2.3 chat link classification", () => {
 });
 
 describe("v2.3 settings.linkClick defaults and validation", () => {
-  test("defaults: web + PDF -> built-in Browser, image / code / markdown / media -> Side Panel, folder / other -> Explorer", () => {
-    assert.deepEqual({ ...LINK_CLICK_DEFAULTS }, { web: "browser", image: "side_panel", code: "side_panel", markdown: "side_panel", pdf: "browser", media: "side_panel", folder: "explorer", other: "explorer" });
+  test("defaults: web + PDF -> built-in Browser, image -> full-window viewer (v2.8.4), code / markdown / media -> Side Panel, folder / other -> Explorer", () => {
+    assert.deepEqual({ ...LINK_CLICK_DEFAULTS }, { web: "browser", image: "lightbox", code: "side_panel", markdown: "side_panel", pdf: "browser", media: "side_panel", folder: "explorer", other: "explorer" });
     assert.deepEqual(LINK_CLICK_TYPES, ["web", "image", "code", "markdown", "pdf", "media", "folder", "other"]);
     for (const t of LINK_CLICK_TYPES) assert.ok(LINK_CLICK_OPTIONS[t].includes(LINK_CLICK_DEFAULTS[t]), t);
     assert.deepEqual([...LINK_CLICK_OPTIONS.image], ["side_panel", "lightbox", "default", "explorer"]);
     assert.deepEqual([...LINK_CLICK_OPTIONS.folder], ["explorer", "default"]);
   });
   test("normalize merges per type, resets with null, drops junk leniently and throws in strict mode", () => {
-    const cur = normalizeLinkClick({ image: "lightbox" });
-    assert.equal(cur.image, "lightbox"); assert.equal(cur.web, "browser");
-    assert.equal(normalizeLinkClick({ web: "external" }, cur).image, "lightbox", "merges onto the current choice");
-    assert.equal(normalizeLinkClick({ image: null }, cur).image, "side_panel", "null resets to the default");
+    const cur = normalizeLinkClick({ image: "side_panel" });
+    assert.equal(cur.image, "side_panel"); assert.equal(cur.web, "browser");
+    assert.equal(normalizeLinkClick({ web: "external" }, cur).image, "side_panel", "merges onto the current choice");
+    assert.equal(normalizeLinkClick({ image: null }, cur).image, "lightbox", "null resets to the default");
     assert.deepEqual(normalizeLinkClick({ folder: "side_panel", bogus: "x" }), { ...LINK_CLICK_DEFAULTS }, "lenient: invalid entries ignored");
     assert.deepEqual(normalizeLinkClick("junk", { web: "rm -rf" }), { ...LINK_CLICK_DEFAULTS }, "corrupt base + patch -> defaults");
     assert.throws(() => normalizeLinkClick({ folder: "side_panel" }, undefined, { strict: true }), /linkClick\.folder must be one of explorer, default/);
@@ -70,15 +70,15 @@ describe("v2.3 settings.linkClick defaults and validation", () => {
       let s = new StateStore({ dataDir: dir, swarmStatePath: path.join(dir, "shared.json") });
       assert.deepEqual(s.state.settings.linkClick, { ...LINK_CLICK_DEFAULTS });
       s.updateSettings({ linkClick: { pdf: "default", web: "external" } });
-      assert.equal(s.state.settings.linkClick.pdf, "default"); assert.equal(s.state.settings.linkClick.image, "side_panel");
+      assert.equal(s.state.settings.linkClick.pdf, "default"); assert.equal(s.state.settings.linkClick.image, "lightbox");
       assert.throws(() => s.updateSettings({ linkClick: { web: "side_panel" } }), /linkClick\.web must be one of browser, external/);
       assert.equal(s.state.settings.linkClick.web, "external", "a rejected patch changes nothing");
       s.flush?.(); s.close?.();
       s = new StateStore({ dataDir: dir, swarmStatePath: path.join(dir, "shared.json") });
       assert.equal(s.state.settings.linkClick.pdf, "default"); assert.equal(s.state.settings.linkClick.web, "external");
-      s.state.settings.linkClick = { web: 42, image: "lightbox" }; s.save(); s.flush?.(); s.close?.();
+      s.state.settings.linkClick = { web: 42, image: "side_panel" }; s.save(); s.flush?.(); s.close?.();
       s = new StateStore({ dataDir: dir, swarmStatePath: path.join(dir, "shared.json") });
-      assert.deepEqual(s.state.settings.linkClick, { ...LINK_CLICK_DEFAULTS, image: "lightbox" }, "corrupt entries repaired on load");
+      assert.deepEqual(s.state.settings.linkClick, { ...LINK_CLICK_DEFAULTS, image: "side_panel" }, "corrupt entries repaired on load");
       s.close?.();
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });

@@ -622,8 +622,13 @@ describe("v1.2.15 real headless Chrome: Start / Pause, Stop button, lightbox, sp
     // so these Start / Stop checks run on a native copy of the seeded (imported) chat
     ids.many = demo.app.store.forkImportedToNative(ids.many).id;
     for (const w of demo.app.store.state.workers) if (["working", "queued", "starting"].includes(w.status)) demo.app.store.upsertWorker({ id: w.id, status: "done", endedAt: Date.now() });
+    // v2.8.4 (SET-07): the viewer closes with a message when a picture is missing, so these are real files
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+    const diagram = path.join(demo.projectDir, "diagram.png");
+    fs.mkdirSync(path.join(demo.dataDir, "attachments"), { recursive: true });
+    for (const f of [diagram, ...["shot_0123456789.png", "pane_0123456789.png"].map((n) => path.join(demo.dataDir, "attachments", n))]) fs.writeFileSync(f, png);
     demo.app.store.addMessage(ids.many, { role: "user", text: "look at this", meta: { attachments: [{ name: "shot.png", url: "/api/attachments/shot_0123456789.png" }] } });
-    demo.app.store.addMessage(ids.many, { role: "user", text: "and this file", meta: { attachments: [{ name: "diagram.png", path: "C:\\Windows\\Web\\diagram.png", kind: "image" }] } });
+    demo.app.store.addMessage(ids.many, { role: "user", text: "and this file", meta: { attachments: [{ name: "diagram.png", path: diagram, kind: "image" }] } });
     demo.app.store.addMessage(ids.single, { role: "user", text: "pane image", meta: { attachments: [{ name: "pane.png", url: "/api/attachments/pane_0123456789.png" }] } });
     page = await openCdpPage(`${demo.url}/#token=${encodeURIComponent(demo.app.accessToken)}`, { width: 1300, height: 800 });
     await page.openThread(ids.many); await sleep(400);

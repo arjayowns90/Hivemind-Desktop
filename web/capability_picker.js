@@ -16,7 +16,7 @@ export const CAPABILITY_LABELS = Object.freeze({
 export const OPTION_LABELS = Object.freeze({
   fable: "Fable 5.2", claude: "Claude Code", gclaude: "Google Claude (agy)", gemini: "Gemini (agy)", codex: "Codex",
   copilot: "GitHub Copilot", qwen: "Qwen Code", aider: "Aider", opencode: "OpenCode", ollama: "Ollama", lmstudio: "LM Studio",
-  openai_image: "OpenAI · GPT Image", gemini_image: "Gemini API · Image",
+  openai_image: "OpenAI · GPT Image", gemini_image: "Gemini API · Image", local_image: "Local GPU · Image",
 });
 export const optionLabel = (id) => OPTION_LABELS[id] || String(id || "").replace(/^local:/, "") || "?";
 

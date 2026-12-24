@@ -287,6 +287,8 @@
     <div class="card">
       <div class="dh"><span>LIVE READS</span><span class="muted">Drag left ↔ right for priority</span><button type="button" class="models-refresh" id="btnModelsRefresh" data-models-refresh aria-label="Update models" data-tip="Update Models — check your CLIs, local servers &amp; the GitHub model catalog for new models"><svg aria-hidden="true"><use href="#i-refresh"/></svg><span class="mr-lbl">Models</span></button></div>
       <div class="models" id="models"></div>
+      <!-- v2.8.4 (HST-12): Nano Banana's own cooldown + the local GPU generator (web/tool_cooldowns.js); not a model quota -->
+      <div class="tcool" id="toolCooldowns" role="group" aria-label="Image tools" hidden></div>
     </div>
   </div>
   <div class="dpanel" data-panel="protocol">

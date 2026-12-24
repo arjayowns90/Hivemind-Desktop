@@ -75,6 +75,7 @@ import { createSpellEngine } from "./spell.js"; // offline US/UK/AU spelling eng
 import { createSpellController } from "./spell_ui.js"; // right-click spelling suggestions + live chat auto-correct
 import { createSpellUnderlines } from "./spell_underline.js"; // v1.3.26 red wavy underlines from Hivemind's own checker
 import { prepareImageAttachment, MAX_IMAGE_INPUT_BYTES, SUPPORTED_IMAGE_MIMES, formatBytes, attachmentChipTip } from "./image_shrink.js";
+import { createToolCooldowns } from "./tool_cooldowns.js"; // v2.8.4 (HST-12) image tools strip
 import { classifyLinkTarget, linkClickAction, mediaKind } from "./link_click.js"; // v2.3 Settings › Chat Links
 import { watchPopoverRoom } from "./popover_room.js"; // v2.3 MNU-07: composer / slash / context popovers clamp inside Chat
 import { createTopNoticeDock } from "./top_notices.js"; // v2.3 MNU-07: update card + lens pill sit in the top bar over a Browser
@@ -398,7 +399,7 @@ const dock = createDock($("#dock"), {
   notify: (t) => toast(t, { ms: 2200 }),
   // v1.2.1: Commands attaches as one slim strip right above the chat box; Live Usage chips + toggle ride its header
   inlineSlot: { host: "chat", wrap: $("#cmdDock"), slot: $("#cmdSlot") },
-  headExtras: { charts: $("#uHead") },
+  headExtras: { charts: $("#uHead"), models: $("#toolCooldowns") }, // v2.8.4: + image tools (HST-12)
   // v1.2.3 multi-chat panes ("chat:<threadId>") + top-bar tab reordering
   createPanel: (id) => createChatPane(id), titleOf: (id) => chatPaneTitle(id),
   onBarReorder: (bar, id, slot) => reorderStageTabs(bar, id, slot),
@@ -2770,6 +2771,13 @@ function fitLightbox() {
   img.style.width = `${Math.floor(img.naturalWidth * k)}px`; img.style.height = `${Math.floor(img.naturalHeight * k)}px`;
 }
 $("#lightboxImg").addEventListener("load", fitLightbox);
+// v2.8.4 (SET-07): a missing or blocked picture (404 / 403) closes the viewer with a message instead of leaving an empty window
+$("#lightboxImg").addEventListener("error", () => {
+  if ($("#lightbox").hidden || !$("#lightboxImg").getAttribute("src")) return; // closing removes the src: not an error
+  const t = String(lightboxTarget || "");
+  closeLightbox();
+  toast(`Could not open ${/^(?:data:|blob:)/i.test(t) || !t ? "this image" : baseName(t) || "this image"}: the file is missing or Hivemind may not read it`, { error: true });
+});
 window.addEventListener("resize", fitLightbox);
 $("#lightbox").onclick = (e) => { if (e.target !== $("#lightboxImg")) closeLightbox(); }; // backdrop or × closes
 $("#lightbox").addEventListener("keydown", (e) => {
@@ -2788,7 +2796,7 @@ $("#lightboxAnnotate").addEventListener("keydown", (e) => { if (e.key === "Enter
 
 // ------------------------------------------------------------------ v1.2.2 smart links, side preview & context menus
 // v2.3 Links: a left-click is classified into one of eight file types (web/link_click.js) and runs the action picked in
-// Settings › Chat Links (defaults: web + PDF -> built-in Browser, image / code / Markdown / media -> Side Panel,
+// Settings › Chat Links (defaults: web + PDF -> built-in Browser, image -> full-window viewer, code / Markdown / media -> Side Panel,
 // folder / other -> File Explorer). Right-click menus keep offering every action.
 // Every action goes through a token-protected endpoint (server/local_open.mjs rules: http(s) only, argv-only launches,
 // executables / scripts never opened, UNC paths refused).
@@ -5144,6 +5152,9 @@ const prioCycle = createPriorityCycle();
 // v1.2.18: cards rendered in LIVE READS (installed, or with usage data); the rest are summarized as "+N not installed".
 const isShownProvider = (p) => (p.available || usageOf(p).weeklyPct != null) && !p.needsApiKey && !p.needsSignIn; // v1.2.21: BYOK w/o key stays hidden; v1.2.22: + waiting on sign-in
 let modelDrag = null; let pendingModelsRender = false;
+// v2.8.4 (HST-12): image tools strip on the MODEL CONTROLS title bar (outside #models, so a card drag or redraw never touches it)
+const toolCooldowns = createToolCooldowns({ el: $("#toolCooldowns"), api, toast, geminiSeat: () => (S.prov?.providers || []).some((p) => p.id === "gemini" && p.available && !p.needsSignIn && p.enabled !== false), openSettings: () => settings.open("local_image") });
+void toolCooldowns.load();
 function renderModels() {
   // v1.2.18: background SSE / telemetry redraws wait while a card is being dragged (the drag owns #models' DOM)
   if (modelDrag?.isDragging()) { pendingModelsRender = true; return; }
@@ -5185,6 +5196,7 @@ function renderModels() {
     else html += `<div class="models-hidden muted">${signBtn}<span class="models-hidden-txt" data-tip="${esc(tip)}">${esc(txt)}</span></div>`;
   }
   setHtml($("#models"), html);
+  toolCooldowns.render();
 }
 {
   // v1.2.18: Pointer Events reorder (web/model_drag.js) — native HTML5 drag is unreliable in WebView2.
@@ -5696,6 +5708,7 @@ function connect() {
     if (!(d?.models || []).some((x) => x.state === "downloading" || x.state === "extracting" || x.state === "queued")) voice.refresh();
   });
   on("settings", () => voice.refresh());
+  on("tool_cooldowns", (d) => toolCooldowns.update(d)); // v2.8.4
   on("quick_launch", () => quickLaunch?.load()); // v1.2.34: also when Queen Bee added a shortcut
   on("protocol", (d) => { if (S.st) S.st.protocol = d.protocol; renderProtocol(); renderKpis(); refreshSoon(); });
   ["priority", "telemetry", "quota_reset", "telemetry_rate_limit"].forEach((t) => on(t, () => providersSoon()));
