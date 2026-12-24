@@ -653,8 +653,9 @@ describe("5. grouped CLI -> Models picker, Bees panel tag, CSS", () => {
     const cat = buildModelCatalog(PROVIDERS());
     const groups = pickerGroups(cat);
     assert.deepEqual(groups.map((g) => g.cli), ["claude", "codex", "agy", "copilot", "ollama"], "uninstalled Qwen hidden");
-    assert.ok(isPinnedModel(SONNET, groups[0].models[2]));
-    assert.ok(!isPinnedModel(null, groups[0].models[2])); assert.ok(!isPinnedModel(SONNET, groups[0].models[1]));
+    const claudeModel = (id) => groups[0].models.find((m) => m.model === id); // by id: new models move the positions
+    assert.ok(isPinnedModel(SONNET, claudeModel("claude-sonnet-5-5")));
+    assert.ok(!isPinnedModel(null, claudeModel("claude-sonnet-5-5"))); assert.ok(!isPinnedModel(SONNET, claudeModel("claude-opus-5-5")));
     assert.ok(isPinnedModel({ providerId: "copilot", model: "" }, { providerId: "copilot", model: "" }));
     assert.equal(catalogEntry(cat, SONNET).label, "Sonnet 5.5");
     const carbon = cat.find((g) => g.cli === "agy").models.find((m) => m.model === "gemini-4-carbon");
@@ -727,7 +728,7 @@ describe("6. hard constraints", () => {
       const src = read(...f.split("/"));
       assert.doesNotMatch(src, /from "node:child_process"|require\("child_process"\)/, f);
     }
-    const run = read("server", "runners.mjs");
+    const run = read("server", "runners.mjs").replace(/^\s*\/\/.*$/gm, ""); // a comment may name spawn()
     assert.equal((run.match(/\bspawn\(/g) || []).length, 1, "runners still spawn only inside spawnTracked (windowsHide via wrapWithExecHelper)");
   });
 

@@ -529,6 +529,12 @@ stream sentence by sentence and must never clip, truncate or stall (AUD-06, AUD-
 - Rule: When her part is over but the turn is not (bees take over, a failure review ends while siblings run, a Studio review ends), the server emits the `orchestrator` phase `queen_idle` through `queenIdle()`, and only when no Queen / Direct run of that chat is live. The UI clears the indicator on `done`, on `queen_idle` and when the thread stops being busy; only a new `start` / `queen` / `review` / `direct` event brings it back. A CLI that streams lines without an event of their own (agy tool progress) still counts as alive: `startRun()` sends at most one `alive` event per `ALIVE_EVENT_MS`.
 - Safe-Wrapper: `queenIdle()` in `server/orchestrator.mjs` + `clearThinking()` in `web/app.js`
 
+### WRK-23: Bees never pop up windows: engines, tools and browsers run headless
+- Applies-To: server/headless_rules.mjs, server/orchestrator.mjs, server/studio.mjs, server/hill_verify.mjs
+- Guard: workers:headless-no-popups
+- Rule: The user works on the same PC, so every prompt that can start a program carries the No pop-ups rule from `server/headless_rules.mjs`, the only place its text lives: `NO_POPUP_RULES` in `launchWorker()`, in a fresh `runSteered()` relaunch (a resumed one gets `NO_POPUP_REMINDER`), in a fresh `directPrompt()` (Direct model chat and smart capability routing; a resumed session gets only the new message), in the Studio `workerPrompt()` and `leadFrame()` and in the Honey Climb and Ever-Buzz bee prompts; `LEAD_NO_POPUP_RULE` in `leadPlan()`, which also covers Honey Climb / Ever-Buzz check commands; `QUEEN_NO_POPUP_RULE` in `QUEEN_FORMAT`, which is sent on every turn. It names the switches for Godot, Unreal, Unity, Blender and browsers, and allows a visible window only when the user explicitly asks to launch, play or preview, or approves a headed test. Ask-first exception: when a test or GPU screenshot genuinely cannot be verified headless or needs the user's eyes or hands, a bee uses an offscreen backend or stops and asks ("Is it okay to launch a headed window for this next test?" plus what to check), Queen asks with `USER_QUESTIONS`, and the window opens only after approval. `validateVerifierCommand()` accepts Godot's bare headless switch for a Godot program only; hidden browsers stay refused. A new prompt builder for a bee must include it. The module is text only: no imports, no process.
+- Safe-Wrapper: `NO_POPUP_RULES` in `server/headless_rules.mjs`
+
 ---
 
 ## Mechanism: Hive Studio

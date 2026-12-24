@@ -23,6 +23,7 @@ import { createClaimRegistry, createHandoffNoteBoard } from "./handoff_notes.mjs
 import { fitRulesSections } from "./extensions.mjs"; // v2.4.2 (H5): priority-ordered worker rules cap
 import { seatToCli } from "./cli_lock.mjs"; // v2.5.0: the ONE provider-seat -> CLI map (per-CLI skill summaries)
 import { resolveDesignRulesForTask, checkFixGuardGate } from "./design_rules.mjs"; // v2.1.7: per-bee design rules + fix guard gate
+import { NO_POPUP_REMINDER, NO_POPUP_RULES, QUEEN_NO_POPUP_RULE } from "./headless_rules.mjs"; // v2.8.2 (WRK-23)
 import { STUDIO_ISOLATION_LOST, directiveBlock, isInPlace, parseQueenDispatch, studioOn, verifyDirective } from "./studio.mjs"; // v2.6.0 Hive Studio
 import { createActivityState, noteActivity, shouldPersistActivity, formatWorkerActivityLine, WORKER_STALL_SEC } from "../web/worker_activity.js"; // v2.1.7 live bee activity + stall flag
 
@@ -299,6 +300,8 @@ USER_QUESTIONS:
 \`\`\`
 
 Missing tool: when the work needs a local engine or CLI tool that is not installed on this PC (Godot, FFmpeg, Blender, Python, an SDK), never just mention it or let the wave fail. Ask right away with a short USER_QUESTIONS card that names the exact recommended version, with options such as "(Recommended) Install <tool> <recommended version>", "Install <alternative version>" (only if relevant) and "I'll install it myself". NEVER download or install software silently: dispatch the install bee (official source only) only after the user picks an install option.
+
+${QUEEN_NO_POPUP_RULE}
 
 Optional, only when this turn produced something the user will clearly want to open again (a finished build, an installer, an output folder, a live page), suggest a button for the user's Quick Launch bar. It is only added to the bar; nothing is ever opened for the user, so never claim you opened or launched it. Reuse the same latestKey for newer builds of the same thing so one button updates in place, and use latestPattern with the folder as target when file names change per version:
 
@@ -2495,6 +2498,7 @@ export class Orchestrator {
       browserHint,
       rulesBlock ? `\n${rulesBlock}` : "",
       speedBlock,
+      studio ? "" : `\n${NO_POPUP_RULES}`, // v2.8.2 (WRK-23): a Studio worker's task text already has it
       ...(this.steerNotes.get(workerId)?.length ? ["\n## Extra instructions from the user (steering)", ...this.steerNotes.get(workerId)] : []),
       handoffBlock ? `\n${handoffBlock}` : "", // v2.0.0 Int 5A: only when notes exist (zero bloat otherwise)
       contractSuffix,
@@ -2551,10 +2555,10 @@ export class Orchestrator {
     const browserHint = !readOnly && !BROWSER_HINT_SKIP_RUNNERS.has(pick?.provider?.runner) ? `\n${browserCliHint()}` : "";
     const rulesBlock = resume ? "" : resolveDesignRulesForTask({ projectPath: project?.path ? steerCwd : null, item }).block; // v2.1.7: a fresh relaunch keeps its design rules
     const rawPrompt = resume
-      ? [header, step.text, studio ? directiveBlock(studio.directive) : ""].filter(Boolean).join("\n")
+      ? [header, step.text, NO_POPUP_REMINDER, studio ? directiveBlock(studio.directive) : ""].filter(Boolean).join("\n")
       : [
         project ? `Project: ${project.name} at ${steerCwd}` : "", extraDirs.length ? `Extra project folders (read/write allowed): ${extraDirs.join(" · ")}` : "", worktree ? worktreeNote(worktree) : "", `Task type: ${item.taskType}`, "",
-        itemBriefFor(item, pick) ? `\n${itemBriefFor(item, pick)}\n` : "", item.task, browserHint, rulesBlock ? `\n${rulesBlock}` : "", isScoutItem(item) ? "" : `\n${WORKER_SPEED_RULES}`, "",
+        itemBriefFor(item, pick) ? `\n${itemBriefFor(item, pick)}\n` : "", item.task, browserHint, rulesBlock ? `\n${rulesBlock}` : "", isScoutItem(item) ? "" : `\n${WORKER_SPEED_RULES}`, studio ? "" : `\n${NO_POPUP_RULES}`, "",
         prior ? `## Your previous output (last 4000 chars)\n${prior.slice(-4000)}\n` : "",
         studio ? `${directiveBlock(studio.directive)}\n` : "", header, step.text,
       ].filter((x) => x !== "").join("\n");
@@ -4648,6 +4652,7 @@ export class Orchestrator {
     if (readOnly) lines.push("Permissions: READ-ONLY for this turn - do not edit files or run mutating commands; answer and analyse only.");
     else if (!resuming) lines.push("Permissions: Turbo - you may read and edit files in the project folder.");
     if (!readOnly && !resuming && !BROWSER_HINT_SKIP_RUNNERS.has(runHint?.runner)) lines.push(browserCliHint());
+    if (!resuming) lines.push("", NO_POPUP_RULES); // v2.8.2 (WRK-23): once per native session, before anything long that may be clipped
     if (brief) lines.push("", brief);
     if (rules && !resuming) lines.push("", rules); // v1.2.15: user rules once per native session (it keeps them)
     // v1.2.19: the hidden next-prompt suggestion line, once per native session (like the rules, the session keeps it)

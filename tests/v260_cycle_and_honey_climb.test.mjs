@@ -336,6 +336,9 @@ const resolveExe = () => path.resolve(os.tmpdir(), "node.exe");
 test("verifier command: argv only, no shells, no hidden browsers, hard limits", () => {
   const reason = (spec) => { const v = validateVerifierCommand(spec, { resolveExe }); return v.ok ? null : v.reason; };
   assert.equal(reason({ cmd: "node", args: ["bench.mjs"], timeoutSec: 600 }), null);
+  // v2.8.2 (WRK-23): Godot's own no-window switch is allowed, for Godot only and only in its bare form
+  for (const cmd of ["godot", "C:\\Tools\\Godot_v4.5-stable_win64_console.exe"]) assert.equal(reason({ cmd, args: [HIDDEN_FLAG, "--path", "."] }), null, cmd);
+  for (const args of [[`${HIDDEN_FLAG}=new`], ["--remote-debugging-port=0"], [HIDDEN_FLAG, "chrome.exe"]]) assert.match(reason({ cmd: "godot", args }) || "", /hidden browser/, args.join(" "));
   for (const [spec, re] of [
     ["npm test", /never a shell string/], [{ cmd: "" }, /cmd is required/], [{ cmd: "node", args: "x.mjs" }, /array/], [{ cmd: "node", args: ["a\nb"] }, /control/],
     [{ cmd: "node", args: [], shell: true }, /unknown command option/], [{ cmd: "node", timeoutSec: 601 }, /timeoutSec/], [{ cmd: "node", maxOutputBytes: 256 * 1024 + 1 }, /maxOutputBytes/],

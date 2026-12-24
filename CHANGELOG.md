@@ -2,6 +2,13 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.8.2
+
+**No More Pop-Up Windows While You Work**
+- **Engines and tools run headless (`WRK-23`):** Queen Bee, department Leads, directly chatted models and all bees are now told to run Godot, Unreal, Unity, Blender, browsers and test runners without a visible window during imports, builds and tests. Before, a Studio bee could start Godot and its window opened over your work.
+- **Windows only when you ask or approve:** Headless is always the normal rule. If a test genuinely needs your eyes or a hands-on playtest that headless can't verify, Hivemind asks first (*"Is it okay to launch a headed window for this next test?"* + what to check) and only opens a visible window once you say yes.
+- **Godot checks in Honey Climb and Ever-Buzz:** A check command may now run Godot with its headless switch. Before, it was refused as a hidden browser.
+
 ## v2.8.1
 
 **Previews From Unmerged Worktrees & One-Click Installs for Missing Tools**

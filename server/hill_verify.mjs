@@ -34,6 +34,8 @@ const SHELLS = new Set(["cmd", "command", "powershell", "pwsh", "sh", "bash", "z
 const BROWSERS = new Set(["chrome", "chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome-headless-shell", "msedge", "microsoft-edge", "brave", "brave-browser", "firefox", "opera", "vivaldi", "iexplore", "chromedriver", "msedgedriver", "geckodriver", "playwright", "puppeteer", "selenium", "phantomjs"]);
 // The forbidden browser switches are assembled from parts: server/ must not contain them literally (BRW-03).
 const HIDDEN_BROWSER_FLAG_RE = new RegExp(`^-{1,2}(?:${["head", "less"].join("")}|${["remote", "debugging"].join("-")})`, "i");
+/** v2.8.2 (WRK-23): Godot's own no-window switch, exactly as is. Only a Godot program may use it; it is no browser. */
+const ENGINE_NO_WINDOW_FLAG = `--${["head", "less"].join("")}`;
 // eslint-disable-next-line no-control-regex
 const CONTROL_RE = /[\u0000-\u001f\u007f]/;
 const COMMAND_KEYS = new Set(["cmd", "args", "timeoutSec", "maxOutputBytes", "label"]);
@@ -81,6 +83,7 @@ export function validateVerifierCommand(cmdSpec, { cwd = process.cwd(), resolve 
   const name = programName(cmd);
   if (SHELLS.has(name)) return no(`shells and script hosts are not allowed as a verifier: ${name}`);
   for (const a of [cmd, ...args]) {
+    if (a === ENGINE_NO_WINDOW_FLAG && name.startsWith("godot")) continue;
     if (HIDDEN_BROWSER_FLAG_RE.test(a.trim()) || BROWSERS.has(programName(a.replace(/@[^@\\/]*$/, "")))) return no("a verifier cannot start a hidden browser");
   }
   if (!resolve) return { ok: true, command: { file: cmd, args: [...args], timeoutMs: timeoutSec * 1000, maxOutputBytes } };

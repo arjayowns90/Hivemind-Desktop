@@ -1,5 +1,5 @@
 // Mechanism: Workers — safe prompt transport, automatic design-rule briefs, fix-bee regression gate, safe worktrees,
-// whole-plan Start Work gates and Model Controls drag-order routing (docs/DESIGN_RULES.md WRK-01..WRK-22).
+// whole-plan Start Work gates and Model Controls drag-order routing (docs/DESIGN_RULES.md WRK-01..WRK-23).
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { blockAfter, matchParen, verdict, stripJsComments } from "./_scan.mjs";
@@ -7,7 +7,7 @@ import { blockAfter, matchParen, verdict, stripJsComments } from "./_scan.mjs";
 export const guardMeta = {
   id: "workers",
   mechanism: "Workers",
-  rules: ["workers:prompt-stdin-only", "workers:design-rules-injected", "workers:fix-guard-gate", "workers:safe-worktree-remove", "workers:no-unsafe-main-fallback", "workers:router-order-only", "workers:plan-run-gated", "workers:workflows-one-engine", "workers:batch-preview-gated", "workers:preview-allowlisted", "workers:agy-stream-json-and-warm-session", "workers:fixture-repo-owners", "workers:queen-slot-and-native-fallback", "workers:permission-grant-only", "workers:queen-idle-clears-thinking"],
+  rules: ["workers:prompt-stdin-only", "workers:design-rules-injected", "workers:fix-guard-gate", "workers:safe-worktree-remove", "workers:no-unsafe-main-fallback", "workers:router-order-only", "workers:plan-run-gated", "workers:workflows-one-engine", "workers:batch-preview-gated", "workers:preview-allowlisted", "workers:agy-stream-json-and-warm-session", "workers:fixture-repo-owners", "workers:queen-slot-and-native-fallback", "workers:permission-grant-only", "workers:queen-idle-clears-thinking", "workers:headless-no-popups"],
 };
 
 /** v2.5.3 (WRK-18): the only github.com/<owner>/ placeholder owners permitted in tests/** fixtures. */
@@ -296,5 +296,32 @@ export async function run(ctx) {
   if (/\bsetThinking\(/.test(app) && !/function setThinking\(/.test(app)) idle.push("web/app.js: setThinking() is used but not defined");
   if (!/Date\.now\(\) - lastEventAt >= ALIVE_EVENT_MS/.test(ctx.text("server/runners.mjs") || "")) idle.push("server/runners.mjs: event-less stream lines must send a throttled alive event");
   out.push(verdict("workers:queen-idle-clears-thinking", idle));
+
+  // WRK-23 (v2.8.2): every prompt that can start a program carries the No pop-ups / headless-only rule
+  const pop = []; const RULES = "server/headless_rules.mjs"; const STUDIO = "server/studio.mjs";
+  const need = (ok, detail) => { if (!ok) pop.push(detail); };
+  const studio = stripJsComments(ctx.text(STUDIO) || ""); const rules = stripJsComments(ctx.text(RULES) || "");
+  const between = (src, from, to) => { const a = src.indexOf(from); const b = a < 0 ? -1 : src.indexOf(to, a); return b < 0 ? "" : src.slice(a, b); };
+  const FULL = /\bNO_POPUP_RULES\b/;
+  need(FULL.test(methodBody(code, "launchWorker")), `${ORCH}: launchWorker() must add NO_POPUP_RULES`);
+  need(FULL.test(methodBody(code, "runSteered")) && /\bNO_POPUP_REMINDER\b/.test(methodBody(code, "runSteered")), `${ORCH}: runSteered() must keep the rule in fresh and resumed relaunches`);
+  need(/if \(!resuming\) lines\.push\("", NO_POPUP_RULES\)/.test(methodBody(code, "directPrompt")), `${ORCH}: directPrompt() must add NO_POPUP_RULES to every fresh session`);
+  need(between(code, "export const QUEEN_FORMAT = `", "`;\n").includes("${QUEEN_NO_POPUP_RULE}"), `${ORCH}: QUEEN_FORMAT must include QUEEN_NO_POPUP_RULE`);
+  need(FULL.test(between(studio, "function workerPrompt(", "async function runTask(")), `${STUDIO}: workerPrompt() must add NO_POPUP_RULES`);
+  need(FULL.test(between(studio, "function leadFrame(", "const leadPlan =")), `${STUDIO}: leadFrame() must add NO_POPUP_RULES`);
+  need(/\bLEAD_NO_POPUP_RULE\b/.test(between(studio, "const leadPlan =", "const LEAD_REVIEW =")), `${STUDIO}: leadPlan() must add LEAD_NO_POPUP_RULE`);
+  for (const start of ["prompt: [`Improve one measured result.", "prompt: [`You work in cycles"]) need(FULL.test(between(studio, start, "].filter(Boolean).join(")), `${STUDIO}: the bee prompt "${start.slice(10)}" must add NO_POPUP_RULES`);
+  need(rules && !/\bimport\b|\brequire\s*\(/.test(rules), `${RULES}: must stay a text-only module`);
+  // checked on the source, so an edited rule text is caught too
+  const text = { bees: between(rules, "export const NO_POPUP_RULES", "export const NO_POPUP_REMINDER"), Queen: between(`${rules}\n//end`, "export const QUEEN_NO_POPUP_RULE", "//end") };
+  for (const [who, t] of Object.entries(text)) {
+    for (const word of ["Godot", "${HEADLESS}", "-NullRHI -unattended -nop4 -nosplash", "-batchmode -nographics -quit", "--background", "${HEADLESS}=new", "explicitly asks to launch, play or preview", "ask first", "cannot be verified headless or needs", "Is it okay to launch a headed window for this next test?", "only after approval"]) need(t.includes(word), `${RULES}: the rule for ${who} must keep "${word}"`);
+    need(/Godot[^.;,]*\\`\$\{HEADLESS\}\\`/.test(t), `${RULES}: the rule for ${who} must pair Godot with the bare switch`); // "=new" is for browsers only
+  }
+  need(text.Queen.includes("ask first with USER_QUESTIONS"), `${RULES}: Queen must ask with USER_QUESTIONS`);
+  need(between(rules, "export const NO_POPUP_REMINDER", "export const LEAD_NO_POPUP_RULE").includes("approved a headed window"), `${RULES}: the reminder must keep the approved-test exception`);
+  need(between(rules, "export const LEAD_NO_POPUP_RULE", "export const QUEEN_NO_POPUP_RULE").includes("a Honey Climb / Ever-Buzz check command"), `${RULES}: Leads must write the switches into check commands too`);
+  need(/const HEADLESS = `--\$\{\["head", "less"\]\.join\(""\)\}`;/.test(rules), `${RULES}: HEADLESS must stay the real switch`);
+  out.push(verdict("workers:headless-no-popups", pop));
   return out;
 }

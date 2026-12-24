@@ -18,6 +18,7 @@ import { CYCLE_CEILINGS, createQuotaGate, createStudioBudget, heldError, raiseSt
 import { createClimbArmory, createGitWorkspace, providerFamily, runEverBuzz, runHoneyClimb, validateClimbSpec, validateEverBuzzSpec } from "./hill_climb.mjs";
 import { runCheckCommand, runTrackedCommand } from "./hill_verify.mjs";
 import { git } from "./checkpoints.mjs";
+import { LEAD_NO_POPUP_RULE, NO_POPUP_RULES } from "./headless_rules.mjs";
 import { isScoutItem, pickForTask, pickLead, withRoutingPrefs } from "./router.mjs";
 import { effectiveSpecialty, normalizeSpecialty, specialtyChoices } from "./specialties.mjs";
 import { applyPlannedOps, normalizeProjectStudio } from "./state_store.mjs";
@@ -615,6 +616,7 @@ export function createStudio({
       extra.length ? `Read-only reference folders (never write there): ${extra.join(", ")}` : "",
       inPlace ? "You work in the project folder itself. Other people may be editing it: leave files you did not need to change alone. Do not use git." : "",
       `\n## Task\n${brief.task}`,
+      `\n${NO_POPUP_RULES}`,
       feedback ? `\n## ${attempt > 1 ? `Attempt ${attempt}: what went wrong before` : "Once more: what happened before"}\n${feedback}` : "",
       '\nIf you cannot continue without an answer, end with the line "BLOCKED: <question>". Otherwise end with a short, honest summary of what you changed and what you checked.',
     ].filter(Boolean).join("\n");
@@ -754,6 +756,7 @@ export function createStudio({
       `Folders you own: ${dept.owns.join(", ") || "none yet (your workers can only read)"}`,
       others.length ? `Other departments (never plan work in their folders): ${others.map((d) => `${d.name} [${d.owns.join(", ") || "none"}]`).join("; ")}` : "",
       mem.length ? `\n## Department memory\n${mem.map((m) => `- (${m.kind}) ${m.text}`).join("\n")}` : "",
+      `\n${NO_POPUP_RULES}`,
       `\n## Brief from Queen Bee\n${brief}`,
     ].filter(Boolean).join("\n");
   }
@@ -761,6 +764,7 @@ export function createStudio({
     "\n## Now: plan the work", `Read the code you need, then list 1 to ${MAX_TASKS_PER_PLAN} tasks. ${parallelJob(ctx) ? "Independent tasks run at the same time, each worker in its own git worktree, and are merged as they finish." : "They run one after another in this order, so a later task sees the earlier ones."} Write each task so a worker who sees nothing else can do it, and give each one its own short name.`,
     'A task that builds on another one lists that task in "needs" by name: it starts only after it is done and then sees its result. In "files" list the files or folders a task will change: tasks that share one run one after the other. Split the work so that most tasks need neither. A read-only task without "needs" waits for the writing tasks listed before it.',
     'Only a task that really gains from Fable 5.2 (story or creative writing, game design systems, dense documents) may add "provider": "fable". Never use it for routine code, builds or bulk reads.',
+    LEAD_NO_POPUP_RULE,
     "DEPT_DISPATCH:", "```json", '{"tasks": [{"name": "<short, unique>", "task": "<complete instructions and how to check them>", "taskType": "code|test|docs|audit", "effort": "low|medium|high", "readOnly": false, "needs": ["<task name>"], "files": ["<file or folder>"]}]}', "```",
     "When a file nobody in your department owns must change (a shared path or an unowned file), ask for it separately:",
     "SHARED_FILE_REQUEST:", "```json", '{"paths": ["<file>"], "task": "<exact change>", "reason": "<why>"}', "```",
@@ -1622,7 +1626,7 @@ export function createHoneyClimbService({ store, orchestrator, registry, worktre
     const worker = async ({ attempt, feedback, trackRun }) => { // the engine itself has already counted this launch
       const r = await orch().runJobSeat({
         provider: seats.worker, readOnly: false, cwd: wt.cwd, projectId: run.projectId, threadId: run.threadId, role: "climb", task: `🍯 ${oneLine(spec.title || spec.goal, 120)}`, record: { name: "Climb bee", deptId: run.deptId, climbRunId: run.id, attempt },
-        prompt: [`Improve one measured result. Goal: ${spec.goal}`, `Edit only: ${spec.owns.join(", ")}. Never touch the check, the reference or anything else. Do not use git and do not start other agents.`, spec.verifier ? `Hivemind measures it with: ${[spec.verifier.cmd, ...(spec.verifier.args || [])].join(" ")} (${spec.verifier.direction || "higher"} is better${spec.verifier.target != null ? `, target ${spec.verifier.target}` : ""}).` : "", `Attempt ${attempt}. Make one focused change.`, feedback ? `Last attempt: ${JSON.stringify(feedback).slice(0, 3000)}` : ""].filter(Boolean).join("\n"),
+        prompt: [`Improve one measured result. Goal: ${spec.goal}`, `Edit only: ${spec.owns.join(", ")}. Never touch the check, the reference or anything else. Do not use git and do not start other agents.`, spec.verifier ? `Hivemind measures it with: ${[spec.verifier.cmd, ...(spec.verifier.args || [])].join(" ")} (${spec.verifier.direction || "higher"} is better${spec.verifier.target != null ? `, target ${spec.verifier.target}` : ""}).` : "", NO_POPUP_RULES, `Attempt ${attempt}. Make one focused change.`, feedback ? `Last attempt: ${JSON.stringify(feedback).slice(0, 3000)}` : ""].filter(Boolean).join("\n"),
         onHandle: (h) => trackRun(jobRun(orch(), h)),
       });
       orHeld(r);
@@ -1889,7 +1893,7 @@ export function createEverBuzzService({ store, orchestrator, registry, worktrees
       }
       const r = await orch().runJobSeat({
         provider: seats.worker, readOnly: false, cwd, projectId: run.projectId, threadId: run.threadId, role: "buzz", writeLock: workspace ? null : project, task: `🐝 ${oneLine(run.spec.goal, 120)}`, record: { name: "Ever-Buzz bee", deptId: run.deptId, everBuzzRunId: run.id },
-        prompt: [`You work in cycles toward this goal: ${run.spec.goal}`, `Cycle ${cycle} of ${run.spec.limits.maxCycles}. Do the next useful step, check it, then stop. Do not start other agents and do not use git.`, dept ? `Change files only in: ${dept.owns.join(", ") || "nothing (this department owns no folders)"}` : "", `Hivemind checks by itself whether the goal is reached. Never edit that check: ${JSON.stringify(run.spec.stopCondition).slice(0, 1000)}`, feedback ? `Last cycle: ${JSON.stringify(feedback).slice(0, 3000)}` : ""].filter(Boolean).join("\n"),
+        prompt: [`You work in cycles toward this goal: ${run.spec.goal}`, `Cycle ${cycle} of ${run.spec.limits.maxCycles}. Do the next useful step, check it, then stop. Do not start other agents and do not use git.`, dept ? `Change files only in: ${dept.owns.join(", ") || "nothing (this department owns no folders)"}` : "", `Hivemind checks by itself whether the goal is reached. Never edit that check: ${JSON.stringify(run.spec.stopCondition).slice(0, 1000)}`, NO_POPUP_RULES, feedback ? `Last cycle: ${JSON.stringify(feedback).slice(0, 3000)}` : ""].filter(Boolean).join("\n"),
         onHandle: (h) => { charge(); trackRun(jobRun(orch(), h)); },
       });
       orHeld(r);
