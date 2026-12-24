@@ -4,6 +4,8 @@
 // an instant (0 ms) floating tooltip pill, clamped inside the panel, and highlights its provider everywhere.
 // Pure helpers (formatting, tooltip text, clamping) are exported for Node tests.
 
+import { esc } from "./shared_utils.js";
+
 export const USAGE_MODE_KEY = "hmd_usage_mode";
 export const USAGE_MODES = Object.freeze(["expanded", "minimal"]);
 export const DEFAULT_USAGE_MODE = "expanded";
@@ -12,7 +14,6 @@ const FIVE_H_MS = 5 * 3600 * 1000;
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const pct = (v) => clamp(Number(v) || 0, 0, 100);
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 /** "2d 4h" / "3h 12m" / "12m" / "<1m" / "now". */
 export function fmtCountdown(ms) {

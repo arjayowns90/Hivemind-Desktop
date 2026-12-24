@@ -8,7 +8,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { pipeline } from "node:stream/promises";
 import { execHidden, findGitRoot, launchDesktop } from "./subprocess.mjs";
-import { validateWebUrl, resolveLocalPath, statTarget, isBlockedExtension, isBlockedTarget, imageTypeFor, mediaTypeFor, parseByteRange, sniffImage, openCommand, looksBinary, effectiveExtension, isUncPath, PREVIEW_MAX_BYTES, CONTENT_MAX_BYTES, resolveVizFile, vizRoots, vizDocument, VIZ_CSP, SHELL_CSP, assertContainedReadableFile, fetchSafeFavicon } from "./local_open.mjs";
+import { validateWebUrl, resolveLocalPath, statTarget, isBlockedTarget, imageTypeFor, mediaTypeFor, parseByteRange, sniffImage, openCommand, looksBinary, effectiveExtension, isUncPath, PREVIEW_MAX_BYTES, CONTENT_MAX_BYTES, resolveVizFile, vizRoots, vizDocument, VIZ_CSP, SHELL_CSP, assertContainedReadableFile, fetchSafeFavicon } from "./local_open.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { StateStore, resolveStorageMode, defaultDataDir, defaultSwarmStatePath, applyInstallerPreset, normalizeLiveSync, togglePlannedLine, addPlannedItem, savePlannedText, sensitiveFolderReason } from "./state_store.mjs";
 import { validateBackgroundUpload, saveBackground, clearBackground, findBackground, BG_BODY_LIMIT } from "./appearance.mjs";
@@ -46,7 +46,7 @@ import { productionGateOf } from "./production_gate.mjs";
 import { createStudioServices } from "./studio_services.mjs"; // v2.6.0 Hive Studio, Honey Climb, Ever-Buzz, Council
 import { createCheckpointService, snapshotTree, restoreFiles, changedFiles, diffTrees, uncommittedDiff, branchDiff, resolveBaseBranch, repoRoot, findCheckpoint, pushCheckpoint, patchCheckpoint, newCheckpointId, safeRelPath } from "./checkpoints.mjs";
 import * as gitOps from "./git_ops.mjs";
-import { extensionsSnapshot, writeClaudeMcpConfig, discoverMcpServers, toggleExtension, upsertCustomMcp, installPluginFromDir, installPluginFromGithub, uninstallPlugin, pluginCssFile, loadPluginCss, previewBridge, applyBridge, isPortableSkill, computeReach, BRIDGE_TARGETS, discoverSkills, discoverRules, extensionsSummary, findSkillForSlash, loadSkillBody, PLUGIN_ID_RE, loadRulesText, readGlobalRules, writeGlobalRules, buildRulesImport, globalRuleSources, GLOBAL_RULES_MAX, HMD_RULES_FILE, RULES_TEXT_CAP } from "./extensions.mjs";
+import { extensionsSnapshot, writeClaudeMcpConfig, discoverMcpServers, toggleExtension, upsertCustomMcp, installPluginFromDir, installPluginFromGithub, uninstallPlugin, loadPluginCss, previewBridge, applyBridge, isPortableSkill, computeReach, BRIDGE_TARGETS, discoverSkills, discoverRules, extensionsSummary, findSkillForSlash, loadSkillBody, PLUGIN_ID_RE, loadRulesText, readGlobalRules, writeGlobalRules, buildRulesImport, globalRuleSources, GLOBAL_RULES_MAX, HMD_RULES_FILE, RULES_TEXT_CAP } from "./extensions.mjs";
 import { scanImportableChats, loadChat, importedKey, importChatIntoStore, autoImportChats, importRootLists, IMPORT_SOURCES, ALL_IMPORT_SOURCES } from "./chat_import.mjs";
 import { LiveSync, validateSyncDir } from "./live_sync.mjs";
 import { threadToMarkdown, markdownFileName, uiBootstrap, injectBootstrap } from "./chat_export.mjs";

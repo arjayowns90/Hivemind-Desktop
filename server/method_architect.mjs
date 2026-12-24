@@ -8,6 +8,7 @@ import crypto from "node:crypto";
 import { validateVerifierCommand } from "./hill_verify.mjs";
 import { METHODS_SCHEMA_VERSION, PROOF_LIMITS, canonicalContract, hashContract, validateContract, validateGlob } from "./methods.mjs";
 import { probeToolchain } from "./proof_capture.mjs";
+import { arr, isObj } from "./shared_utils.mjs";
 
 export const ARCHITECT_MODES = Object.freeze(["new_project", "audit", "pivot"]);
 export const FALSE_PASS_QUESTION = "Could this proof pass while the real product is still unacceptable?";
@@ -35,8 +36,6 @@ export const CHALLENGE_QUESTIONS = Object.freeze([
   FALSE_PASS_QUESTION,
 ]);
 
-const isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
-const arr = (v) => (Array.isArray(v) ? v : []);
 const line = (v, max = 300) => (typeof v === "string" || typeof v === "number" ? String(v) : "").replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max).trim();
 const slug = (v, max = 40) => line(v, 200).normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+/, "").slice(0, max).replace(/-+$/, "");
 const lines = (v, n, max) => [...new Set(arr(v).map((x) => line(x, max)).filter(Boolean))].slice(0, n);

@@ -10,6 +10,7 @@ import path from "node:path";
 import { decodePng, luminance, meanAndDeviation } from "./image_metrics.mjs";
 import { BASELINE_FILE, EXPORT_DIR, EXPORT_FILES, matchesAny, matchesGlob, untouchedExports } from "./methods.mjs";
 import { SCAN_SKIP_DIRS } from "./studio_ownership.mjs";
+import { arr } from "./shared_utils.mjs";
 
 const MAX_TEXT_BYTES = 1024 * 1024;
 const MAX_IMAGE_BYTES = 64 * 1024 * 1024;
@@ -35,7 +36,6 @@ const SERVER_FILES = new Set([...Object.values(EXPORT_FILES), BASELINE_FILE].map
 /** Predicates that can excuse a detector hit. */
 const WAIVING = new Set(["registered_vector_or_hud", "user_approved_greybox", "user_override_unproven"]);
 
-const arr = (v) => (Array.isArray(v) ? v : []);
 const slash = (p) => String(p ?? "").replace(/\\/g, "/").replace(/^\.\//, "");
 const extOf = (p) => path.posix.extname(slash(p)).toLowerCase();
 export const isAssetFile = (p) => ASSET_EXTENSIONS.includes(extOf(p));

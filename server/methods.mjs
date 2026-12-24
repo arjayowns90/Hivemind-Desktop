@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { canonicalJson, sha256Hex } from "./db_store.mjs";
 import { validateCaptureCommand, validateVerifierCommand } from "./hill_verify.mjs";
+import { arr, isObj } from "./shared_utils.mjs";
 
 export const METHODS_SCHEMA_VERSION = 1;
 export const EXPORT_DIR = "docs/production";
@@ -27,8 +28,6 @@ const MAX_LITERAL_CHARS = 60;
 const MAX_LIST = 40;
 const MAX_CONTRACT_BYTES = 512 * 1024;
 
-const isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
-const arr = (v) => (Array.isArray(v) ? v : []);
 const text = (v, max = 400) => typeof v === "string" && v.trim().length > 0 && v.length <= max;
 const deepFreeze = (v) => { if (v && typeof v === "object" && !Object.isFrozen(v)) { Object.freeze(v); Object.values(v).forEach(deepFreeze); } return v; };
 

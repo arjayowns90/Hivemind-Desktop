@@ -5,8 +5,8 @@
 import { esc } from "./api.js";
 import { isRunLive } from "./bees_panel.js";
 import { councilQuoteHtml } from "./studio_council_view.js";
+import { arr } from "./shared_utils.js";
 
-const arr = (v) => (Array.isArray(v) ? v : []);
 const int = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Math.floor(Number(v))) : 0);
 const isNum = (v) => v !== null && v !== "" && v !== undefined && Number.isFinite(Number(v));
 /** A measured value may arrive as a number or as { value | median }. */

@@ -15,6 +15,7 @@ import { NEAR_EXACT_PIXEL_DIFF, decodePng, luminance, meanAndDeviation, pixelDif
 import { inspectImage } from "./method_checks.mjs";
 import { hashInputs } from "./methods.mjs";
 import { confirmMethodLimit, judgeObservables, makerOf, toGateCritic } from "./visual_critic.mjs";
+import { arr } from "./shared_utils.mjs";
 
 export const PROOF_DIR = "proof-captures";
 export const EVIDENCE_GRADES = Object.freeze(["captured", "user_supplied", "seat_reported", "model_knowledge"]);
@@ -31,7 +32,6 @@ const GRID = 32;
 export const DESKTOP_MIN_WIDTH = 800;
 const SAFE_ID = /^[A-Za-z0-9._-]{1,128}$/;
 
-const arr = (v) => (Array.isArray(v) ? v : []);
 const oneLine = (s, max = 300) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 const no = (reason, detail = null, extra = {}) => ({ ok: false, reason, detail, ...extra });
 

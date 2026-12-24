@@ -4,8 +4,8 @@
 // pivotCardHtml() is a pure string (tested in Node); createPivotCard() owns the small UI state and the clicks.
 import { esc } from "./api.js";
 import { jobPhase, waxSealText } from "./hill_card.js";
+import { arr } from "./shared_utils.js";
 
-const arr = (v) => (Array.isArray(v) ? v : []);
 export const PLATEAU_TEXT = "Two focused fixes did not improve this";
 const PROOF = {
   PASS: ["ok", "Passed"], POLISH: ["ok", "Passed, polish left"], IMPLEMENTATION_FIX: ["warn", "Fix needed"], METHOD_FAILURE_PIVOT: ["bad", "Method Pivot"], MISSING_ASSET: ["bad", "Asset missing"], UNVERIFIED: ["warn", "Not proven"],

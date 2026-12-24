@@ -19,6 +19,7 @@ import {
   runCapture, runCheckCommand, runTrackedCommand, validateVerifierCommand, verifierCommand, verifySound, verifyVideo,
 } from "./hill_verify.mjs";
 import { comparePngBuffers, decodePng, findReferenceCopies, sha256 } from "./image_metrics.mjs";
+import { isObj } from "./shared_utils.mjs";
 
 export const CLIMB_KINDS = Object.freeze(["numeric", "picture", "constrained_perf_visual", "sound", "video"]);
 export const CONSTRAINED_MODES = Object.freeze(["perf_under_visual_guard", "visual_under_perf_floor"]);
@@ -27,7 +28,6 @@ const NUMERIC_KINDS = Object.freeze(["numeric", "constrained_perf_visual"]);
 const ARM_TTL_MS = 15 * 60_000;
 
 const fail = (code, message, extra) => { throw new CycleError(code, message, extra); };
-const isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const isAborted = (e) => e?.code === "ERR_ABORTED";
 
 // ------------------------------------------------------------------------------------------------ spec lock

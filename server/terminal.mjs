@@ -162,7 +162,6 @@ const MAX_INPUT = 64 * 1024;
 export const TERMINAL_FLUSH_MS = 40;
 /** Max characters forwarded per flush; a runaway producer beyond this is elided (the backlog keeps the tail). */
 export const TERMINAL_MAX_FLUSH_CHARS = 32 * 1024;
-const isWin = process.platform === "win32";
 
 /** Default shell command for the "powershell" kind (a POSIX shell elsewhere). */
 export function shellCommand(platform = process.platform) {

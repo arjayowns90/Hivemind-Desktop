@@ -3,8 +3,7 @@
 import { AUTOCORRECT_DELIMITERS, shouldSkipWord, wordAt, wordEndingAt } from "./spell.js";
 import { spellMenuItems } from "./menu_items.js";
 import { editableTarget } from "./context_menu.js";
-
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+import { esc } from "./shared_utils.js";
 
 const MIRROR_PROPS = [
   "direction", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",

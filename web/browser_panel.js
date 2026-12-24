@@ -23,10 +23,10 @@ import { createTabStrip, groupName, hostOf, tabTitle } from "./browser_strip.js"
 import { createBrowserData } from "./browser_data.js";
 import { DEV_SERVERS, homeMarkup, createBrowserHome } from "./browser_home.js";
 import {
-  BAR_EDGES, BAR_EDGE_LABELS, BAR_LIMITS, DEFAULT_BAR_LAYOUT,
+  BAR_EDGES, BAR_EDGE_LABELS, DEFAULT_BAR_LAYOUT,
   normalizeBarLayout, readBarLayout, writeBarLayout, edgeAssignments,
-  edgeSizeOf, withEdgeSize, clampSplitPct, midSplitDragAction, resizeEdgeResult,
-  barEdgeForPoint, dropZoneRect, barDropTarget, isVerticalEdge,
+  edgeSizeOf, withEdgeSize, midSplitDragAction, resizeEdgeResult,
+  barDropTarget, isVerticalEdge,
   chevronSvg, pushEdgeDock, removeEdgeDock, popEdgeDock, syncEdgeDock,
 } from "./browser_bar_layout.js";
 

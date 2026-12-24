@@ -6,6 +6,8 @@
 // so a timer missed while the PC slept / hibernated / the clock jumped fires on the first tick after wake. When the
 // start and stop timers are both due in the same tick, STOP always wins (start is skipped and advanced).
 
+import { isObj } from "./shared_utils.mjs";
+
 export const WORK_TIMER_KINDS = Object.freeze(["start", "stop"]);
 export const START_PROTOCOLS = Object.freeze(["full_tilt", "normal"]);
 export const STOP_MODES = Object.freeze(["end_now", "wind_down"]);
@@ -30,7 +32,6 @@ const ALLOWED_KEYS = {
   stop: ["enabled", "time", "repeat", "mode", "targetAt"],
 };
 
-const isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const bad = (message) => Object.assign(new Error(message), { status: 400 });
 const finitePos = (v) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null);
 

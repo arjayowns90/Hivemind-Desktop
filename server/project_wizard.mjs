@@ -26,6 +26,7 @@ import { realFolderPath, sensitiveFolderReason, unsafePathShape } from "./state_
 import { STUDIO_PRESETS } from "./studio_presets.mjs";
 import { execHiddenAsync } from "./subprocess.mjs";
 import { makerOf } from "./visual_critic.mjs";
+import { isObj } from "./shared_utils.mjs";
 
 /** The steps of the dialog, by name. web/project_wizard.js uses the same ids. */
 export const WIZARD_STEP_IDS = Object.freeze(["type", "design", "concept", "method", "build", "launch"]);
@@ -42,7 +43,6 @@ export const ATTACHMENT_NAME_RE = /^[a-zA-Z0-9._-]+\.(png|jpg|jpeg|webp)$/;
 const SERVED_NAME_RE = /^[\w-]+\.(?:png|jpg|gif|webp)$/; // what GET /api/attachments/<file> can show
 
 const httpError = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
-const isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const oneLine = (v, max = 300) => String(v ?? "").replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max).trim();
 const multiLine = (v, max = 2000) => String(v ?? "").replace(/\r\n?/g, "\n").replace(/[\x00-\x09\x0b-\x1f\x7f]+/g, " ").trim().slice(0, max).trim();
 const shortId = () => `${Date.now().toString(36)}_${crypto.randomBytes(5).toString("hex")}`;

@@ -11,6 +11,7 @@ import path from "node:path";
 import { sniffImage } from "./local_open.mjs";
 import { treeKiller } from "./runners.mjs";
 import { spawnHidden } from "./subprocess.mjs";
+import { isObj } from "./shared_utils.mjs";
 
 export const LOCAL_IMAGE_TOKEN_HEADER = "x-hivemind-local-image-token";
 export const LOCAL_IMAGE_ROUTE = "/api/tools/local-image";
@@ -37,7 +38,6 @@ const CONFIG_MAX_BYTES = 64 * 1024;
 const TAIL_BYTES = 16 * 1024;
 const REF_EXTS = Object.freeze([".png", ".jpg", ".webp"]);
 
-const isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const httpError = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
 const sha = (s) => crypto.createHash("sha256").update(s).digest("hex");
 const underTests = () => Boolean(process.env.NODE_TEST_CONTEXT);

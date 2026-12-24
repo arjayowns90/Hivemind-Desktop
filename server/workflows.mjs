@@ -28,7 +28,6 @@ const VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,39}$/;
 const ID_RE = /^[\w-]{1,128}$/;
 const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const LIMITS = Object.freeze({ name: 120, description: 2000, title: 200, prompt: 20000, label: 200, value: 20000, short: 64, summary: 4000 });
-const DAY_MS = 24 * 3600 * 1000;
 const MISSED_SCAN_CAP = 100_000;
 
 function fail(message, code = "WORKFLOW_INVALID") {

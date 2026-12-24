@@ -1,7 +1,7 @@
 // Options > Typing & Spelling: "Learned auto-corrections" list (typo -> correction pairs learned from right-click picks).
 // Pure HTML + one delegated click handler inside the Options modal DOM (no new windows, popups or composited layers).
 
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+import { esc } from "./shared_utils.js";
 
 /** Sorted [typo, correction] pairs from saved settings.spellLearned. */
 export function learnedPairs(learned) {

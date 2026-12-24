@@ -9,6 +9,7 @@
 
 import { cliIconSvg, cliIconKey } from "./cli_icons.js";
 import { activityTiming, idleLabel, sanitizeActivityText, WORKER_STALL_SEC } from "./worker_activity.js";
+import { esc } from "./shared_utils.js";
 
 export const BEE_SECTIONS = Object.freeze(["queen", "queued", "buzzing", "finished"]);
 export const SECTION_LABELS = Object.freeze({
@@ -20,7 +21,6 @@ export const FINISHED_PAGE = 50;
 /** Show the finished-history filter box once the history is longer than one page. */
 export const FINISHED_FILTER_MIN = FINISHED_PAGE;
 
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const isQueen = (w) => w?.role === "queen";
 /** v1.2.15: task type -> short label for generated bee names ("Fix bee 2"); mirrors server/state_store.mjs. */
 export const BEE_TASK_LABELS = Object.freeze({

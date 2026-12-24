@@ -31,6 +31,7 @@ import {
 import { productionGateOf } from "./production_gate.mjs";
 import { probeToolchain } from "./proof_capture.mjs";
 import { SCAN_SKIP_DIRS, detectGameEngine } from "./studio_ownership.mjs";
+import { arr, isObj } from "./shared_utils.mjs";
 
 export { BASELINE_FILE };
 export const METHODS_UPGRADE_PATH = /^\/api\/projects\/([A-Za-z0-9._:-]{1,128})\/methods\/(audit|upgrade)$/;
@@ -68,8 +69,6 @@ const MODEL_EXTS = new Set([".glb", ".gltf", ".fbx", ".obj", ".blend", ".uasset"
 const AUDIO_EXTS = new Set([".wav", ".ogg", ".mp3", ".flac"]);
 const TEST_FILE_RE = /(?:^|\/)(?:tests?|__tests__|spec)\/|(?:\.|_)(?:test|spec)\.[a-z0-9]+$|^test_[^/]+\.[a-z0-9]+$/i;
 
-const isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
-const arr = (v) => (Array.isArray(v) ? v : []);
 const slash = (p) => String(p ?? "").replace(/\\/g, "/").replace(/^\.\//, "");
 const extOf = (p) => path.posix.extname(slash(p)).toLowerCase();
 const httpError = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });

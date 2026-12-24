@@ -199,11 +199,6 @@ const planBrowserTree = () => row([
 const mainTree = () => { const t = builtinTree("Minimalist Gen 1"); t.children[2] = col([T(["charts", "models"]), T(["protocol"]), T(["bees"])], [35.3, 15.9, 48.8]); return t; };
 // v1.3.10 Bees showcase: the right sidebar gives most of its height to Bees so every running card shows its live line
 const beesTree = () => { const t = builtinTree("Minimalist Gen 1"); t.children[2] = col([T(["charts", "models", "protocol"]), T(["bees"])], [33, 67]); return t; };
-// every element of a pane's content fits inside the pane (nothing cropped at the bottom / right)
-const PANE_FITS = (panel, sel, { right = true } = {}) => `(() => { const p = document.querySelector('.dock-pane[data-active=${panel}] .dock-body'); const b = p.getBoundingClientRect();
-  const els = [...p.querySelectorAll(${JSON.stringify(sel)})].filter((e) => e.getBoundingClientRect().height > 0);
-  const out = els.filter((e) => { const r = e.getBoundingClientRect(); return r.bottom > b.bottom + 0.5 || (${right} && r.right > b.right + 0.5); }).map((e) => (e.textContent || e.id || e.className).trim().replace(/\\s+/g, " ").slice(0, 24) + " +" + Math.round(e.getBoundingClientRect().bottom - b.bottom) + "px");
-  return { n: els.length, out, bottom: Math.round(b.bottom) }; })()`;
 // narrow right rail (< 360 px -> icon-only collapse); Bees kept tall enough to stay a vertical list
 const narrowTree = () => { const t = builtinTree("Minimalist Gen 1"); t.sizes = [15, 61, 24]; t.children[2].sizes = [30, 22, 14, 34]; return t; };
 // Commands strip: groups never overlap and the single row fits its pane (no clipped pills)

@@ -31,6 +31,7 @@ import { applyPlannedOps, normalizeProjectStudio } from "./state_store.mjs";
 import { detectGameEngine, effectiveAuditChanges, resolveOwner, scanRepoForSuggestions } from "./studio_ownership.mjs";
 import { STUDIO_ADDONS, STUDIO_ICON_PALETTE, STUDIO_PRESETS, buildDepartmentsFromPreset, createCustomDepartment, normalizeEngine, sharedPathsFor } from "./studio_presets.mjs";
 import { cleanOwns, normalizeOwnedPath, pathsOverlap } from "./wave_planner.mjs";
+import { isObj } from "./shared_utils.mjs";
 
 export const STUDIO_MAX_TIER = 3;
 export const STUDIO_MAX_ATTEMPTS = 3;
@@ -74,7 +75,6 @@ const GATE_MODE_TEXT = Object.freeze({
   proof: "\n- The production gate is closed and this is a PROOF job: build only the smallest real example of the hardest case. The server limits the bee starts and the new asset files.",
 });
 
-const isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const oneLine = (s, max = 200) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
 const httpError = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
 const sha256 = (s) => crypto.createHash("sha256").update(String(s), "utf8").digest("hex");

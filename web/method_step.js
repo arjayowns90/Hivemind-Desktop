@@ -3,8 +3,8 @@
 // createMethodStep() owns the state of the step. One click starts one investigation; Cancel, Back and Close stop it.
 // An approval belongs to exactly the answers and pictures it was given for: `key` changes with them, and the server checks again.
 import { esc } from "./api.js";
+import { arr } from "./shared_utils.js";
 
-const arr = (v) => (Array.isArray(v) ? v : []);
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const TICK = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 export const RECOMMEND_ID = "recommend";

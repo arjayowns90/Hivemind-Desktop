@@ -2,6 +2,12 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.9.2
+
+**Codebase Hygiene Pass 1 — Surgical Dirty-Code Cleanup**
+- **Shared leaf helpers (`web/shared_utils.js`, `server/shared_utils.mjs`):** Consolidated 33 byte-identical duplicate helper copies (`esc`, `arr`, and `isObj`) into two side-effect-free leaf modules while keeping lookalike helpers with differing signatures untouched.
+- **Dead-code removal:** Removed 12 proven 0-reference unused local bindings and unused imports across `server/`, `web/`, and `scripts/` with zero changes to behavior, APIs, schemas, `tests/`, `tests/guards/`, or `src-tauri/`.
+
 ## v2.9.1
 
 **Production Method Obligations, Fullscreen-Safe Godot Capture & Isolated Worktree Contract Sync**

@@ -3,8 +3,8 @@
 // every dissent. A run only ever starts from the user's click on a cost quote (council runs spend High calls).
 // The *Html functions are pure strings (unit-tested in Node); createCouncilPane() owns loading and clicks.
 import { esc } from "./api.js";
+import { arr } from "./shared_utils.js";
 
-const arr = (v) => (Array.isArray(v) ? v : []);
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 export const COUNCIL_ROUNDS = Object.freeze([["1", "Round 1", "Propose"], ["2", "Round 2", "Critique"], ["3", "Round 3", "Vote"]]);
 const STATUS = { running: ["run", "In session"], done: ["ok", "Done"], failed: ["bad", "Failed"], cancelled: ["off", "Cancelled"], interrupted: ["off", "Interrupted"] };

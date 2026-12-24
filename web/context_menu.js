@@ -5,7 +5,8 @@
 // Item shape: { label, icon?, hint?, danger?, disabled?, checked?, hidden?, title?, action?(), submenu?: Item[] }
 // or "-" for a separator. menuHtml() is pure (unit-tested in Node); createContextMenu() is the DOM layer.
 
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+import { esc } from "./shared_utils.js";
+
 export const SEPARATOR = "-";
 const isSep = (it) => it === SEPARATOR || it?.separator === true;
 

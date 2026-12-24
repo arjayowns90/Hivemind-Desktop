@@ -6,11 +6,11 @@
 //    Without a second maker the user decides.
 import { jsonEnd } from "./json_scan.mjs";
 import { providerFamily } from "./hill_climb.mjs";
+import { arr } from "./shared_utils.mjs";
 
 export const FINDING_STATUS = Object.freeze(["meets", "close", "misses", "cannot_tell"]);
 export const makerOf = providerFamily;
 
-const arr = (v) => (Array.isArray(v) ? v : []);
 /** Notes are words. Percentages and "8/10" style grades are taken out, so no number can look like a measurement. */
 const plainNote = (s) => String(s ?? "").replace(/\d+(?:[.,]\d+)?\s*(?:%|percent\b)/gi, "").replace(/\b\d+(?:[.,]\d+)?\s*(?:\/|out of)\s*\d+\b/gi, "").replace(/\s+/g, " ").trim().slice(0, 400);
 

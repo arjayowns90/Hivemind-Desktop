@@ -9,8 +9,8 @@ import { beeSprite, beeDisplayName, modelLabel, deptStatus, deptMatches, deptCli
 import { climbDelta, fmtNum, jobPhase, waxSealText, everBuzzFormHtml } from "./hill_card.js";
 import { createCouncilPane } from "./studio_council_view.js";
 import { cssZoom } from "./hold_move.js";
+import { arr } from "./shared_utils.js";
 
-const arr = (v) => (Array.isArray(v) ? v : []);
 const int = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Math.floor(Number(v))) : 0);
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 /** "7/144": the limit is the job's own (it grows with its departments), never a number the UI made up. */

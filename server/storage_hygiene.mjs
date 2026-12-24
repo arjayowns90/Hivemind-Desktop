@@ -23,6 +23,7 @@ import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { DB_FILENAME, quickCheck } from "./db_store.mjs";
 import { pruneClosedSnapshots } from "./scoped_snapshots.mjs"; // v2.6.0 Studio file copies
+import { isObj } from "./shared_utils.mjs";
 
 export const HYGIENE_STATE_FILE = "storage_hygiene.json";
 export const HYGIENE_TRASH_DIR = "hygiene-trash";
@@ -92,7 +93,6 @@ const MODEL_IDS = Object.freeze(["runtime", "kokoro", "piper", "parakeet", "whis
 const MODEL_PART_RE = new RegExp(`^(${MODEL_IDS.join("|")})\\.\\d+\\.part$`);
 
 // ------------------------------------------------------------------------------------------------ helpers
-const isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const yieldNow = () => new Promise((r) => setImmediate(r));
 const httpError = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
 const rand = (n = 6) => crypto.randomBytes(n).toString("hex");

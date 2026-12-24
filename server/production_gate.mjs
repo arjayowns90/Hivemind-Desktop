@@ -6,6 +6,7 @@
 import { decodePng, luminance, meanAndDeviation, sha256 } from "./image_metrics.mjs";
 import { auditObligations, isAssetFile, runDetectors } from "./method_checks.mjs";
 import { EXPIRY_EVENTS, EXPORT_FILES, PREDICATES, PROOF_LIMITS, VERDICTS, canonicalContract, checkExportDrift, hashContract, hashInputs, matchesAny, matchesGlob, productionFilesOf, renderRoleCard, serializeContract, serverWrittenFiles, validateContract, validateGlob, writeExports } from "./methods.mjs";
+import { arr, isObj } from "./shared_utils.mjs";
 
 export const MAX_FOCUSED_FIXES = 2;
 export const MAX_PIVOTS = 2;
@@ -14,8 +15,6 @@ const OPEN = new Set(["open_proven", "open_accepted_unproven"]);
 const READ_TYPES = new Set(["audit", "read", "scout"]);
 const MAX_DEBT = 200;
 
-const isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
-const arr = (v) => (Array.isArray(v) ? v : []);
 const fail = (message, status = 409, extra = {}) => Object.assign(new Error(message), { status, ...extra });
 const oneLine = (s, max = 300) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
 

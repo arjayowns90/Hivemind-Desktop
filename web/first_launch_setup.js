@@ -7,6 +7,8 @@
 // 2. Queen & Worker order (Queen picker + drag / up-down priority), 3. Preferences (theme, protocol, Browser Import).
 // The server rebuilds every plan from its own live detection (POST /api/onboarding/apply): missing tools stay on SAVE.
 
+import { esc } from "./shared_utils.js";
+
 export const SETUP_STEPS = Object.freeze([
   Object.freeze({ id: "tools", label: "AI Tools" }),
   Object.freeze({ id: "queen", label: "Queen & Workers" }),
@@ -32,7 +34,6 @@ export function moveItem(list, from, to) {
 }
 
 const STATUS_BADGE = Object.freeze({ detected: ["Detected", "ok"], signin: ["Needs sign-in", "warn"], missing: ["Not found", "off"] });
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 /** The request body the Finish button sends (pure, unit-tested). */
 export function finishBody({ queen, workers, theme, protocol, permissionMode } = {}) {

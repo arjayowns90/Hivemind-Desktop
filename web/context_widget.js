@@ -2,6 +2,8 @@
 // Context popover (used / limit, color-coded multi-segment bar, Auto-compact at dropdown with "Would compact now"
 // hints, per-bucket breakdown legend and a 1-click Compact now). Pure helpers (no DOM) are unit-tested in Node.
 
+import { esc } from "./shared_utils.js";
+
 export const CONTEXT_SEGMENTS = Object.freeze([
   ["messages", "Messages", "#3b82f6"],
   ["systemTools", "System tools", "#f97316"],
@@ -11,8 +13,6 @@ export const CONTEXT_SEGMENTS = Object.freeze([
 ]);
 export const WARN_PCT = 75;
 export const DANGER_PCT = 90;
-
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 /** 1M, 500K, 42.5K, 900 (mirror of server/context_meter.mjs fmtTokens). */
 export function fmtTokens(n) {

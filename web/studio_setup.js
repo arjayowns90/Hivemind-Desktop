@@ -6,8 +6,8 @@ import { esc } from "./api.js";
 import { DEPT_SEARCH_MIN, deptMatches } from "./bees_panel.js";
 import { overlayAbove, paint } from "./studio_hive_view.js";
 import "./methods_upgrade.js";
+import { arr } from "./shared_utils.js";
 
-const arr = (v) => (Array.isArray(v) ? v : []);
 const int = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Math.floor(Number(v))) : 0);
 export const PRESET_PILLS = Object.freeze([["game_dev", "Game Dev"], ["web_app", "Web App"], ["desktop_app", "Desktop App"], ["blank", "Blank"]]);
 /** Above this many departments a soft, dismissible hint appears (never a limit). */

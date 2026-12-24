@@ -16,8 +16,8 @@ import {
 } from "./flex_tree.js";
 import { canBodyDrag, onScrollbar, clearResizeCursor, cssZoom } from "./hold_move.js";
 import { chevronSvg } from "./browser_bar_layout.js";
+import { esc } from "./shared_utils.js";
 
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const div = (cls) => { const d = document.createElement("div"); if (cls) d.className = cls; return d; };
 const DRAG_START_PX = 6;
 const ROOT_EDGE_PX = EDGE_DROP_PX; // v1.2.3: 22 px outer-edge drop zone (was 16)

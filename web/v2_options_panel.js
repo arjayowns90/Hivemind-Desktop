@@ -12,6 +12,7 @@
 import { api as defaultApi, apiDelete as defaultApiDelete, esc as defaultEsc, toast as defaultToast } from "./api.js";
 import { HEAD_PALETTES, HEAD_MATERIALS } from "./honeycomb_head.js";
 import { createPluginHost } from "./plugin_sandbox.js"; // v2.4 Wave C2: enabled v2 plugins run in a sandboxed frame
+import { arr } from "./shared_utils.js";
 
 export const V2_OPTIONS_ROUTES = Object.freeze({
   adblockStatus: "/api/v2/adblock/status",
@@ -297,7 +298,6 @@ export function v2OptionsCardHtml(cards = null) {
 }
 
 const errText = (err) => String(err?.message || err || "request failed");
-const arr = (v) => (Array.isArray(v) ? v : []);
 const emptyHtml = (msg, esc) => `<div class="desc" style="margin:0">${esc(msg)}</div>`;
 const errorHtml = (what, err, esc) => `<div class="bi-summary" role="alert">Could not load ${esc(what)}: ${esc(errText(err))}</div>`;
 const tag = (text, ok, esc) => `<span class="bi-tag ${ok ? "ok" : "muted"}">${esc(text)}</span>`;

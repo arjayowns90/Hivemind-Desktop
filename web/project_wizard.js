@@ -8,6 +8,7 @@ import { prepareImageAttachment } from "./image_shrink.js";
 import { createMethodStep, methodFoot, methodStepHtml } from "./method_step.js"; // v2.9.0
 import { timeLeft } from "./tool_cooldowns.js"; // v2.8.4
 import { overlayAbove, paint } from "./studio_hive_view.js";
+import { arr } from "./shared_utils.js";
 
 /** Steps have names, not numbers: a draft stays valid when a step is added. The server knows the same ids (WIZARD_STEP_IDS). */
 export const WIZARD_STEPS = Object.freeze([["type", "Type"], ["design", "Design"], ["concept", "Concept"], ["method", "Method"], ["build", "Build"], ["launch", "Launch"]].map(([id, label]) => Object.freeze({ id, label })));
@@ -18,7 +19,6 @@ const DRAFT_MAX_AGE_MS = 7 * 24 * 3600_000;
 export function readDraft(storage, now = Date.now()) {
   try { const d = JSON.parse(storage?.getItem(DRAFT_KEY) || "null"); return d?.v === 1 && now - d.at < DRAFT_MAX_AGE_MS && stepAt(d.step) >= 0 && typeof d.typeId === "string" ? d : null; } catch { return null; }
 }
-const arr = (v) => (Array.isArray(v) ? v : []);
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const svg = (body, cls = "") => `<svg viewBox="0 0 24 24" aria-hidden="true"${cls ? ` class="${cls}"` : ""} fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
 const TYPE_ART = {
