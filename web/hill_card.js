@@ -166,7 +166,7 @@ export function everBuzzFormHtml({ deptName = "" } = {}) {
 }
 
 /** All cards for one thread, newest concern last. */
-export function studioChatCards({ enabled = false, job = null, departments = [], threadId = null, ui = {}, imageUrlOf = () => "" } = {}) {
+export function studioChatCards({ enabled = false, job = null, departments = [], threadId = null, threadBusy = false, ui = {}, imageUrlOf = () => "" } = {}) {
   // the file picker of one ordinary bee (not the Studio job's own): shown because the user opened it, in that chat only
   const r = ui.restore; const own = r?.open && r.snapshotId !== job?.snapshotId && (!r.threadId || !threadId || r.threadId === threadId) ? [restoreCardHtml({ ...r })] : [];
   if (!enabled || !job || (job.threadId && threadId && job.threadId !== threadId)) return own;
@@ -179,9 +179,9 @@ export function studioChatCards({ enabled = false, job = null, departments = [],
   if (score) out.push(score);
   if (isBuzzPaused(job.everBuzz)) out.push(pausedBuzzCardHtml({ run: job.everBuzz, dept: job.everBuzz.deptId ? deptOf(job.everBuzz) : null, ...flag(`buzz:${job.everBuzz.runId}`) }));
   if (isClimbPaused(c)) out.push(pausedClimbCardHtml({ climb: c, dept: c.deptId ? deptOf(c) : null, ...flag(`gate:${c.runId}`) }));
-  if (phase === "paused") out.push(pausedJobCardHtml({ job, ...flag(`job:${job.id}`) }));
+  if (phase === "paused" && !threadBusy) out.push(pausedJobCardHtml({ job, ...flag(`job:${job.id}`) }));
   if (job.snapshotId && job.workspace === "in_place_checkpointed" && (phase !== "live" || ui.restore?.open) && job.status !== "orphaned") out.push(restoreCardHtml({ live: phase === "live", snapshotId: job.snapshotId, ...(ui.restore?.snapshotId === job.snapshotId ? ui.restore : {}) }));
-  if (phase === "review" && !c?.awaitingArm && !score) out.push(jobReviewCardHtml({ job, quote: ui.quote?.jobId === job.id ? ui.quote : null, ...flag(`job:${job.id}`) }));
+  if (phase === "review" && !threadBusy && !c?.awaitingArm && !score) out.push(jobReviewCardHtml({ job, quote: ui.quote?.jobId === job.id ? ui.quote : null, ...flag(`job:${job.id}`) }));
   out.push(...own);
   return out;
 }
@@ -190,7 +190,7 @@ export function studioChatCards({ enabled = false, job = null, departments = [],
  * UI state + clicks of the chat cards. deps: { api, toast, confirmBox, getContext() -> { projectId, threadId, enabled, job,
  * departments }, rerender(), refresh(), openCouncil(runId), imageUrlOf(climb) }.
  */
-export function createStudioCards({ api, toast, confirmBox, getContext, rerender, refresh = () => {}, openCouncil = () => {}, imageUrlOf = () => "" }) {
+export function createStudioCards({ api, toast, confirmBox, getContext, isBusy = () => false, rerender, refresh = () => {}, openCouncil = () => {}, imageUrlOf = () => "" }) {
   const ui = { consent: null, busy: null, errors: {}, restore: null, quote: null };
   async function run(key, fn, okText) {
     if (ui.busy) return false;
@@ -245,7 +245,7 @@ export function createStudioCards({ api, toast, confirmBox, getContext, rerender
   }
   return {
     ui, stopRun, openRestore: loadDiff,
-    cards: (threadId) => { const c = getContext(); return studioChatCards({ ...c, threadId, ui, imageUrlOf }); },
+    cards: (threadId) => { const c = getContext(); return studioChatCards({ ...c, threadId, threadBusy: Boolean(isBusy(threadId)), ui, imageUrlOf }); },
     onChange(e) {
       const con = e.target.closest?.("[data-climb-consent]");
       if (con) { const c = getContext().job?.climb; ui.consent = con.checked && c ? `${c.runId}:${c.proposal?.revisionHash || ""}` : null; rerender(); return true; }

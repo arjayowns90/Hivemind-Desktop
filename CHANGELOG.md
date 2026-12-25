@@ -2,6 +2,13 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.10.1
+
+**Studio Job Finished Card Auto-Hide & Tooltip Path Overflow Fix**
+- **Hides while work is actively running (`web/hill_card.js`, `web/app.js`):** The **Studio job finished** card (with *Run Council Audit*, *Run Wax Seal*, *Keep branch*, and *Merge*) and **Studio job paused** card now automatically disappear as soon as you reply and Queen Bee or worker bees resume building on the thread, and reappear cleanly once work finishes and is waiting for your approval, merge, or feedback.
+- **Immediate busy-state chat redraws:** `queen_busy` and `queue` live events now redraw the open chat whenever the thread's busy state flips, so both the **Studio job finished** card and **Wave 0 Proof Gate** card hide and return without delay.
+- **Tooltips expand & wrap cleanly on long paths (`web/styles.css`):** Fixed `.tooltip` so long file paths and URLs on Quick Launch pills and chat file links expand cleanly up to `440px` (viewport-clamped) and wrap inside the dark rounded box instead of spilling past the right edge.
+
 ## v2.10.0
 
 **Self-Aware Queen, 1-Click Chat Control of Settings & Proof Budgets, and All-Subscriptions Live Quota & Plan-Upgrade Refresh**

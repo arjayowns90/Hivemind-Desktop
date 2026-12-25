@@ -231,7 +231,7 @@ function renderStudioCards() {
     [...list.querySelectorAll(".hs-card input")].find((x) => x.dataset[key] === val)?.focus({ preventScroll: true });
 }
 const studioCards = createStudioCards({
-  api, toast: (t, o) => toast(t, o), confirmBox: (o) => confirmBox(o), getContext: () => studioCtx(), rerender: () => renderStudioCards(), refresh: () => refreshSoon(),
+  api, toast: (t, o) => toast(t, o), confirmBox: (o) => confirmBox(o), getContext: () => studioCtx(), isBusy: (tid) => threadIsBusy(tid), rerender: () => renderStudioCards(), refresh: () => refreshSoon(),
   openCouncil: (runId) => { setTab("board"); studioTab.openCouncil(runId); },
   imageUrlOf: (c) => (typeof c?.previewUrl === "string" && c.previewUrl.startsWith("/api/") ? withToken(c.previewUrl) : ""),
 });
@@ -7448,8 +7448,8 @@ function connect() {
   on("sync", (d) => { refreshSoon(); try { window.dispatchEvent(new CustomEvent("hmd-sync", { detail: d })); } catch { /* old webview */ } });
   on("context", () => contextWidget.refreshSoon());
   // v1.2.5 one Queen turn per thread: busy state + that thread's queued messages
-  on("queen_busy", (d) => { if (!d?.threadId) return; if (d.busy) S.busy.add(d.threadId); else { S.busy.delete(d.threadId); if (S.thinking.has(d.threadId)) { clearThinking(d.threadId); if (d.threadId === S.threadId) renderChat(); else renderChatPanes(); } } if (d.threadId === S.threadId) renderQueue(); renderStopButton(); renderProtocol(); });
-  on("queue", (d) => { if (!d?.threadId) return; S.queue.set(d.threadId, d.items || []); if (d.busy) S.busy.add(d.threadId); else S.busy.delete(d.threadId); if (d.held) S.held.add(d.threadId); else S.held.delete(d.threadId); if (d.pausedBy) S.pausedBy.set(d.threadId, d.pausedBy); else S.pausedBy.delete(d.threadId); if (d.threadId === S.threadId) renderQueue(); renderProtocol(); });
+  on("queen_busy", (d) => { if (!d?.threadId) return; const wasBusy = S.busy.has(d.threadId); let redraw = wasBusy !== Boolean(d.busy); if (d.busy) S.busy.add(d.threadId); else { S.busy.delete(d.threadId); if (S.thinking.has(d.threadId)) { clearThinking(d.threadId); redraw = true; } } if (redraw) { if (d.threadId === S.threadId) renderChat(); else renderChatPanes(); } if (d.threadId === S.threadId) renderQueue(); renderStopButton(); renderProtocol(); });
+  on("queue", (d) => { if (!d?.threadId) return; const wasBusy = S.busy.has(d.threadId); S.queue.set(d.threadId, d.items || []); if (d.busy) S.busy.add(d.threadId); else S.busy.delete(d.threadId); if (d.held) S.held.add(d.threadId); else S.held.delete(d.threadId); if (d.pausedBy) S.pausedBy.set(d.threadId, d.pausedBy); else S.pausedBy.delete(d.threadId); if (wasBusy !== Boolean(d.busy)) { if (d.threadId === S.threadId) renderChat(); else renderChatPanes(); } if (d.threadId === S.threadId) renderQueue(); renderProtocol(); });
   on("notes", () => loadNotes());
   on("notice", (d) => { if (d?.text && (!d.threadId || d.threadId === S.threadId)) toast(d.text, { ms: 2600 }); });
   on("metrics", async (d) => {

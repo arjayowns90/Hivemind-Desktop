@@ -112,7 +112,7 @@ svg { width: 16px; height: 16px; flex: none; }
 .winctl .x:hover { background: #c42b1c; color: #fff; }
 
 /* v1.2: instant (0 ms) tooltips — no show delay, no fade-in animation. */
-.tooltip { position: fixed; z-index: 100; max-width: 260px; padding: 5px 9px; background: #303134; color: #e8eaed; border: 1px solid #5f6368; border-radius: 6px; font-size: 11.5px; line-height: 1.35; pointer-events: none; box-shadow: 0 8px 22px rgba(0,0,0,.45); animation: none; transition: none; }
+.tooltip { position: fixed; z-index: 100; width: max-content; max-width: min(440px, calc(100vw - 16px)); overflow-wrap: anywhere; word-break: break-word; padding: 5px 9px; background: #303134; color: #e8eaed; border: 1px solid #5f6368; border-radius: 6px; font-size: 11.5px; line-height: 1.35; pointer-events: none; box-shadow: 0 8px 22px rgba(0,0,0,.45); animation: none; transition: none; }
 .tooltip.tip-pill { padding: 3px 9px; border-radius: 999px; font-size: 11px; line-height: 1.25; white-space: nowrap; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
 
 /* ==== App shell and background patterns ==== */
