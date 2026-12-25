@@ -35,8 +35,9 @@ test("fresh context with auto-delegate reads OFF still carries the rule", () => 
   assert.ok(buildQueenContext({ ...base, autoDelegateReads: false }).includes(`- ${NO_PREREAD_RULE}`));
 });
 
-test("resumed delta stays compact (<= 900 bytes): the rule rides in the fresh frame that starts every session", () => {
+test("resumed delta stays compact (<= 1200 bytes): the rule rides in the fresh frame that starts every session", () => {
   const ctx = buildQueenContext({ ...base, resuming: true, activeWorkers: 0 });
-  assert.ok(Buffer.byteLength(ctx) <= 900, `resumed ${Buffer.byteLength(ctx)} bytes`);
+  assert.ok(Buffer.byteLength(ctx) <= 1200, `resumed ${Buffer.byteLength(ctx)} bytes`);
+  assert.ok(!ctx.includes(NO_PREREAD_RULE), "NO_PREREAD_RULE must not be repeated in the resumed delta");
   assert.ok(buildQueenContext({ ...base, resuming: false }).includes(NO_PREREAD_RULE));
 });

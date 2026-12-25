@@ -1,2 +1,22 @@
+# Normalize all text source files to LF on every OS (including Windows CI runners) so line-ending and regex tests match locally and in CI.
+* text=auto eol=lf
+
 # Shipped as raw text by the online model catalog refresh (MOD-02): always LF, whatever core.autocrlf says.
 models.json text eol=lf
+
+# Windows batch scripts need CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary assets are never text-normalized.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.icns binary
+*.wav binary
+*.mp3 binary
+*.ogg binary
+*.woff2 binary
+*.exe binary
+*.sig binary

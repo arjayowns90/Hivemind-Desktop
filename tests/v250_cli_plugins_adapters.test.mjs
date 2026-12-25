@@ -16,7 +16,7 @@ import { createCliLock } from "../server/cli_lock.mjs";
 import { BACKUP_DISPOSABLE, CLI_PLUGINS_CACHE_FILE as BACKUP_CACHE_FILE } from "../server/backup_sync.mjs";
 
 const BOM = String.fromCharCode(0xfeff);
-const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-v250-plg-"));
+const tmpRoot = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "hmd-v250-plg-")));
 after(() => { try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* ignore */ } });
 let n = 0;
 const tmp = (name) => { const d = path.join(tmpRoot, `${name}-${++n}`); fs.mkdirSync(d, { recursive: true }); return d; };

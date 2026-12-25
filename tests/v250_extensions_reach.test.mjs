@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import * as X from "../server/extensions.mjs";
 import { StateStore } from "../server/state_store.mjs";
 import { Orchestrator, looksLikeUnsupportedModel, itemBriefFor } from "../server/orchestrator.mjs";
@@ -163,6 +164,7 @@ describe("warm session model pinning + runtime unsupported-model suppression", (
 
   test("a warm resumed Queen session keeps its starting model after a catalog refresh; a fresh session takes the new default", async () => {
     const { store, th, PROVS } = setup();
+    store.updateSettings({ taskModels: { queen: { providerId: "claude", model: "", effort: "high" } } });
     const calls = [];
     let failResume = false;
     const orch = makeOrchestrator({
@@ -199,15 +201,16 @@ describe("warm session model pinning + runtime unsupported-model suppression", (
       modelUpdates: () => ({ suppress: (seat, id) => { suppressed.push([seat, id]); return true; } }),
       getCachedProviders: () => ({ claude: { model: "claude-opus-5-5", label: "Claude · Opus 5.5" } }),
     });
-    const res = await orch.runProvider({ provider: latest, prompt: "x", readOnly: true, role: "queen", workerId: "q1", threadId: th.id, task: "queen" });
+    const workDir = tmp("work");
+    const res = await orch.runProvider({ provider: latest, prompt: "x", cwd: workDir, readOnly: true, role: "queen", workerId: "q1", threadId: th.id, task: "queen" });
     assert.equal(runs, 1, "never auto-retried");
     assert.deepEqual(suppressed, [["claude", "claude-opus-5-6"]]);
     assert.deepEqual(res.unsupportedModel, { seat: "claude", providerId: "claude", model: "claude-opus-5-6", suppressed: true, retryModel: "claude-opus-5-5", suggestion: "Retry with Opus 5.5" });
     const notice = store.getMessages(th.id).find((m) => m.meta?.unsupportedModel);
     assert.match(notice.text, /Retry with Opus 5\.5/);
     // a user pin / explicit model / generic failure is never suppressed
-    await orch.runProvider({ provider: { ...latest, modelSource: "pin" }, prompt: "x", readOnly: true, role: "queen", workerId: "q2", threadId: th.id, task: "queen" });
-    await orch.runProvider({ provider: latest, model: "claude-opus-5-6-custom", prompt: "x", readOnly: true, role: "queen", workerId: "q3", threadId: th.id, task: "queen" });
+    await orch.runProvider({ provider: { ...latest, modelSource: "pin" }, prompt: "x", cwd: workDir, readOnly: true, role: "queen", workerId: "q2", threadId: th.id, task: "queen" });
+    await orch.runProvider({ provider: latest, model: "claude-opus-5-6-custom", prompt: "x", cwd: workDir, readOnly: true, role: "queen", workerId: "q3", threadId: th.id, task: "queen" });
     assert.equal(suppressed.length, 1);
     assert.equal(looksLikeUnsupportedModel("Error: rate limit exceeded (429)"), false);
     assert.equal(looksLikeUnsupportedModel("invalid model: claude-opus-5-6"), true);
@@ -225,7 +228,7 @@ describe("warm session model pinning + runtime unsupported-model suppression", (
 });
 
 describe("v2.5.0 sweep fixes: symlink-safe skills, collision-resistant ids, non-destructive model retry", () => {
-  const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const tryLink = (target, link, type) => { try { fs.symlinkSync(target, link, type); return true; } catch { return false; } };
 
   test("a junction / symlinked skill folder or SKILL.md is never read, and an escaping Bridge destination is refused", (t) => {
