@@ -94,18 +94,19 @@ export function readMacKeychainCreds({ platform = process.platform, exec = execF
 
 /**
  * Find a usable token: the first candidate file (then, on macOS, the Keychain) with a non-expired token.
- * Resolves { token } or { token: null, reason: "credentials expired" | "no credentials" }.
+ * Resolves { token, path } (path = the file it came from, null for the Keychain) or
+ * { token: null, reason: "credentials expired" | "no credentials" }.
  */
 export async function discoverClaudeOauthToken({ credsPaths = [], keychain = null, nowMs = Date.now() } = {}) {
   let expired = false;
   for (const p of credsPaths) {
     const r = inspectClaudeOauthCreds(p, nowMs);
-    if (r.state === "ok") return { token: r.token };
+    if (r.state === "ok") return { token: r.token, path: p };
     if (r.state === "expired") expired = true;
   }
   if (typeof keychain === "function") {
     let json = null; try { json = await keychain(); } catch { json = null; }
-    if (json) { const r = inspectClaudeOauthCreds(null, nowMs, { json }); if (r.state === "ok") return { token: r.token }; if (r.state === "expired") expired = true; }
+    if (json) { const r = inspectClaudeOauthCreds(null, nowMs, { json }); if (r.state === "ok") return { token: r.token, path: null }; if (r.state === "expired") expired = true; }
   }
   return { token: null, reason: expired ? "credentials expired" : "no credentials" };
 }
@@ -165,7 +166,9 @@ export function parseOauthUsage(json, nowMs = Date.now()) {
     return {
       source: "claude-oauth",
       weeklyPct, weeklyResetsAt: weeklyPct != null ? resetMs(w) : null, weeklyAt: weeklyPct != null ? nowMs : 0,
+      weeklySource: "claude-oauth", weeklyLiveAt: weeklyPct != null ? nowMs : 0,
       fiveHPct, fiveHResetsAt: fiveHPct != null ? resetMs(five) : null, fiveHAt: fiveHPct != null ? nowMs : 0,
+      fiveHSource: "claude-oauth", fiveHLiveAt: fiveHPct != null ? nowMs : 0,
       at: nowMs,
     };
   };
@@ -176,7 +179,9 @@ export function parseOauthUsage(json, nowMs = Date.now()) {
 }
 
 /**
- * One live usage read. Resolves { ok: true, claude, fable, at } or { ok: false, error } and never rejects.
+ * One live usage read. Resolves { ok: true, claude, fable, at, credsPathUsed } or { ok: false, error } and never rejects.
+ * `at` = the start of the request (whatever a CLI reported after that is newer). `credsPathUsed` names the file the token
+ * came from (null = Keychain), so the plan label is read from the same sign-in. It stays inside the server.
  * Errors are generic ("no credentials", "credentials expired", "HTTP 401", "timeout", "offline", "unexpected response").
  * `credsPath` (one file) and / or `credsPaths` (candidates, see claudeCredentialCandidates) + optional `keychain`.
  */
@@ -185,6 +190,7 @@ export async function fetchClaudeOauthUsage({ credsPath, credsPaths, keychain = 
   const found = await discoverClaudeOauthToken({ credsPaths: pathsOf(credsPath, credsPaths), keychain, nowMs: now() });
   const token = found.token;
   if (!token) return { ok: false, error: found.reason || "no credentials" };
+  const startedAt = now();
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs); timer.unref?.();
   try {
@@ -196,14 +202,14 @@ export async function fetchClaudeOauthUsage({ credsPath, credsPaths, keychain = 
     if (!res || !res.ok) return { ok: false, error: `HTTP ${Number(res?.status) || 0}` };
     let body;
     try { body = await res.json(); } catch { return { ok: false, error: "unexpected response" }; }
-    const parsed = parseOauthUsage(body, now());
-    return parsed ? { ok: true, ...parsed, at: now() } : { ok: false, error: "unexpected response" };
+    const parsed = parseOauthUsage(body, startedAt);
+    return parsed ? { ok: true, ...parsed, at: startedAt, credsPathUsed: found.path } : { ok: false, error: "unexpected response" };
   } catch (e) {
     return { ok: false, error: e?.name === "AbortError" || ctl.signal.aborted ? "timeout" : "offline" };
   } finally { clearTimeout(timer); }
 }
 
-/** TTL cache + single flight around fetchClaudeOauthUsage (a manual refresh re-reads unless the last read is < 10 s old). */
+/** TTL cache + single flight around fetchClaudeOauthUsage. A forced read waits out the 10 s gap only after a success or HTTP 429, so a Refresh right after signing in again works at once. */
 export function createOauthUsageCache({ credsPath, credsPaths, keychain = null, fetchImpl, timeoutMs, ttlMs = 60_000, minGapMs = 10_000, now = () => Date.now() } = {}) {
   let last = null; let lastAt = 0; let inflight = null;
   const any = pathsOf(credsPath, credsPaths).length > 0 || typeof keychain === "function";
@@ -211,7 +217,8 @@ export function createOauthUsageCache({ credsPath, credsPaths, keychain = null, 
     async get({ force = false } = {}) {
       if (!any) return null;
       const age = now() - lastAt;
-      if (last && (age < minGapMs || (!force && age < ttlMs))) return last;
+      const gapHolds = age < minGapMs && (last?.ok || last?.error === "HTTP 429");
+      if (last && (force ? gapHolds : age < Math.max(minGapMs, ttlMs))) return last;
       if (!inflight) {
         inflight = fetchClaudeOauthUsage({ credsPath, credsPaths, keychain, fetchImpl, timeoutMs, now })
           .then((r) => { last = r; lastAt = now(); return r; })

@@ -2,11 +2,14 @@
 //  - Claude / Fable: ONLY `claudeAiOauth.subscriptionType` + `claudeAiOauth.rateLimitTier` from the Claude CLI
 //    credentials file. Tokens are never copied, logged, cached, returned or serialized: the parsed object is dropped
 //    at once and parse errors (which can quote file text) are swallowed without their message.
-//  - Codex: ONLY `plan_type` from the newest `rate_limits` entry of the newest session rollouts (bounded tail read).
+//    v2.10.0: every place Claude Code may keep its sign-in is a candidate; the file whose token is in use decides.
+//  - Codex: the live `plan_type` of the last usage read, else ONLY `plan_type` from the newest `rate_limits` entry of the newest session rollouts (bounded tail read).
 //  - Local servers, BYOK harnesses and the remaining seats get an honest default label; settings.planLabels wins.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { inspectClaudeOauthCreds } from "./claude_oauth_usage.mjs";
+import { planWord as word } from "./codex_oauth_usage.mjs"; // a short safe word ("max", "team_plus") or "" - never a free-form internal string
 import { PROVIDER_CATALOG } from "./discovery.mjs";
 
 export const PLAN_LABEL_MAX = 40;
@@ -20,8 +23,6 @@ export const DEFAULT_PLAN_PATHS = Object.freeze({
   codexSessionsDir: path.join(os.homedir(), ".codex", "sessions"),
 });
 
-/** A short safe word ("max", "pro", "team_plus") or "" - never a free-form internal string. */
-const word = (v) => (typeof v === "string" && /^[a-z0-9][a-z0-9_ -]{0,31}$/i.test(v.trim()) ? v.trim().toLowerCase() : "");
 const titleCase = (w) => w.split(/[_ -]+/).filter(Boolean).map((s) => s[0].toUpperCase() + s.slice(1)).join(" ");
 
 /** subscriptionType + rateLimitTier -> "Claude Max (20×)" / "Claude Pro" / "Claude Team" / null (unknown). */
@@ -36,7 +37,7 @@ export function formatClaudePlan(subscriptionType, rateLimitTier) {
   return name === "max" && mult ? `${base} (${Number(mult)}×)` : base;
 }
 
-const CODEX_PLANS = { plus: "ChatGPT Plus", pro: "ChatGPT Pro", team: "ChatGPT Team", business: "ChatGPT Business", enterprise: "ChatGPT Enterprise", edu: "ChatGPT Edu", free: "ChatGPT Free" };
+const CODEX_PLANS = { plus: "ChatGPT Plus", pro: "ChatGPT Pro", prolite: "ChatGPT Pro Lite", team: "ChatGPT Team", business: "ChatGPT Business", enterprise: "ChatGPT Enterprise", edu: "ChatGPT Edu", free: "ChatGPT Free" };
 /** Codex `plan_type` -> "ChatGPT Plus" & co. (unknown words title-cased, anything odd -> null). */
 export function formatCodexPlan(planType) {
   const w = word(planType);
@@ -60,6 +61,21 @@ export function readClaudePlanFields(credsPath) {
     j = null; // drop the parsed object (tokens) at once
   } catch { return null; } // never surface the error: a JSON parse message can quote file text
   return subscriptionType || rateLimitTier ? { subscriptionType, rateLimitTier } : null;
+}
+
+/**
+ * Plan fields of the sign-in that is really used. `credsPaths` is in token order (claudeCredentialCandidates()) and
+ * `activePath` is the file the last live usage read took its token from. That file decides, else the first one with a
+ * usable token: another account's file never lends its label. Only when no token is usable (all expired) does the first
+ * file that names a plan count.
+ */
+export function readActiveClaudePlan(credsPaths, activePath = null) {
+  const paths = (Array.isArray(credsPaths) ? credsPaths : [credsPaths]).filter((p) => typeof p === "string" && p);
+  const usable = (p) => inspectClaudeOauthCreds(p).state === "ok";
+  const active = paths.includes(activePath) && usable(activePath) ? activePath : paths.find(usable);
+  if (active) return readClaudePlanFields(active);
+  for (const p of paths) { const f = readClaudePlanFields(p); if (f) return f; }
+  return null;
 }
 
 /** Newest `.jsonl` rollouts under <sessions>/YYYY/MM/DD (newest day folders first), at most `limit` files. */
@@ -151,16 +167,18 @@ export function defaultPlanLabel(id, provider = null) {
 }
 
 /**
- * detectProviderPlans({ claudeCredsPath, codexSessionsDir, providers, keys, overrides })
+ * detectProviderPlans({ claudeCredsPath, codexSessionsDir, providers, keys, overrides, live })
+ *  claudeCredsPath: one file or the candidates in token order. live: telemetry.livePlans() = { codexPlanType, claudeCredsPath }.
+ *  Codex: override -> live plan type -> newest rollout -> default.
  *  providers: ids array or { id: provider } map (tier "local" -> Local (Free)); keys: { id: true } when a BYOK seat has a
  *  key configured; overrides: settings.planLabels. Returns { <id>: { label, source: "override" | "detected" | "default" } }.
  */
-export function detectProviderPlans({ claudeCredsPath = DEFAULT_PLAN_PATHS.claudeCredsPath, codexSessionsDir = DEFAULT_PLAN_PATHS.codexSessionsDir, providers = Object.keys(PROVIDER_CATALOG), keys = {}, overrides = {} } = {}) {
+export function detectProviderPlans({ claudeCredsPath = DEFAULT_PLAN_PATHS.claudeCredsPath, codexSessionsDir = DEFAULT_PLAN_PATHS.codexSessionsDir, providers = Object.keys(PROVIDER_CATALOG), keys = {}, overrides = {}, live = null } = {}) {
   const list = Array.isArray(providers) ? providers.map((id) => [id, null]) : Object.entries(providers || {});
   const ov = normalizePlanLabels(overrides);
   let claude; let codex; // read lazily, once
-  const claudeLabel = () => { if (claude === undefined) { const f = readClaudePlanFields(claudeCredsPath); claude = f ? formatClaudePlan(f.subscriptionType, f.rateLimitTier) : null; } return claude; };
-  const codexLabel = () => { if (codex === undefined) codex = formatCodexPlan(readCodexPlanType(codexSessionsDir)); return codex; };
+  const claudeLabel = () => { if (claude === undefined) { const f = readActiveClaudePlan(claudeCredsPath, live?.claudeCredsPath); claude = f ? formatClaudePlan(f.subscriptionType, f.rateLimitTier) : null; } return claude; };
+  const codexLabel = () => { if (codex === undefined) codex = formatCodexPlan(live?.codexPlanType) || formatCodexPlan(readCodexPlanType(codexSessionsDir)); return codex; };
   const out = {};
   for (const [id, p] of list) {
     if (typeof id !== "string" || !id || id === "__proto__") continue;

@@ -120,6 +120,21 @@ export async function run(ctx) {
     need(E.createQuotaBudget(null, { now: () => t, saved: { cumulativeFiveHDelta: 15 } }).check(read(1, at + 6 * HOUR)).reason === "five_hour_delta_cap", `${ENGINE}: a resumed job must keep what it already spent`);
     need(q.check(null).reason === "telemetry_unavailable" && q.check(read(70, at + 6 * HOUR)).allowed === false, `${ENGINE}: unknown or high usage must refuse a launch`);
 
+    // v2.10.0: weekly-only plans run on the weekly limit alone, but only on the provider's own fresh word
+    const weeklyOnly = (weeklyPct, o = {}) => ({ fiveHPct: null, fiveHAbsent: true, fiveHAbsentAt: t, weeklyPct, weeklyAt: t, at: t, weeklyResetsAt: at + 99 * HOUR, ...o });
+    const wo = E.createQuotaBudget(null, { now: () => t }); const first = wo.check(weeklyOnly(80));
+    need(first.allowed && first.cumulativeFiveHDelta === 0 && first.fiveHStart == null, `${ENGINE}: a fresh weekly-only reading must pass without a made-up 5h value or a weekly start ceiling`);
+    need(wo.check(weeklyOnly(90)).reason === "weekly_delta_cap", `${ENGINE}: the 10 % weekly cap must hold for a weekly-only plan`);
+    for (const [what, o] of [["no flag", { fiveHAbsent: undefined }], ["a flag that is not true", { fiveHAbsent: "true" }], ["an undated flag", { fiveHAbsentAt: null }], ["a 16-minute-old flag", { fiveHAbsentAt: t - 16 * 60_000 }], ["an old weekly reading", { weeklyAt: t - 16 * 60_000 }]]) {
+      need(E.createQuotaBudget(null, { now: () => t }).check(weeklyOnly(5, o)).reason === "telemetry_unavailable", `${ENGINE}: a missing 5h window with ${what} must refuse a launch`);
+    }
+    need(/reading\.fiveHAbsent === true && reading\.fiveHPct == null && isFresh\(finiteOrNull\(reading\.fiveHAbsentAt\)\)/.test(fn(engine, "freshReading")), `${ENGINE}: freshReading() must demand the provider's own, fresh "no 5h window"`);
+    // v2.10.0: a live read correcting an old value inside the same window costs nothing and refunds nothing
+    const spend = (toReset, fromReset = at + 9 * HOUR) => { const b = E.createQuotaBudget(null, { now: () => t }); b.check(read(40, fromReset)); b.check(read(43, fromReset)); return b.check(read(41, toReset)).cumulativeFiveHDelta; };
+    need(spend(at + 9 * HOUR) === 3 && spend(at + 9 * HOUR + 60_000) === 3, `${ENGINE}: 43 % -> 41 % inside one window must add 0 spend and refund nothing`);
+    need(spend(at + 14 * HOUR) === 44 && spend(at + 8 * HOUR) === 44 && spend(null) === 44 && spend(null, null) === 44, `${ENGINE}: a drop with a moved or unknown reset must be charged as a new window`);
+    need(/const reset = moved \|\| expired \|\| \(dropped && !sameWindow\);/.test(fn(engine, "advanceWindow")) && /Math\.abs\(r\.resetsAt - w\.resetsAt\) <= RESET_JITTER_MS && r\.at < w\.resetsAt/.test(fn(engine, "advanceWindow")), `${ENGINE}: only a drop inside the same known, running window may be free`);
+
     const T = await mod(ctx, "server/telemetry.mjs");
     need(!/Date\.now\(\)/.test(fn(src("server/telemetry.mjs"), "windowAt")) && typeof T.buildTelemetry === "function", "server/telemetry.mjs: windowAt() must never invent the time of a reading");
 

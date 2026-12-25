@@ -1137,13 +1137,14 @@ export async function startServer({
     const keys = {};
     for (const [id, x] of Object.entries(providers || {}))
       if (x?.requiresApiKey && x.configured === true && x.needsApiKey !== true) keys[id] = true;
-    const sig = JSON.stringify([Object.keys(providers || {}), keys]);
+    const live = telemetry.livePlans(); // v2.10.0: a plan change seen by any background poll relabels the seat at once
+    const sig = JSON.stringify([Object.keys(providers || {}), keys, live]);
     if (!planCache || planCache.sig !== sig || Date.now() - planCache.at > 60_000) {
       const detected = detectProviderPlans({
         // CLAUDE_CONFIG_DIR / CODEX_HOME are honoured only for the real home (an injected homeDir stays fully isolated)
-        claudeCredsPath: planPath("claudeCredsPath", () => path.join((homeDir === os.homedir() && process.env.CLAUDE_CONFIG_DIR) || path.join(homeDir, ".claude"), ".credentials.json")),
+        claudeCredsPath: planPath("claudeCredsPath", () => claudeCredentialCandidates(homeDir === os.homedir() ? {} : { env: {}, home: homeDir })),
         codexSessionsDir: planPath("codexSessionsDir", () => telemetryPaths.codexSessions || path.join((homeDir === os.homedir() && process.env.CODEX_HOME) || path.join(homeDir, ".codex"), "sessions")),
-        providers, keys, overrides: {},
+        providers, keys, overrides: {}, live,
       });
       planCache = { sig, at: Date.now(), detected };
     }
@@ -1154,8 +1155,9 @@ export async function startServer({
     return out;
   };
 
-  const providersPayload = async ({ force = false } = {}) => {
-    const d = await getDiscovery({ force });
+  /** force = rescan the CLIs and re-read usage; rescan = the CLIs only (Refresh has just read the usage, one `agy usage` run per click). */
+  const providersPayload = async ({ force = false, rescan = false } = {}) => {
+    const d = await getDiscovery({ force: force || rescan });
     // v1.2.34: before the first live usage read, answer at once with the cached last-known bars; the live read runs in
     // the background and a "telemetry" broadcast makes the UI re-fetch the fresh numbers.
     const seed = !force && !telemetry.hasLive ? telemetry.peek() : null;
@@ -1173,7 +1175,7 @@ export async function startServer({
       t = await telemetry.get({ force });
       rs = await getRouterState();
     }
-    if (force) planCache = null;
+    if (force || rescan) planCache = null;
     const plans = providerPlans(rs.providers);
     return {
       at: Date.now(),
@@ -1181,7 +1183,7 @@ export async function startServer({
       local: d.local,
       order: rs.order,
       providers: rs.order.map((id) => ({ ...rs.providers[id], usage: t.providers[id] ? { ...t.providers[id], plan: plans[id] || null } : null, plan: plans[id] || null })),
-      telemetry: { pacePerHour: t.pacePerHour, agy: t.agy, lastTelemetryAt: telemetry.lastTelemetryAt },
+      telemetry: { pacePerHour: t.pacePerHour, agy: t.agy, live: t.live || null, lastTelemetryAt: telemetry.lastTelemetryAt },
       slashCommands: slashCommandTable(rs.providers),
       modelCatalog: buildModelCatalog(rs.providers), // v1.2.6 grouped CLI -> models picker
       localModel: store.state.settings.localModel || "",
@@ -2064,13 +2066,16 @@ export async function startServer({
         return send(res, 200, await refreshModelsNow());
       }
       if (m === "GET" && p === "/api/providers") {
-        return send(res, 200, await providersPayload({ force: url.searchParams.get("refresh") === "1" }));
+        const refresh = url.searchParams.get("refresh");
+        return send(res, 200, await providersPayload({ force: refresh === "1", rescan: refresh === "discovery" }));
       }
       if (m === "POST" && p === "/api/telemetry/refresh") {
         // v1.2.30: every probe is bounded (12 s); the whole refresh is bounded too and falls back to the last snapshot
         const t = await withTimeout(telemetry.get({ force: true }), PROBE_TIMEOUT_MS + 500, () => telemetry.peek());
         if (!t) return send(res, 504, { error: "Live usage refresh timed out — try again" });
+        planCache = null; // the plan labels are read again too (a plan upgrade shows with the same click)
         broadcast("telemetry", t);
+        broadcast("providers", { reason: "telemetry_refresh" });
         scheduleResetWake();
         return send(res, 200, t);
       }

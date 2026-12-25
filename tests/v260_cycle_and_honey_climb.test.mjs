@@ -125,6 +125,40 @@ test("quota: >= 70 % blocks, and missing / stale / timeless / half telemetry fai
   assert.equal((await gate(async (p) => (p === "claude" ? { unmetered: true } : good))).allowed, true);
 });
 
+test("quota: a weekly-only plan runs on the weekly limit alone, only while the provider's own \"no 5h window\" is fresh (v2.10.0)", async () => {
+  let t = 1_000 * HOUR; const now = () => t;
+  const only = (weeklyPct, o = {}) => ({ fiveHPct: null, fiveHAbsent: true, fiveHAbsentAt: t, weeklyPct, weeklyAt: t, weeklyResetsAt: 1_100 * HOUR, at: t, ...o });
+  const b = createQuotaBudget(null, { now });
+  const first = b.check(only(85));
+  assert.deepEqual([first.allowed, first.reason, first.fiveHStart, first.cumulativeFiveHDelta], [true, null, null, 0], "no made-up 0 % 5h and no weekly start ceiling");
+  t += MIN; assert.equal(b.check(only(94)).allowed, true);
+  t += MIN; assert.deepEqual([b.check(only(95)).allowed, b.check(only(95)).reason], [false, "weekly_delta_cap"], "the 10 % weekly cap still holds");
+  for (const [what, o] of Object.entries({
+    "no flag": { fiveHAbsent: undefined }, "flag false": { fiveHAbsent: false }, "flag not a boolean": { fiveHAbsent: 1 }, "no date": { fiveHAbsentAt: null },
+    "old date": { fiveHAbsentAt: t - 16 * MIN }, "date in the future": { fiveHAbsentAt: t + HOUR }, "old weekly": { weeklyAt: t - 16 * MIN }, "no weekly": { weeklyPct: null },
+  })) assert.equal(createQuotaBudget(null, { now }).check(only(5, o)).reason, "telemetry_unavailable", what);
+  // the plan changes while a run is on: what was spent in the 5h window stays recorded, and counts again when the window returns
+  const c = createQuotaBudget(null, { now }); const both = (p, w) => reading(p, w, { at: t, fiveHResetsAt: 1_004 * HOUR, weeklyResetsAt: 1_100 * HOUR });
+  c.check(both(10, 5)); t += MIN; assert.equal(c.check(both(25, 5)).reason, "five_hour_delta_cap");
+  t += MIN; const gone = c.check(only(5)); assert.deepEqual([gone.allowed, gone.cumulativeFiveHDelta], [true, 15]);
+  t += MIN; assert.equal(c.check(both(25, 5)).reason, "five_hour_delta_cap");
+  const gate = createQuotaGate({ getUsage: async (p) => (p === "codex" ? only(5) : both(71, 5)), pools: ["codex", "claude"], now });
+  assert.equal((await gate.check()).reason, "five_hour_ceiling", "another pool keeps its own 5h limit");
+});
+
+test("quota: a lower live read inside the same known window adds 0 spend, a real or unknown reset is still charged (v2.10.0)", () => {
+  const end = 1_004 * HOUR;
+  const run = (steps) => { let t = 1_000 * HOUR; const b = createQuotaBudget(null, { now: () => t }); let r; for (const [pct, resetsAt, dt = MIN] of steps) { t += dt; r = b.check(reading(pct, 5, { at: t, fiveHResetsAt: resetsAt })); } return r.cumulativeFiveHDelta; };
+  assert.equal(run([[40, end], [43, end], [41, end]]), 3, "43 -> 41: nothing added, the 3 already spent are not refunded");
+  assert.equal(run([[43, end], [41, end], [44, end]]), 3, "later growth counts from the corrected 41");
+  assert.equal(run([[43, end], [41, end + 2 * MIN]]), 0, "2 minutes apart is the same window");
+  assert.equal(run([[43, end], [41, end + 3 * MIN]]), 41, "a moved reset is a new window");
+  assert.equal(run([[43, end], [41, end - 3 * MIN]]), 41, "an earlier reset is not the same window either");
+  assert.equal(run([[43, end], [2, end + 5 * HOUR]]), 2, "a real reset");
+  assert.equal(run([[43, end], [2, end, 5 * HOUR]]), 2, "the known reset has passed");
+  assert.equal(run([[43, null], [2, null]]), 2, "an unknown reset"); assert.equal(run([[43, end], [2, null]]), 2, "a reset time that vanished");
+});
+
 test("quota: spend survives a park, usage made while parked is not charged to the job", async () => {
   let t = 1_000 * HOUR; let pct = 10;
   const opts = { getUsage: async () => reading(pct, 5, { at: t }), pools: ["codex"], now: () => t };

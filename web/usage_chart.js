@@ -42,6 +42,16 @@ export function planTipText(p) {
   const label = p?.plan?.label ?? p?.usage?.plan?.label;
   return typeof label === "string" && label.trim() ? `Plan: ${label.trim().slice(0, 60)}` : "";
 }
+export const SIGN_IN_HINT = "Sign-in expired. Run the CLI once, then Refresh.";
+const LIVE_READER = Object.freeze({ claude: "claude", fable: "claude", codex: "codex" });
+const signInOver = (live, reader) => ["expired", "unauthorized"].includes(live?.[reader]?.code);
+/** v2.10.0: quiet tooltip row of a seat whose live usage read needs a new sign-in ("" otherwise). `live` = telemetry.live. */
+export const signInHintText = (id, live) => (signInOver(live, LIVE_READER[id]) ? SIGN_IN_HINT : "");
+/** v2.10.0: the same hint as the one toast of a manual Refresh ("" when every sign-in is fine). */
+export function signInToastText(live) {
+  const names = [["claude", "Claude"], ["codex", "Codex"]].filter(([k]) => signInOver(live, k)).map(([, n]) => n);
+  return names.length ? `${names.join(" + ")}: ${SIGN_IN_HINT}` : "";
+}
 /** Left offset (px) of a `tipW`-wide tooltip centered on `anchorX`, clamped inside a `boxW`-wide container. */
 export function clampTipLeft(anchorX, tipW, boxW, pad = 4) {
   return Math.round(clamp(anchorX - tipW / 2, pad, Math.max(pad, boxW - tipW - pad)));
@@ -141,7 +151,7 @@ export function paceOf(p, win, now = Date.now()) {
 }
 
 /**
- * createUsage(root, { getProviders, color, shortName, longName, storage })
+ * createUsage(root, { getProviders, getLive, color, shortName, longName, storage })
  * Returns { render(), setMode(mode), get mode }.
  */
 /**
@@ -177,7 +187,7 @@ export function trackSpan(view, value) {
   return { left: a, width: Math.max(0, b - a) };
 }
 
-export function createUsage(root, { getProviders, color, shortName, longName, storage = globalThis.localStorage } = {}) {
+export function createUsage(root, { getProviders, getLive = () => null, color, shortName, longName, storage = globalThis.localStorage } = {}) {
   const q = (sel) => root.querySelector(sel);
   const tip = q("#uTip"); const toggle = q("#uToggle");
   // v1.2.1: the chips + toggle row (#uHead) may be moved into the pane's slimline header; keep direct references.
@@ -292,8 +302,11 @@ export function createUsage(root, { getProviders, color, shortName, longName, st
   function showTip(target, clientX) {
     const p = byId(target.dataset.pid); if (!p) return;
     tip.textContent = tipFor(p, target.dataset.win || "7d");
-    const plan = planTipText(p); // v1.2.29: Plan row under the usage line (Weekly + 5-hour, Minimal + Expanded)
-    if (plan) { const row = document.createElement("span"); row.className = "u-tip-plan"; row.textContent = plan; tip.appendChild(row); }
+    // v1.2.29: Plan row under the usage line (Weekly + 5-hour, Minimal + Expanded); v2.10.0: sign-in hint below it
+    for (const text of [planTipText(p), signInHintText(p.id, getLive())]) {
+      if (!text) continue;
+      const row = document.createElement("span"); row.className = "u-tip-plan"; row.textContent = text; tip.appendChild(row);
+    }
     tip.style.setProperty("--pc", color(p.id));
     tip.hidden = false;
     placeTip(target, clientX);

@@ -2675,6 +2675,7 @@ export function createEverBuzzService({ store, orchestrator, registry, worktrees
   const usageFor = (run) => async (pool) => {
     const u = await getUsage(pool);
     if (u && Number.isFinite(u.fiveHPct)) usageSeen.set(run.id, u.fiveHPct);
+    else if (u?.fiveHAbsent) usageSeen.delete(run.id); // the plan has no 5h window (any more): show no old value
     return u && u.fiveHPct >= run.spent.fiveHCeiling ? { ...u, fiveHPct: Math.max(u.fiveHPct, CYCLE_CEILINGS.AUTONOMOUS_5H_LAUNCH_CEILING) } : u;
   };
 

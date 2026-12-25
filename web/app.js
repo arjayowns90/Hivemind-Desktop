@@ -25,7 +25,7 @@ import { createPivotCard } from "./pivot_card.js";
 import { createSettings, settingsSearchIndex } from "./settings_modal.js";
 import { createSeasons, SEASON_ICON, SEASON_LABEL, SEASON_TIP, isSeason } from "./seasons.js";
 import { createDock, observeShape } from "./flex_dock.js";
-import { createUsage, elapsedPace } from "./usage_chart.js";
+import { createUsage, elapsedPace, signInToastText } from "./usage_chart.js";
 import { createCommandsStrip, splitLead, joinLead } from "./commands_strip.js";
 import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, defaultLayout, migrateLayout, profileForBucket, forkAspectProfileOnEdit, profileNames, recordAspectProfile, saveProfile, renameProfile, deleteProfile, exportProfiles, importProfiles, isBuiltinProfile, activeTree, tabsNode, hasPanel, findTabs, isMergedStage, DEFAULT_PROFILE, isPanelId, isChatPane, chatPaneId, threadOfPane, profileOptions, aspectBucketSticky, duplicateProfile, renameBuiltinProfile, builtinTree, panelSpot } from "./flex_tree.js";
 import { createHoldMove, beginResize } from "./hold_move.js";
@@ -1310,7 +1310,8 @@ $("#btnSync").onclick = async () => {
 };
 // v1.2.30: re-entrancy guard + a hard 12 s bound (AbortController) + finally -> the button can never stay stuck gold
 createRefreshButton($("#btnRefresh"), {
-  run: async (signal) => { await api("/api/telemetry/refresh", {}, { signal }); await refreshProviders(true); await refreshState(); },
+  // v2.10.0 (TEL-01): the usage is read once here; "discovery" then only rescans the CLIs. The returned text replaces the "refreshed" toast.
+  run: async (signal) => { const t = await api("/api/telemetry/refresh", {}, { signal }); await refreshProviders("discovery"); await refreshState(); return signInToastText(t?.live); },
   toast,
 });
 // v1.2.28 one-click "Update Models" (Model Controls header + Settings › CLI Paths & Local Models). Hoisted function
@@ -6561,7 +6562,7 @@ $("#setupBar").addEventListener("click", async (e) => {
 // ==== Dashboard — usage, model order, protocol and Start Work (WRK-12) ====
 const usageOf = (p) => p.usage || {};
 // v1.2 Live Usage: Minimal / Expanded views + instant tooltips (web/usage_chart.js).
-const usage = createUsage($("#usage"), { getProviders: () => S.prov?.providers || [], color: providerColor, shortName, longName });
+const usage = createUsage($("#usage"), { getProviders: () => S.prov?.providers || [], getLive: () => S.prov?.telemetry?.live, color: providerColor, shortName, longName });
 try { attachUsageLedgerSummary($("#usage"), { toggleIn: $("#uHead"), load: ({ sinceMs }) => api(`/api/v2/usage/ledger${sinceMs ? `?since=${encodeURIComponent(sinceMs)}` : ""}`), // v2.0.0 Int 4A
   projectNames: () => Object.fromEntries((S.st?.projects || []).map((p) => [p.id, p.name])), colorFor: (key, g) => (g === "provider" ? providerColor(key) : null),
   onToggle: (open) => { // v2.6.1: the open Ledger takes the pane body, the bars step aside until it closes
@@ -7198,8 +7199,9 @@ function resyncAfterReconnect() {
   loadQueue(S.threadId);
   return true;
 }
-async function refreshProviders(force = false) {
-  let prov; try { prov = await api(`/api/providers${force ? "?refresh=1" : ""}`); } catch { return; }
+/** refresh: "" = as cached, "discovery" = rescan the installed CLIs. */
+async function refreshProviders(refresh = "") {
+  let prov; try { prov = await api(`/api/providers${refresh ? `?refresh=${refresh}` : ""}`); } catch { return; }
   if (isResizing()) {
     idleWork.set("providers", () => refreshProviders());
     return;

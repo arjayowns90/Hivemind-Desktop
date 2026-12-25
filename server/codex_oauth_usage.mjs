@@ -97,33 +97,80 @@ function resetMsOf(w, nowMs) {
   return null;
 }
 
-/** Parse ChatGPT / Codex `wham/usage` response into the standard telemetry reading shape, or null. */
+/** A short safe word ("pro", "prolite", "team_plus") or "": the only form in which a plan name leaves a provider answer. */
+export const planWord = (v) => (typeof v === "string" && /^[a-z0-9][a-z0-9_ -]{0,31}$/i.test(v.trim()) ? v.trim().toLowerCase() : "");
+
+const HOUR_SEC = 3600; const DAY_SEC = 24 * HOUR_SEC;
+const SLOT_KEYS = Object.freeze({ primary: ["primary_window", "primaryWindow", "primary"], secondary: ["secondary_window", "secondaryWindow", "secondary"] });
+
+/** One slot of a rate limit: { win, isNull }. isNull = the key is there and says null; a key that is missing says nothing. */
+function slotOf(rl, keys) {
+  for (const k of keys) if (rl[k] && typeof rl[k] === "object") return { win: rl[k], isNull: false };
+  return { win: null, isNull: keys.some((k) => Object.hasOwn(rl, k) && rl[k] === null) };
+}
+/** Window length in seconds, or null when the slot does not say. */
+function windowSeconds(w) {
+  const pos = (v) => { const n = Number(v); return v != null && v !== "" && Number.isFinite(n) && n > 0 ? n : null; };
+  const min = pos(w?.window_minutes ?? w?.windowMinutes);
+  return pos(w?.limit_window_seconds ?? w?.limitWindowSeconds) ?? (min != null ? min * 60 : null);
+}
+/** 4-6 h -> "fiveH", 6-8 days -> "weekly", any other length (a day, 30 days, ...) -> null: no bar shows it. */
+function windowKind(sec) {
+  if (sec >= 4 * HOUR_SEC && sec <= 6 * HOUR_SEC) return "fiveH";
+  return sec >= 6 * DAY_SEC && sec <= 8 * DAY_SEC ? "weekly" : null;
+}
+
+/**
+ * TEL-01: the ONE reader of a Codex rate limit (live answer, session rollouts, override file). A window is named by its
+ * LENGTH, because a weekly-only plan (ChatGPT Pro Lite) sends the 7-day window as "primary". Position (primary = 5h,
+ * secondary = weekly) counts only when neither slot carries a length.
+ * -> { fiveH, weekly: window object | null, fiveHAbsent, weeklyAbsent }. Absent = the plan has no such window: its slot is
+ * an explicit null while the other slot has a known length. A missing key means "unknown", never "absent".
+ */
+export function classifyCodexWindows(rl) {
+  const out = { fiveH: null, weekly: null, fiveHAbsent: false, weeklyAbsent: false };
+  if (!rl || typeof rl !== "object" || Array.isArray(rl)) return out;
+  const slots = [slotOf(rl, SLOT_KEYS.primary), slotOf(rl, SLOT_KEYS.secondary)];
+  const seconds = slots.map((s) => windowSeconds(s.win));
+  if (seconds.every((s) => s == null)) return { ...out, fiveH: slots[0].win, weekly: slots[1].win };
+  slots.forEach((slot, i) => {
+    const kind = seconds[i] == null ? null : windowKind(seconds[i]);
+    if (!kind || out[kind]) return;
+    out[kind] = slot.win;
+    if (slots[1 - i].isNull) out[kind === "weekly" ? "fiveHAbsent" : "weeklyAbsent"] = true;
+  });
+  return out;
+}
+
+/** Parse ChatGPT / Codex `wham/usage` response into the standard telemetry reading shape, or null. `nowMs` = when the request started. */
 export function parseCodexOauthUsage(json, nowMs = Date.now()) {
   if (!json || typeof json !== "object" || Array.isArray(json)) return null;
-  const rl = json.rate_limit || json.rateLimit;
-  if (!rl || typeof rl !== "object") return null;
-  const primary = rl.primary_window || rl.primaryWindow || rl.primary || null;
-  const secondary = rl.secondary_window || rl.secondaryWindow || rl.secondary || null;
-  const fiveHPct = pctOf(primary);
-  const weeklyPct = pctOf(secondary);
+  const c = classifyCodexWindows(json.rate_limit || json.rateLimit);
+  const fiveHPct = pctOf(c.fiveH);
+  const weeklyPct = pctOf(c.weekly);
   if (weeklyPct == null && fiveHPct == null) return null;
+  const live = (pct, absent) => (pct != null || absent ? nowMs : 0);
   return {
     source: "codex-oauth",
     weeklyPct,
-    weeklyResetsAt: weeklyPct != null ? resetMsOf(secondary, nowMs) : null,
+    weeklyResetsAt: weeklyPct != null ? resetMsOf(c.weekly, nowMs) : null,
     weeklyAt: weeklyPct != null ? nowMs : 0,
+    weeklySource: "codex-oauth", weeklyLiveAt: live(weeklyPct, c.weeklyAbsent), weeklyAbsent: c.weeklyAbsent, weeklyAbsentAt: c.weeklyAbsent ? nowMs : 0,
     fiveHPct,
-    fiveHResetsAt: fiveHPct != null ? resetMsOf(primary, nowMs) : null,
+    fiveHResetsAt: fiveHPct != null ? resetMsOf(c.fiveH, nowMs) : null,
     fiveHAt: fiveHPct != null ? nowMs : 0,
+    fiveHSource: "codex-oauth", fiveHLiveAt: live(fiveHPct, c.fiveHAbsent), fiveHAbsent: c.fiveHAbsent, fiveHAbsentAt: c.fiveHAbsent ? nowMs : 0,
+    planType: planWord(json.plan_type ?? json.planType) || null,
     at: nowMs,
   };
 }
 
-/** One live read-only Codex usage fetch. Resolves { ok: true, codex, at } or { ok: false, error }. Never rejects. */
+/** One live read-only Codex usage fetch. Resolves { ok: true, codex, at } or { ok: false, error }. Never rejects. `at` = the start of the request: whatever a CLI reported after that is newer. */
 export async function fetchCodexOauthUsage({ authPath, authPaths, fetchImpl = globalThis.fetch, timeoutMs = CODEX_USAGE_TIMEOUT_MS, now = () => Date.now() } = {}) {
   if (typeof fetchImpl !== "function") return { ok: false, error: "fetch unavailable" };
   const found = discoverCodexOauthToken({ authPaths: pathsOf(authPath, authPaths), nowMs: now() });
   if (!found.token) return { ok: false, error: found.reason || "no credentials" };
+  const startedAt = now();
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs); timer.unref?.();
   try {
@@ -140,14 +187,14 @@ export async function fetchCodexOauthUsage({ authPath, authPaths, fetchImpl = gl
     if (!res || !res.ok) return { ok: false, error: `HTTP ${Number(res?.status) || 0}` };
     let body;
     try { body = await res.json(); } catch { return { ok: false, error: "unexpected response" }; }
-    const codex = parseCodexOauthUsage(body, now());
-    return codex ? { ok: true, codex, at: now() } : { ok: false, error: "unexpected response" };
+    const codex = parseCodexOauthUsage(body, startedAt);
+    return codex ? { ok: true, codex, at: startedAt } : { ok: false, error: "unexpected response" };
   } catch (e) {
     return { ok: false, error: e?.name === "AbortError" || ctl.signal.aborted ? "timeout" : "offline" };
   } finally { clearTimeout(timer); }
 }
 
-/** TTL cache + single flight around fetchCodexOauthUsage (manual Refresh re-reads unless < 10 s old). */
+/** TTL cache + single flight around fetchCodexOauthUsage. A forced read waits out the 10 s gap only after a success or HTTP 429, so a Refresh right after signing in again works at once. */
 export function createCodexOauthUsageCache({ authPath, authPaths, fetchImpl, timeoutMs, ttlMs = 60_000, minGapMs = 10_000, now = () => Date.now() } = {}) {
   let last = null; let lastAt = 0; let inflight = null;
   const any = pathsOf(authPath, authPaths).length > 0;
@@ -155,7 +202,8 @@ export function createCodexOauthUsageCache({ authPath, authPaths, fetchImpl, tim
     async get({ force = false } = {}) {
       if (!any) return null;
       const age = now() - lastAt;
-      if (last && (age < minGapMs || (!force && age < ttlMs))) return last;
+      const gapHolds = age < minGapMs && (last?.ok || last?.error === "HTTP 429");
+      if (last && (force ? gapHolds : age < Math.max(minGapMs, ttlMs))) return last;
       if (!inflight) {
         inflight = fetchCodexOauthUsage({ authPath, authPaths, fetchImpl, timeoutMs, now })
           .then((r) => { last = r; lastAt = now(); return r; })

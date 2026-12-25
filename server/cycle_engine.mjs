@@ -140,24 +140,33 @@ export async function restUntil({ checkFn, intervalMs = 15_000, maxWaitMs, signa
 
 const finiteOrNull = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
-/** Telemetry record (server/telemetry.mjs shape) -> { fiveH, weekly } or null when any part is missing or stale. */
+/**
+ * Telemetry record (server/telemetry.mjs shape) -> { fiveH, weekly } or null when any part is missing or stale.
+ * v2.10.0: `fiveH` is null for a plan without a 5h window, and only when the provider said so (`fiveHAbsent`) as recently
+ * as any other reading must be. A 5h value that is merely missing still counts as no telemetry.
+ */
 function freshReading(reading, nowMs, maxAgeMs) {
   if (!reading || typeof reading !== "object") return null;
+  const isFresh = (at) => Boolean(at) && nowMs - at <= maxAgeMs && at - nowMs <= TELEMETRY_FUTURE_SKEW_MS;
   const win = (pctKey, resetKey, atKey) => {
     const pct = finiteOrNull(reading[pctKey]);
     const at = finiteOrNull(reading[atKey]) || finiteOrNull(reading.at);
-    if (pct == null || pct < 0 || !at) return null;
-    if (nowMs - at > maxAgeMs || at - nowMs > TELEMETRY_FUTURE_SKEW_MS) return null;
+    if (pct == null || pct < 0 || !isFresh(at)) return null;
     return { pct, at, resetsAt: finiteOrNull(reading[resetKey]) || null };
   };
   const fiveH = win("fiveHPct", "fiveHResetsAt", "fiveHAt");
   const weekly = win("weeklyPct", "weeklyResetsAt", "weeklyAt");
-  return fiveH && weekly ? { fiveH, weekly } : null;
+  const noFiveH = reading.fiveHAbsent === true && reading.fiveHPct == null && isFresh(finiteOrNull(reading.fiveHAbsentAt));
+  return weekly && (fiveH || noFiveH) ? { fiveH, weekly } : null;
 }
 
 const newWindow = () => ({ start: null, last: null, lastAt: 0, resetsAt: null, spent: 0 });
 
-/** Fold one reading into a window. Consumption only ever adds up: a reset adds the new window on top. */
+/**
+ * Fold one reading into a window. Consumption only ever adds up: a reset adds the new window on top. v2.10.0: a lower value
+ * inside the SAME known, still running window is a live read correcting an old one, not a reset: it adds nothing and
+ * refunds nothing. A drop with a moved, passed or unknown reset time is charged as a new window.
+ */
 function advanceWindow(w, r) {
   if (w.last == null) { Object.assign(w, { start: w.start ?? r.pct, last: r.pct, lastAt: r.at, resetsAt: r.resetsAt }); return; }
   if (r.at < w.lastAt) return; // an older reading that arrived late carries no new information
@@ -165,15 +174,19 @@ function advanceWindow(w, r) {
   const moved = w.resetsAt != null && r.resetsAt != null && r.resetsAt - w.resetsAt > RESET_JITTER_MS;
   const expired = w.resetsAt != null && r.resetsAt == null && r.at >= w.resetsAt;
   const dropped = r.pct < w.last - DROP_JITTER_PCT;
-  if (moved || expired || dropped) {
+  const sameWindow = w.resetsAt != null && r.resetsAt != null && Math.abs(r.resetsAt - w.resetsAt) <= RESET_JITTER_MS && r.at < w.resetsAt;
+  const reset = moved || expired || (dropped && !sameWindow);
+  if (reset) {
     w.spent += r.pct; // everything before the reset is already in `spent`
+    w.last = r.pct;
+  } else if (dropped) {
     w.last = r.pct;
   } else if (r.pct > w.last) {
     w.spent += r.pct - w.last;
     w.last = r.pct;
   }
   w.lastAt = r.at;
-  if (moved || expired || dropped) w.resetsAt = r.resetsAt;
+  if (reset) w.resetsAt = r.resetsAt;
   else if (r.resetsAt != null) w.resetsAt = Math.max(w.resetsAt ?? 0, r.resetsAt); // two disagreeing sources never look like resets
 }
 
@@ -193,7 +206,7 @@ export function createQuotaBudget(startReading = null, { pool = "default", now =
   const observe = (reading) => {
     const r = freshReading(reading, now(), maxAgeMs);
     if (!r) return null;
-    advanceWindow(fiveH, r.fiveH);
+    if (r.fiveH) advanceWindow(fiveH, r.fiveH);
     advanceWindow(weekly, r.weekly);
     return r;
   };
@@ -207,8 +220,10 @@ export function createQuotaBudget(startReading = null, { pool = "default", now =
     const r = observe(reading);
     const no = (reason) => ({ allowed: false, reason, ...snapshot() });
     if (!r) return no("telemetry_unavailable");
-    if (r.fiveH.pct >= CYCLE_CEILINGS.AUTONOMOUS_5H_LAUNCH_CEILING) return no("five_hour_ceiling");
-    if (fiveH.spent >= CYCLE_CEILINGS.AUTONOMOUS_5H_DELTA_CAP) return no("five_hour_delta_cap");
+    if (r.fiveH) { // a plan without a 5h window has no 5h limits; what was spent there stays recorded
+      if (r.fiveH.pct >= CYCLE_CEILINGS.AUTONOMOUS_5H_LAUNCH_CEILING) return no("five_hour_ceiling");
+      if (fiveH.spent >= CYCLE_CEILINGS.AUTONOMOUS_5H_DELTA_CAP) return no("five_hour_delta_cap");
+    }
     if (weekly.spent >= CYCLE_CEILINGS.AUTONOMOUS_WEEKLY_DELTA_CAP) return no("weekly_delta_cap");
     return { allowed: true, reason: null, ...snapshot() };
   };
