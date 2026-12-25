@@ -112,8 +112,8 @@ svg { width: 16px; height: 16px; flex: none; }
 .winctl .x:hover { background: #c42b1c; color: #fff; }
 
 /* v1.2: instant (0 ms) tooltips — no show delay, no fade-in animation. */
-.tooltip { position: fixed; z-index: 100; width: max-content; max-width: min(440px, calc(100vw - 16px)); overflow-wrap: anywhere; word-break: break-word; padding: 5px 9px; background: #303134; color: #e8eaed; border: 1px solid #5f6368; border-radius: 6px; font-size: 11.5px; line-height: 1.35; pointer-events: none; box-shadow: 0 8px 22px rgba(0,0,0,.45); animation: none; transition: none; }
-.tooltip.tip-pill { padding: 3px 9px; border-radius: 999px; font-size: 11px; line-height: 1.25; white-space: nowrap; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+.tooltip { position: fixed; z-index: 100; overflow: hidden; width: max-content; max-width: min(440px, calc(100vw - 16px)); overflow-wrap: anywhere; word-break: break-word; padding: 5px 9px; background: #303134; color: #e8eaed; border: 1px solid #5f6368; border-radius: 6px; font-size: 11.5px; line-height: 1.35; pointer-events: none; box-shadow: 0 8px 22px rgba(0,0,0,.45); animation: none; transition: none; }
+.tooltip.tip-pill { padding: 3px 9px; border-radius: 999px; font-size: 11px; line-height: 1.25; white-space: nowrap; max-width: min(240px, calc(100vw - 16px)); overflow: hidden; text-overflow: ellipsis; }
 
 /* ==== App shell and background patterns ==== */
 .kpis { display: none; }
@@ -1237,7 +1237,7 @@ body[data-palette="light"] .msg-body { color: var(--text); }
 .u-status .over { color: #f59e0b; } .u-status .under { color: #10b981; }
 .u-status .prio { flex: none; }
 /* instant floating tooltip pill (positioned + edge-clamped by web/usage_chart.js) */
-.u-tip { position: absolute; z-index: 30; max-width: calc(100% - 8px); padding: 3px 8px 3px 7px; border-radius: 6px; border-left: 3px solid var(--pc, var(--accent)); background: #e8eaed; color: #202124; font-size: 11px; font-weight: 600; line-height: 1.35; pointer-events: none; box-shadow: 0 3px 10px rgba(0,0,0,.4); animation: none; transition: none; }
+.u-tip { position: absolute; z-index: 30; overflow: hidden; width: max-content; max-width: calc(100% - 8px); overflow-wrap: anywhere; padding: 3px 8px 3px 7px; border-radius: 6px; border-left: 3px solid var(--pc, var(--accent)); background: #e8eaed; color: #202124; font-size: 11px; font-weight: 600; line-height: 1.35; pointer-events: none; box-shadow: 0 3px 10px rgba(0,0,0,.4); animation: none; transition: none; }
 body[data-palette="light"] .u-tip { background: #202124; color: #e8eaed; }
 .u-tip .u-tip-plan { display: block; margin-top: 1px; font-weight: 500; opacity: .82; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } /* v1.2.29 Plan row */
 

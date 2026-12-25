@@ -61,9 +61,15 @@ describe("v2.10.1 Studio job finished auto-hide while thread is busy", () => {
     const init = app.slice(app.indexOf("const studioCards = createStudioCards("), app.indexOf("const pivotCard = createPivotCard("));
     assert.match(init, /isBusy:\s*\(tid\)\s*=>\s*threadIsBusy\(tid\)/, "createStudioCards receives threadIsBusy");
 
-    const qbLine = app.split("\n").find((l) => l.includes('on("queen_busy"')) || "";
-    assert.match(qbLine, /renderChat\(\)/, "queen_busy redraws active chat");
-    assert.match(qbLine, /wasBusy|prevBusy|d\.busy/, "queen_busy tracks busy transition for redraw");
+    // v2.10.3 (HST-13): both events go through one owner, which redraws only when the state really flips
+    for (const ev of ["queen_busy", "queue"]) {
+      const at = app.indexOf(`on("${ev}", (d)`);
+      assert.match(app.slice(at, app.indexOf("\n  });", at)), /setThreadBusy\(d\.threadId, d\.busy\)/, `${ev} uses the one busy owner`);
+    }
+    const owner = app.slice(app.indexOf("function redrawBusy("), app.indexOf("function syncBusyFrom("));
+    assert.match(owner, /renderChat\(\)/, "a flip redraws the active chat");
+    assert.match(owner, /renderChatPanes\(\)/, "a flip redraws split panes");
+    assert.match(owner, /if \(!wasBusy && redraw\) redrawBusy\(tid\)/, "no redraw without a flip");
   });
 
   test("web/styles.css .tooltip expands to text and wraps long unbroken paths inside its dark box", () => {

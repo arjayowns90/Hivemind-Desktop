@@ -5,6 +5,7 @@
 // Pure helpers (formatting, tooltip text, clamping) are exported for Node tests.
 
 import { esc } from "./shared_utils.js";
+import { cssZoom } from "./hold_move.js";
 
 export const USAGE_MODE_KEY = "hmd_usage_mode";
 export const USAGE_MODES = Object.freeze(["expanded", "minimal"]);
@@ -51,6 +52,19 @@ export const signInHintText = (id, live) => (signInOver(live, LIVE_READER[id]) ?
 export function signInToastText(live) {
   const names = [["claude", "Claude"], ["codex", "Codex"]].filter(([k]) => signInOver(live, k)).map(([, n]) => n);
   return names.length ? `${names.join(" + ")}: ${SIGN_IN_HINT}` : "";
+}
+/**
+ * v2.10.3 (MNU-12): top offset (px) of a `tipH`-tall tooltip for a target at top..bottom, inside the visible part lo..hi of its
+ * pane: above, else below, else cut at the roomier side. Only when not even one line fits there it may cover its target.
+ */
+export function placeTipY({ top, bottom, tipH, lo = 0, hi, gap = 6, line = 22 }) {
+  const edge = Math.min(top - gap, hi); const above = edge - lo; const below = hi - Math.max(lo, bottom + gap);
+  if (tipH <= above) return { top: Math.round(edge - tipH), maxH: 0 };
+  if (tipH <= below) return { top: Math.round(Math.max(lo, bottom + gap)), maxH: 0 };
+  const room = Math.floor(Math.max(above, below));
+  if (room >= line) return { top: Math.round(above >= below ? edge - room : Math.max(lo, bottom + gap)), maxH: room };
+  const maxH = Math.max(1, Math.floor(hi - lo)); const h = Math.min(tipH, maxH);
+  return { top: Math.round(clamp(bottom + gap, lo, Math.max(lo, hi - h))), maxH: h < tipH ? maxH : 0 };
 }
 /** Left offset (px) of a `tipW`-wide tooltip centered on `anchorX`, clamped inside a `boxW`-wide container. */
 export function clampTipLeft(anchorX, tipW, boxW, pad = 4) {
@@ -292,12 +306,17 @@ export function createUsage(root, { getProviders, getLive = () => null, color, s
   function hideTip() { tip.hidden = true; if (hovering) { hovering = null; setFocus(focus); } }
   function placeTip(target, clientX) {
     const rb = root.getBoundingClientRect(); const tb = target.getBoundingClientRect();
+    const z = cssZoom(root) || 1; // rects are in screen px, the tooltip's own size and place in CSS px
     const small = tb.width <= 40;
     const ax = (small || clientX == null ? tb.left + tb.width / 2 : clientX) - rb.left;
-    tip.style.left = `${clampTipLeft(ax, tip.offsetWidth, rb.width)}px`;
-    let top = tb.top - rb.top - tip.offsetHeight - 6;
-    if (top < 0) top = Math.max(0, tb.bottom - rb.top + 6); // header chips sit above the panel body
-    tip.style.top = `${Math.round(top)}px`;
+    tip.style.left = `${clampTipLeft(ax / z, tip.offsetWidth, rb.width / z)}px`;
+    // v2.10.3 (MNU-12): the pane cuts off what leaves it, so in a short one the text is cut and the box stays inside
+    const pane = root.closest(".dock-body")?.getBoundingClientRect();
+    const y = (v) => (v - rb.top) / z;
+    tip.style.maxHeight = "";
+    const spot = placeTipY({ top: y(tb.top), bottom: y(tb.bottom), tipH: tip.offsetHeight, lo: Math.max(0, y(0), y(pane?.top ?? 0)), hi: y(Math.min(window.innerHeight, pane?.bottom ?? window.innerHeight)) });
+    if (spot.maxH) tip.style.maxHeight = `${spot.maxH}px`;
+    tip.style.top = `${spot.top}px`;
   }
   function showTip(target, clientX) {
     const p = byId(target.dataset.pid); if (!p) return;

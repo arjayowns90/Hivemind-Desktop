@@ -2,6 +2,15 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.10.3
+
+**Studio Card Auto-Hide, Tooltips & Question Boxes: Root-Cause Fixes**
+- **Studio cards hide for the whole turn (`web/app.js`, `web/hill_card.js`):** The finished, paused and Wave 0 cards now follow one shared busy state. Late or out-of-order updates, a reconnect, **Stop** or **Regenerate** can no longer leave a card hidden, bring it back too early or make it flicker between two queued messages. The restore picker opens only on the job it belongs to.
+- **Tooltips always stay on screen (`web/app.js`, `web/styles.css`, `web/usage_chart.js`):** Long labels wrap inside the box, very long ones are cut at the window edge, and Live Usage tooltips stay inside their panel even when it is short.
+- **Answers go out in order (`server/orchestrator.mjs`):** Answering one question box sends that answer to Queen Bee even while other boxes are still open. Answers keep the order you gave them, also after an update restart.
+- **No repeated questions (`server/orchestrator.mjs`):** Queen Bee is told which questions are still open. The same question is not shown twice, also when your answer is still waiting in the queue. Options that differ only in meaningful punctuation still count as different.
+- **Changed answers stick (`web/app.js`, `web/render_utils.js`):** After **Change answer**, an older update can no longer bring back your first choice. A second click unfolds the box with your text kept, and a waiting question tells you its place in line.
+
 ## v2.10.2
 
 **Queued Question Boxes & Active Typing Protection**

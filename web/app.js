@@ -31,7 +31,7 @@ import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, def
 import { createHoldMove, beginResize } from "./hold_move.js";
 import { frameCoalescer, isResizing, onResizeEnd, cssZoom } from "./hold_move.js"; // v1.2.13 drag-time frame coalescing / deferral
 import { applyAppearance, withDefaults } from "./customizer.js";
-import { pinToBottom, diffLineHtml, inlineImageUrls, baseName, projectNameFromFolder, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml, userAttachmentsHtml, relTime, footTimeHtml, formatMsgTimeFull, usagePillHtml, queueChipsHtml, filesFromTransfer, copyReplyFromClick, importedReplyParts, vizFramesHtml, fileChangesHtml, chatPartSig, formatElapsed, activityLabel, insertLiveMessage, permissionCardHtml, choiceCardHtml, choicePanelHtml, latestChoiceCardId, pendingChoiceCard, pendingChoiceCards, hiddenChoiceAnswerIndexes, applyMessageMeta } from "./render_utils.js";
+import { pinToBottom, diffLineHtml, inlineImageUrls, baseName, projectNameFromFolder, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml, userAttachmentsHtml, relTime, footTimeHtml, formatMsgTimeFull, usagePillHtml, queueChipsHtml, filesFromTransfer, copyReplyFromClick, importedReplyParts, vizFramesHtml, fileChangesHtml, chatPartSig, formatElapsed, activityLabel, insertLiveMessage, permissionCardHtml, choiceCardHtml, choicePanelHtml, latestChoiceCardId, pendingChoiceCard, pendingChoiceCards, choiceAnswerChangeable, choiceRevision, hiddenChoiceAnswerIndexes, applyMessageMeta } from "./render_utils.js";
 import { createContextMenu } from "./context_menu.js";
 import { threadMenu, projectMenu, fileLinkMenu, imageMenu, webLinkMenu, messageMenu, beeMenu, panelMenu, editMenu, panelSubmenu, dividerMenu, topBarMenu, autoHideItem } from "./menu_items.js";
 import { createSidePreview } from "./side_preview.js";
@@ -1153,6 +1153,7 @@ function applyStyle(style, palette) {
     tip.hidden = true;
     tip.style.visibility = "";
     tip.classList.remove("tip-pill");
+    tip.style.maxHeight = "";
     cur = null;
   };
   const show = (el) => {
@@ -1169,12 +1170,17 @@ function applyStyle(style, palette) {
     tip.style.visibility = "hidden";
     tip.style.top = "-9999px";
     tip.style.left = "-9999px";
+    tip.style.maxHeight = "";
     tip.classList.toggle("tip-pill", pill);
     tip.textContent = el.dataset.tip;
     tip.hidden = false;
 
     const r = el.getBoundingClientRect();
-    const tr = tip.getBoundingClientRect();
+    // v2.10.3 (MNU-12): text too tall for both sides is cut at the roomier side, so the tooltip never covers the control.
+    const room = Math.max(r.top, window.innerHeight - r.bottom) - 16 * z;
+    // No room on either side (a very tall control): at least the window is the limit.
+    if (!pill) tip.style.maxHeight = `${Math.floor((room >= 24 * z ? room : Math.max(24 * z, window.innerHeight - 16 * z)) / z)}px`;
+    const tr = tip.getBoundingClientRect(); // measured after wrapping: the CSS max-width is already in effect
     let x = r.left + r.width / 2 - tr.width / 2;
     x = Math.max(8 * z, Math.min(window.innerWidth - tr.width - 8 * z, x));
     let y = r.bottom + 8 * z;
@@ -1222,9 +1228,11 @@ function applyStyle(style, palette) {
       }
     }
 
-    const minTop = pill ? 2 : 4;
-    tip.style.left = `${Math.round(x / z)}px`;
-    tip.style.top = `${Math.round(Math.max(minTop, y / z))}px`;
+    const minTop = (pill ? 2 : 4) * z;
+    x = Math.max(0, Math.min(window.innerWidth - tr.width, x));
+    y = Math.max(minTop, Math.min(window.innerHeight - tr.height, y));
+    tip.style.left = `${Math.floor(x / z)}px`;
+    tip.style.top = `${Math.floor(y / z)}px`;
     tip.style.visibility = "";
   };
   document.addEventListener("pointerover", (e) => {
@@ -1731,7 +1739,7 @@ function createChatPane(id) {
     }
     const choiceStatus = e.target.closest("[data-choice-status]");
     if (choiceStatus) {
-      expandChoiceDockFor(el.querySelector(".cp-choice-dock"), tid);
+      expandChoiceDockFor(el.querySelector(".cp-choice-dock"), tid, choiceStatus.dataset.choiceStatus);
       return;
     }
     if (copyReplyFromClick(e.target, S.st?.messages?.[tid], copyText, msgText)) return; // this pane's own thread
@@ -2616,8 +2624,6 @@ function renderChat(force = false) {
   const msgs = S.threadId ? (S.st?.messages?.[S.threadId] || []) : [];
   const thr = currentThread();
   const latestChoiceId = isChoiceReadOnly(thr) ? null : latestChoiceCardId(msgs);
-  if (S.reopenChoice && S.reopenChoice.threadId === S.threadId && S.reopenChoice.messageId !== latestChoiceId)
-    S.reopenChoice = null;
   const me = S.st?.settings?.displayName || "You";
   const html = [];
   const hiddenMis = hiddenChoiceAnswerIndexes(msgs); // v1.3.9: a choice-card answer shows only as the card's ✓ pill
@@ -2807,8 +2813,14 @@ function tickTyping() {
 }
 setInterval(tickTyping, 1000);
 /** v2.6.2: a turn the UI starts itself (Regenerate) shows the indicator at once, before the server's first event. */
-function setThinking(threadId, phase) { S.thinking.set(threadId, phase); S.thinkingSince.set(threadId, Date.now()); S.activity.delete(threadId); }
+function setThinking(threadId, phase) { noteThinking(threadId, phase); S.thinkingSince.set(threadId, Date.now()); S.activity.delete(threadId); }
+/** Every change is numbered, so a snapshot that was requested earlier can neither end nor revive the indicator. */
+function noteThinking(threadId, phase) {
+  S.thinking.set(threadId, phase);
+  thinkSeen.set(threadId, ++busySeq);
+}
 function clearThinking(threadId) {
+  thinkSeen.set(threadId, ++busySeq);
   S.thinking.delete(threadId);
   S.thinkingSince.delete(threadId);
   S.activity.delete(threadId);
@@ -2947,18 +2959,53 @@ function choiceQuestionHasAnswer(ans) {
 function activeChoiceForThread(threadId) {
   if (!threadId) return null;
   const thr = S.st?.threads?.find((x) => x.id === threadId);
-  if (isChoiceReadOnly(thr)) return null;
+  const reopen = S.reopenChoice?.threadId === threadId ? S.reopenChoice : null;
+  if (isChoiceReadOnly(thr)) {
+    if (reopen) S.reopenChoice = null;
+    return null;
+  }
   const msgs = S.st?.messages?.[threadId] || [];
-  if (S.reopenChoice && S.reopenChoice.threadId === threadId) {
-    const latestId = latestChoiceCardId(msgs);
-    const m = msgs.find((x) => x && x.id === S.reopenChoice.messageId);
-    if (m && m.id === latestId && m.meta?.questions?.status === "answered") return { msg: m, isReopen: true, queued: 0 };
+  const pending = pendingChoiceCards(msgs);
+  if (reopen) {
+    // v2.10.3 (WRK-27): a new question never takes over the box in which the user is changing an answer
+    if (choiceAnswerChangeable(msgs, reopen.messageId)) return { msg: msgs.find((x) => x?.id === reopen.messageId), isReopen: true, queued: pending.length };
     S.reopenChoice = null;
   }
-  const pending = pendingChoiceCard(msgs);
-  if (!pending) return null;
-  const queued = Math.max(0, pendingChoiceCards(msgs).length - 1);
-  return { msg: pending, isReopen: false, queued };
+  return pending.length ? { msg: pending[0], isReopen: false, queued: pending.length - 1 } : null;
+}
+/** The active card, but only when this dock really shows it. Redraws can wait (whenIdle), and input meant for the old card must never land in the next one. */
+function shownChoice(dockEl, threadId) {
+  const active = activeChoiceForThread(threadId);
+  if (active && dockEl.querySelector("[data-choice-card]")?.dataset.choiceCard === active.msg.id) return active;
+  renderChoiceDockFor(dockEl, threadId);
+  return null;
+}
+/**
+ * v2.10.3 (WRK-27): settled cards by message id, until a state snapshot has them too. A snapshot or event from before the click
+ * must not bring a card back, nor the first answer after it was changed. The higher choiceRevision() is always the newer one.
+ */
+const settledChoices = new Map();
+function rememberChoice(threadId, msgId, questions) { settledChoices.set(msgId, { threadId, questions, at: ++busySeq }); }
+/** `since` = number of the snapshot's request. One sent after the click confirms it; a thread list still on its way may be older. */
+function keepSettledChoices(messages, since = 0) {
+  for (const [id, { threadId, questions, at }] of settledChoices) {
+    const m = messages?.[threadId]?.find?.((x) => x?.id === id);
+    if (m?.meta?.questions && choiceRevision(m.meta.questions) < choiceRevision(questions)) m.meta = { ...m.meta, questions };
+    else if (since > at && !S.threadLoads?.has(threadId)) settledChoices.delete(id);
+  }
+}
+/** Is this card state older than what the user already sees or has just sent? */
+function isOldChoice(threadId, msgId, questions) {
+  const shown = (S.st?.messages?.[threadId] || []).find((x) => x?.id === msgId)?.meta?.questions;
+  return choiceRevision(questions) < Math.max(choiceRevision(shown), choiceRevision(settledChoices.get(msgId)?.questions));
+}
+/** The server took the click (first answer, changed answer, dismissal): show that at once, without waiting for its message_meta event. */
+function settleChoice(threadId, msgId, patch) {
+  const m = (S.st?.messages?.[threadId] || []).find((x) => x?.id === msgId);
+  const cur = m?.meta?.questions;
+  if (!cur || choiceRevision({ ...cur, ...patch }) <= choiceRevision(cur)) return; // its event was faster
+  m.meta = { ...m.meta, questions: { ...cur, ...patch } };
+  rememberChoice(threadId, msgId, m.meta.questions);
 }
 function getChoiceDraft(threadId, msg, isReopen) {
   const key = choiceDraftKey(threadId, msg.id);
@@ -3004,15 +3051,16 @@ function renderChoiceDockFor(dockEl, threadId, { force = false } = {}) {
   const draft = getChoiceDraft(threadId, msg, isReopen);
   const sig = choiceDockSig(msg, draft, isReopen);
   dockEl.hidden = false;
-  const focusedOther = document.activeElement?.classList?.contains("choice-other") && dockEl.contains(document.activeElement)
-    ? document.activeElement
-    : null;
-  // Keep active DOM intact (and never steal focus from the "Other" input) when the active card itself hasn't changed;
+  const focused = dockEl.contains(document.activeElement) ? document.activeElement : null;
+  // Keep active DOM intact (and never steal focus from it) when the active card itself hasn't changed;
   // newly queued questions only update the badge in place.
-  if (dockEl._choiceSig === sig && dockEl.firstElementChild && (!force || focusedOther)) {
+  if (dockEl._choiceSig === sig && dockEl.firstElementChild && (!force || focused)) {
     syncChoiceQueueBadgeInPlace(dockEl, queued);
     return;
   }
+  // The cursor only returns to the same card: text typed for one question must not slide into the next one.
+  const sameCard = dockEl.querySelector("[data-choice-card]")?.dataset.choiceCard === msg.id;
+  const focusedOther = sameCard && focused?.classList.contains("choice-other") ? focused : null;
   const otherState = focusedOther
     ? { step: focusedOther.dataset.choiceOther, start: focusedOther.selectionStart, end: focusedOther.selectionEnd }
     : null;
@@ -3054,14 +3102,26 @@ function focusChoicePanel(dockEl, prefer = "panel") {
     return;
   }
   if (prefer === "opt") {
-    (dockEl.querySelector(".choice-opt.selected") || dockEl.querySelector(".choice-opt") || dockEl.querySelector(".choice-other") || dockEl.querySelector(".choice-panel"))?.focus({ preventScroll: true });
+    const other = dockEl.querySelector(".choice-other");
+    ((other?.value.trim() ? other : null) || dockEl.querySelector(".choice-opt.selected") || dockEl.querySelector(".choice-opt") || other || dockEl.querySelector(".choice-panel"))?.focus({ preventScroll: true });
     return;
   }
   (dockEl.querySelector(".choice-panel") || dockEl.querySelector(".choice-opt"))?.focus({ preventScroll: true });
 }
-function expandChoiceDockFor(dockEl, threadId) {
+/** After a card was sent or dismissed: the keyboard goes on in the dock, unless the user has moved on to something else. */
+function refocusChoiceDock(dockEl, prefer = "panel") {
+  if (!document.activeElement || document.activeElement === document.body) focusChoicePanel(dockEl, prefer);
+}
+/** Where a waiting question stands, counted like the "+N queued" badge, and what has to happen first. */
+function queuedChoiceText(threadId, msgId, isReopen) {
+  const at = pendingChoiceCards(S.st?.messages?.[threadId] || []).findIndex((x) => x.id === msgId) + (isReopen ? 1 : 0);
+  const place = at > 1 ? `That question is #${at} in queue` : "That question is next in line";
+  return `${place} — ${isReopen ? "submit or cancel the changed answer first" : "answer or dismiss the current question first"}.`;
+}
+function expandChoiceDockFor(dockEl, threadId, msgId = null) {
   const active = activeChoiceForThread(threadId);
   if (!active || !dockEl) return;
+  if (msgId && msgId !== active.msg.id) toast(queuedChoiceText(threadId, msgId, active.isReopen), { ms: 3200 });
   const draft = getChoiceDraft(threadId, active.msg, active.isReopen);
   if (draft.collapsed) {
     draft.collapsed = false;
@@ -3071,6 +3131,10 @@ function expandChoiceDockFor(dockEl, threadId) {
   focusChoicePanel(dockEl, "opt");
 }
 function reopenChoiceCard(threadId, msgId, dockEl = $("#choiceDock")) {
+  if (S.reopenChoice?.threadId === threadId && S.reopenChoice.messageId === msgId) { // already open: a second click keeps what was typed there, and unfolds the box
+    expandChoiceDockFor(dockEl, threadId);
+    return;
+  }
   S.reopenChoice = { threadId, messageId: msgId };
   S.choiceDrafts.delete(choiceDraftKey(threadId, msgId));
   renderChoiceDock(true);
@@ -3083,16 +3147,10 @@ function cancelReopenChoice({ restoreFocus = false, threadId = S.threadId } = {}
   S.choiceDrafts.delete(choiceDraftKey(cur.threadId, cur.messageId));
   renderChoiceDock(true);
   if (restoreFocus) {
-    if (cur.threadId === S.threadId) {
-      $(`#chatList [data-choice-change="${CSS.escape(cur.messageId)}"]`)?.focus({ preventScroll: true });
-    } else {
-      for (const [paneId, cp] of chatPanes) {
-        if (threadOfPane(paneId) === cur.threadId) {
-          cp.el.querySelector(`[data-choice-change="${CSS.escape(cur.messageId)}"]`)?.focus({ preventScroll: true });
-          break;
-        }
-      }
-    }
+    const pane = cur.threadId === S.threadId ? null : [...chatPanes].find(([paneId]) => threadOfPane(paneId) === cur.threadId)?.[1].el;
+    const change = (pane || $("#chatList")).querySelector(`[data-choice-change="${CSS.escape(cur.messageId)}"]`);
+    if (change) change.focus({ preventScroll: true });
+    else focusChoicePanel(pane ? pane.querySelector(".cp-choice-dock") : $("#choiceDock")); // a newer question waits there
   }
   return true;
 }
@@ -3151,14 +3209,17 @@ function submitChoiceCard(dockEl, threadId, msgId) {
     toast("Pick an option or type an answer first", { error: true });
     return;
   }
+  const hadFocus = dockEl.contains(document.activeElement);
   // Locked until the server answers. The main chat and a split pane share this draft, so neither can send it twice.
   draft.submitting = true;
   renderChoiceDock(true);
   api("/api/questions/respond", { threadId, messageId: msgId, answers, ...(isReopen ? { change: true } : {}) })
-    .then(() => {
+    .then((r) => {
       S.choiceDrafts.delete(choiceDraftKey(threadId, msgId));
       if (isReopen && S.reopenChoice?.messageId === msgId) S.reopenChoice = null;
+      settleChoice(threadId, msgId, { status: "answered", answers, summary: r?.replyText, resolvedAt: r?.resolvedAt });
       renderChoiceDock(true);
+      if (hadFocus) refocusChoiceDock(dockEl);
       refreshSoon();
       loadQueue(threadId);
       if (threadId === S.threadId) scrollChat(true);
@@ -3167,6 +3228,7 @@ function submitChoiceCard(dockEl, threadId, msgId) {
       draft.submitting = false;
       toast(err.message, { error: true });
       renderChoiceDock(true);
+      if (hadFocus) refocusChoiceDock(dockEl, "opt");
       refreshSoon();
     });
 }
@@ -3175,12 +3237,15 @@ function dismissChoiceCard(dockEl, threadId, msgId) {
   if (!active || active.msg.id !== msgId || active.isReopen) return;
   const draft = getChoiceDraft(threadId, active.msg, false);
   if (draft.submitting) return;
+  const hadFocus = dockEl.contains(document.activeElement);
   draft.submitting = true;
   renderChoiceDock(true);
   api("/api/questions/respond", { threadId, messageId: msgId, dismiss: true })
-    .then(() => {
+    .then((r) => {
       S.choiceDrafts.delete(choiceDraftKey(threadId, msgId));
+      settleChoice(threadId, msgId, { status: "dismissed", resolvedAt: r?.resolvedAt });
       renderChoiceDock(true);
+      if (hadFocus) refocusChoiceDock(dockEl);
       refreshSoon();
       loadQueue(threadId);
     })
@@ -3188,6 +3253,7 @@ function dismissChoiceCard(dockEl, threadId, msgId) {
       draft.submitting = false;
       toast(err.message, { error: true });
       renderChoiceDock(true);
+      if (hadFocus) refocusChoiceDock(dockEl, "opt");
       refreshSoon();
     });
 }
@@ -3214,7 +3280,7 @@ function bindChoiceDock(dockEl, getThreadId) {
     const inp = e.target.closest?.(".choice-other");
     if (!inp) return;
     const tid = getThreadId();
-    const active = activeChoiceForThread(tid);
+    const active = shownChoice(dockEl, tid);
     if (!active) return;
     const draft = getChoiceDraft(tid, active.msg, active.isReopen);
     const qi = Number(inp.dataset.choiceOther);
@@ -3233,7 +3299,7 @@ function bindChoiceDock(dockEl, getThreadId) {
   });
   dockEl.addEventListener("click", (e) => {
     const tid = getThreadId();
-    const active = activeChoiceForThread(tid);
+    const active = shownChoice(dockEl, tid);
     if (!active) return;
     const { msg, isReopen } = active;
     const draft = getChoiceDraft(tid, msg, isReopen);
@@ -3313,7 +3379,7 @@ function bindChoiceDock(dockEl, getThreadId) {
   dockEl.addEventListener("keydown", (e) => {
     if (e.isComposing) return;
     const tid = getThreadId();
-    const active = activeChoiceForThread(tid);
+    const active = shownChoice(dockEl, tid);
     if (!active) return;
     const { msg, isReopen } = active;
     const draft = getChoiceDraft(tid, msg, isReopen);
@@ -3485,7 +3551,7 @@ $("#chatList").addEventListener("click", (e) => {
   }
   const choiceStatus = e.target.closest("[data-choice-status]");
   if (choiceStatus) {
-    expandChoiceDockFor($("#choiceDock"), S.threadId);
+    expandChoiceDockFor($("#choiceDock"), S.threadId, choiceStatus.dataset.choiceStatus);
     return;
   }
   const decision = e.target.closest("[data-decision]");
@@ -4116,23 +4182,23 @@ async function regenerateReply(replyIndex) {
     return;
   }
   S.editing = null;
-  S.busy.add(tid);
+  setThreadBusy(tid, true);
   setThinking(tid, currentThread()?.directModel ? "direct" : "thinking");
   renderChat();
   try {
     const r = await api(`/api/threads/${encodeURIComponent(tid)}/edit-resend`, { index: userIdx, text });
     if (r?.threadId && r.threadId !== tid) {
-      S.busy.delete(tid);
       clearThinking(tid);
+      setThreadBusy(tid, false, { now: true });
       S.threadId = r.threadId;
       localStorage.setItem("hmd_thread", r.threadId);
-      S.busy.add(r.threadId);
+      setThreadBusy(r.threadId, true);
       setThinking(r.threadId, "thinking");
     }
     await refreshState();
   } catch (e) {
-    S.busy.delete(tid);
     clearThinking(tid);
+    setThreadBusy(tid, false, { now: true });
     toast(e.message || "Regenerate failed", { error: true });
     renderChat();
   }
@@ -4792,6 +4858,58 @@ function threadIsBusy(tid) {
   if (S.busy.has(tid) || S.thinking.has(tid)) return true;
   return (S.st?.workers || []).some((w) => w.threadId === tid && ["queued", "starting", "working"].includes(w.status));
 }
+// v2.10.3 (HST-13): setThreadBusy() is the only code that changes S.busy. "Busy" counts at once. "Idle" waits a moment, because
+// the next queued message often starts right away, and a finished card must not flash in between.
+// Events, clicks and answers of the server get rising numbers from one counter (a request takes its number when it is sent),
+// so an answer that was overtaken by something newer never changes a chat's state.
+const BUSY_SETTLE_MS = 60;
+const busyOff = new Map(); // thread id -> timer that will mark it idle
+const busySeen = new Map(); // thread id -> number of the newest fact about its turn (live event, own click, loaded queue)
+const thinkSeen = new Map(); // thread id -> number of the newest change of its thinking indicator
+let busyFloor = 0; // number of the newest state snapshot in use: it speaks for every thread
+let busySeq = 0;
+const isNewestTurnFact = (tid, since) => since >= Math.max(busyFloor, busySeen.get(tid) || 0);
+function redrawBusy(tid) {
+  if (tid === S.threadId) {
+    renderChat();
+    renderQueue();
+  } else renderChatPanes();
+  renderStopButton();
+  renderProtocol();
+}
+/** since = number of the request this comes from (0 = happens now); now = idle at once (Stop, a failed Regenerate); redraw false = the caller draws. */
+function setThreadBusy(tid, busy, { since = 0, now = false, redraw = true } = {}) {
+  busySeen.set(tid, since || ++busySeq);
+  const settle = () => {
+    busyOff.delete(tid);
+    S.busy.delete(tid);
+    redrawBusy(tid);
+  };
+  if (busy || now) {
+    clearTimeout(busyOff.get(tid));
+    busyOff.delete(tid);
+  }
+  if (busy) {
+    const wasBusy = S.busy.has(tid);
+    S.busy.add(tid);
+    if (!wasBusy && redraw) redrawBusy(tid);
+  } else if (now) settle();
+  else if (S.busy.has(tid) && !busyOff.has(tid)) busyOff.set(tid, setTimeout(settle, BUSY_SETTLE_MS));
+}
+/**
+ * A state snapshot is right about every thread without a newer fact (page reload in mid-turn, a lost end event). It ends a
+ * stuck thinking indicator too, also when S.busy is already clear. Draws nothing itself: refreshState() draws right after.
+ */
+function syncBusyFrom(ids, since) {
+  if (!Array.isArray(ids)) return;
+  for (const tid of ids) if (isNewestTurnFact(tid, since)) setThreadBusy(tid, true, { since, redraw: false });
+  for (const tid of new Set([...S.busy, ...S.thinking.keys()])) {
+    if (ids.includes(tid) || !isNewestTurnFact(tid, since)) continue;
+    if (S.thinking.has(tid) && (thinkSeen.get(tid) || 0) <= since) clearThinking(tid);
+    setThreadBusy(tid, false, { since });
+  }
+  busyFloor = Math.max(busyFloor, since);
+}
 function renderStopButton() {
   const b = $("#btnStop");
   if (!b) return;
@@ -4818,7 +4936,7 @@ async function stopThread(tid = S.threadId) {
   try {
     const r = await api(`/api/threads/${encodeURIComponent(tid)}/stop`, {});
     clearThinking(tid);
-    S.busy.delete(tid);
+    setThreadBusy(tid, false, { now: true });
     if (r?.held) S.held.add(tid);
     if (r?.pausedBy) S.pausedBy.set(tid, r.pausedBy); else S.pausedBy.delete(tid);
     toast(r?.held ? `Stopped — ${queueWaitText(r.pausedBy)}` : "Stopped", { ms: 2600 });
@@ -5194,10 +5312,11 @@ async function loadQueue(threadId = S.threadId) {
     renderQueue();
     return;
   }
+  const since = ++busySeq;
   try {
     const r = await api(`/api/threads/${encodeURIComponent(threadId)}/queue`);
     S.queue.set(threadId, r.items || []);
-    if (r.busy) S.busy.add(threadId); else S.busy.delete(threadId);
+    if (isNewestTurnFact(threadId, since)) setThreadBusy(threadId, r.busy, { since }); // never older than a snapshot or event already in use
     if (r.held) S.held.add(threadId); else S.held.delete(threadId);
     if (r.pausedBy) S.pausedBy.set(threadId, r.pausedBy); else S.pausedBy.delete(threadId);
   } catch { /* thread gone */ }
@@ -7138,6 +7257,7 @@ function ensureThreadMessages(tid) {
   const p = api(`/api/threads/${encodeURIComponent(tid)}/messages`).then((list) => {
     if (!Array.isArray(list) || !S.st?.messages) return false;
     S.st.messages[tid] = mergeLoadedMessages(list, S.st.messages[tid]);
+    keepSettledChoices(S.st.messages);
     S.fullThreads?.add(tid);
     if (tid === S.threadId) {
       S.autoReadLastTid = null;
@@ -7157,6 +7277,7 @@ function ensureThreadMessages(tid) {
 }
 async function refreshState() {
   const reqSeq = stateRefreshSeq.next(); // v2.4.2 DAT-08: sequence guard
+  const busySince = ++busySeq;
   let st; try { st = await api(compactStateUrl(openThreadIds())); } catch (e) { toast(`Server offline: ${e.message}`, { error: true }); return; }
   if (!stateRefreshSeq.accept(reqSeq)) return; // an older, slower snapshot never overwrites a newer one already applied
   if (S.layout && isResizing()) { idleWork.set("state", refreshState); return; } // v1.2.13: landed mid divider-drag: render once it ends
@@ -7170,6 +7291,7 @@ async function refreshState() {
     }
     S.fullThreads = full;
   } else S.fullThreads = null;
+  keepSettledChoices(st.messages, busySince);
   S.st = st;
   setProviderMeta(st.providerMeta); // v2.2.2 SET-05: provider labels / colors from the single server table
   spellEngine.setPersonalWords(S.st.settings?.spellDictionary);
@@ -7202,8 +7324,11 @@ async function refreshState() {
     applyKeybinds(S.st.settings.keybinds);
   $("#btnSync").classList.toggle("on", Boolean(S.st.settings?.syncAntigravity));
   for (const [tid, phase] of S.thinking) if (!phase) S.thinking.delete(tid);
+  const wasBusy = threadIsBusy(S.threadId);
+  syncBusyFrom(st.queenBusy, busySince); // below the look and the layout, right above the one redraw
   renderSidebar();
   renderChat();
+  if (threadIsBusy(S.threadId) !== wasBusy) renderQueue(); // its "Stopped" line depends on it
   renderProtocol();
   renderWave();
   renderBees();
@@ -7223,18 +7348,15 @@ async function refreshState() {
 /** v1.2.26 audit R4: after an SSE reconnect the `queen_busy` / `orchestrator done` / `queue` events sent during the gap
  *  are lost, and S.busy / S.thinking were only ever updated by those events - so a stream drop mid-turn left the Stop
  *  button, the "Queen Bee is still working" guard and the thinking dots stuck until a restart. The fresh /api/state
- *  (`queenBusy` = threads with a live Queen / Direct turn) is authoritative here: busy threads are re-added, finished
- *  ones dropped, their stale thinking indicators cleared, and the open thread's queue chips re-loaded. */
+ *  (`queenBusy` = threads with a live Queen / Direct turn) is authoritative here: refreshState() has just put it into
+ *  S.busy / S.thinking (syncBusyFrom), so only the lost "queen_idle" and the open thread's queue chips are left. */
 function resyncAfterReconnect() {
-  const live = Array.isArray(S.st?.queenBusy) ? new Set(S.st.queenBusy) : null;
-  if (!live) return false;
-  for (const tid of [...S.busy]) if (!live.has(tid)) S.busy.delete(tid);
-  for (const tid of live) S.busy.add(tid);
+  if (!Array.isArray(S.st?.queenBusy)) return false;
   // v2.6.2: a busy thread whose bees work without a Queen / Direct run is not thinking (the "queen_idle" event was lost)
   const working = (S.st.workers || []).filter((w) => w?.status === "working");
   const isQueen = (w) => w.role === "queen" || w.role === "direct";
   const beesOnly = (tid) => working.some((w) => w.threadId === tid) && !working.some((w) => w.threadId === tid && isQueen(w));
-  for (const tid of [...S.thinking.keys()]) if (!live.has(tid) || beesOnly(tid)) clearThinking(tid);
+  for (const tid of [...S.thinking.keys()]) if (beesOnly(tid) && (thinkSeen.get(tid) || 0) <= busyFloor) clearThinking(tid);
   renderChat();
   renderProtocol();
   renderStopButton();
@@ -7341,7 +7463,7 @@ function connect() {
     }
     refreshSoon();
   });
-  on("message_meta", (d) => { if (applyMessageMeta(S.st?.messages, d)) whenIdle("live", () => { if (d.threadId === S.threadId) { renderChat(); renderQueue(); } else renderChatPanes(); }); }); // v1.2.15 permission / v1.2.24 choice card resolved
+  on("message_meta", (d) => { const q = d?.meta?.questions; if (q && isOldChoice(d.threadId, d.id, q)) return; if (q && q.status !== "pending") rememberChoice(d.threadId, d.id, q); if (applyMessageMeta(S.st?.messages, d)) whenIdle("live", () => { if (d.threadId === S.threadId) { renderChat(); renderQueue(); } else renderChatPanes(); }); }); // v1.2.15 permission / v1.2.24 choice card resolved
   // v1.2.22: a model's prompt opened a page in the built-in browser -> refresh the Browser toolbar + a quick toast
   on("browser_opened", (d) => { browserPanel.noteOpened(d); toast(`🌐 Opened ${d?.url || d?.title || "a page"} in the built-in Browser`, { ms: 2400 }); });
   // v2.3 (BRW-03/04): agent browsing runs on the ONE signed-in native Browser; approvals are inline chat cards
@@ -7392,9 +7514,9 @@ function connect() {
     if (d?.phase === "guard_wait") toast(`Held back: ${d.reason}`, { ms: 4000 });
     if (!d?.threadId) return;
     // v2.6.2 (WRK-22): "queen_idle" = her reply is posted and bees carry on; the next "queen" / "review" event shows it again
-    if (d.phase === "done" || d.phase === "queen_idle") clearThinking(d.threadId); else if (d.direct === true || d.phase === "direct") S.thinking.set(d.threadId, "direct"); else if (["start", "queen", "review"].includes(d.phase)) { if (d.phase === "review" && S.thinking.get(d.threadId) !== "review") S.activity.delete(d.threadId); S.thinking.set(d.threadId, d.phase === "review" || (d.phase === "queen" && S.thinking.get(d.threadId) === "review") ? "review" : "queen"); } // the "queen" event of the review's own run keeps "reviewing"
+    if (d.phase === "done" || d.phase === "queen_idle") clearThinking(d.threadId); else if (d.direct === true || d.phase === "direct") noteThinking(d.threadId, "direct"); else if (["start", "queen", "review"].includes(d.phase)) { if (d.phase === "review" && S.thinking.get(d.threadId) !== "review") S.activity.delete(d.threadId); noteThinking(d.threadId, d.phase === "review" || (d.phase === "queen" && S.thinking.get(d.threadId) === "review") ? "review" : "queen"); } // the "queen" event of the review's own run keeps "reviewing"
     if (S.thinking.has(d.threadId) && !S.thinkingSince.has(d.threadId)) S.thinkingSince.set(d.threadId, Date.now());
-    if (d.threadId === S.threadId) renderChat();
+    if (d.threadId === S.threadId) renderChat(); else renderChatPanes();
     renderProtocol();
     renderStopButton();
     if (d.phase === "done") {
@@ -7476,8 +7598,22 @@ function connect() {
   on("sync", (d) => { refreshSoon(); try { window.dispatchEvent(new CustomEvent("hmd-sync", { detail: d })); } catch { /* old webview */ } });
   on("context", () => contextWidget.refreshSoon());
   // v1.2.5 one Queen turn per thread: busy state + that thread's queued messages
-  on("queen_busy", (d) => { if (!d?.threadId) return; const wasBusy = S.busy.has(d.threadId); let redraw = wasBusy !== Boolean(d.busy); if (d.busy) S.busy.add(d.threadId); else { S.busy.delete(d.threadId); if (S.thinking.has(d.threadId)) { clearThinking(d.threadId); redraw = true; } } if (redraw) { if (d.threadId === S.threadId) renderChat(); else renderChatPanes(); } if (d.threadId === S.threadId) renderQueue(); renderStopButton(); renderProtocol(); });
-  on("queue", (d) => { if (!d?.threadId) return; const wasBusy = S.busy.has(d.threadId); S.queue.set(d.threadId, d.items || []); if (d.busy) S.busy.add(d.threadId); else S.busy.delete(d.threadId); if (d.held) S.held.add(d.threadId); else S.held.delete(d.threadId); if (d.pausedBy) S.pausedBy.set(d.threadId, d.pausedBy); else S.pausedBy.delete(d.threadId); if (wasBusy !== Boolean(d.busy)) { if (d.threadId === S.threadId) renderChat(); else renderChatPanes(); } if (d.threadId === S.threadId) renderQueue(); renderProtocol(); });
+  on("queen_busy", (d) => {
+    if (!d?.threadId) return;
+    const wasThinking = !d.busy && S.thinking.has(d.threadId);
+    if (wasThinking) clearThinking(d.threadId);
+    setThreadBusy(d.threadId, d.busy);
+    if (wasThinking && !busyOff.has(d.threadId)) redrawBusy(d.threadId); // otherwise the redraw follows when it settles
+  });
+  on("queue", (d) => {
+    if (!d?.threadId) return;
+    S.queue.set(d.threadId, d.items || []);
+    if (d.held) S.held.add(d.threadId); else S.held.delete(d.threadId);
+    if (d.pausedBy) S.pausedBy.set(d.threadId, d.pausedBy); else S.pausedBy.delete(d.threadId);
+    setThreadBusy(d.threadId, d.busy);
+    if (d.threadId === S.threadId) renderQueue();
+    renderProtocol();
+  });
   on("notes", () => loadNotes());
   on("notice", (d) => { if (d?.text && (!d.threadId || d.threadId === S.threadId)) toast(d.text, { ms: 2600 }); });
   on("metrics", async (d) => {

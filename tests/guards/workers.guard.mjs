@@ -1,5 +1,5 @@
 // Mechanism: Workers — safe prompt transport, automatic design-rule briefs, fix-bee regression gate, safe worktrees,
-// whole-plan Start Work gates and Model Controls drag-order routing (docs/DESIGN_RULES.md WRK-01..WRK-24).
+// whole-plan Start Work gates and Model Controls drag-order routing (docs/DESIGN_RULES.md WRK-01..WRK-24, WRK-27).
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { blockAfter, matchParen, verdict, stripJsComments } from "./_scan.mjs";
@@ -7,7 +7,7 @@ import { blockAfter, matchParen, verdict, stripJsComments } from "./_scan.mjs";
 export const guardMeta = {
   id: "workers",
   mechanism: "Workers",
-  rules: ["workers:prompt-stdin-only", "workers:design-rules-injected", "workers:fix-guard-gate", "workers:safe-worktree-remove", "workers:no-unsafe-main-fallback", "workers:router-order-only", "workers:plan-run-gated", "workers:workflows-one-engine", "workers:batch-preview-gated", "workers:preview-allowlisted", "workers:agy-stream-json-and-warm-session", "workers:fixture-repo-owners", "workers:queen-slot-and-native-fallback", "workers:permission-grant-only", "workers:queen-idle-clears-thinking", "workers:headless-no-popups", "workers:run-watchdogs"],
+  rules: ["workers:prompt-stdin-only", "workers:design-rules-injected", "workers:fix-guard-gate", "workers:safe-worktree-remove", "workers:no-unsafe-main-fallback", "workers:router-order-only", "workers:plan-run-gated", "workers:workflows-one-engine", "workers:batch-preview-gated", "workers:preview-allowlisted", "workers:agy-stream-json-and-warm-session", "workers:fixture-repo-owners", "workers:queen-slot-and-native-fallback", "workers:permission-grant-only", "workers:queen-idle-clears-thinking", "workers:headless-no-popups", "workers:run-watchdogs", "workers:question-queue"],
 };
 
 /** v2.5.3 (WRK-18): the only github.com/<owner>/ placeholder owners permitted in tests/** fixtures. */
@@ -19,6 +19,12 @@ const methodBody = (src, name) => {
   const m = new RegExp(`\\n\\s+(?:async\\s+)?${name}\\(`).exec(src);
   if (!m) return "";
   const close = matchParen(src, src.indexOf("(", m.index));
+  return close < 0 ? "" : blockAfter(src, close);
+};
+/** Body of a top-level function, also with a destructured parameter; "" when missing. */
+const topFn = (src, name) => {
+  const at = src.indexOf(`function ${name}(`);
+  const close = at < 0 ? -1 : matchParen(src, src.indexOf("(", at));
   return close < 0 ? "" : blockAfter(src, close);
 };
 const mod = (ctx, rel) => import(pathToFileURL(path.join(ctx.root, rel)).href);
@@ -292,7 +298,9 @@ export async function run(ctx) {
   if (!/^\s*\{?\s*this\.queenIdle\(threadId\);/.test(methodBody(code, "runWorkers"))) idle.push(`${ORCH}: runWorkers() must start with queenIdle()`);
   if ((code.match(/\.finally\(\(\) => this\.queenIdle\(threadId\)\)/g) || []).length < 2) idle.push(`${ORCH}: failure reviews and the Studio review must end with queenIdle()`);
   if (!/if \(d\.phase === "done" \|\| d\.phase === "queen_idle"\) clearThinking\(d\.threadId\)/.test(app)) idle.push("web/app.js: queen_idle must clear the thinking indicator");
-  if (!/S\.busy\.delete\(d\.threadId\); if \(S\.thinking\.has\(d\.threadId\)\) \{ clearThinking\(d\.threadId\);/.test(app)) idle.push("web/app.js: a thread that is no longer busy must not keep the thinking indicator");
+  if (!/const wasThinking = !d\.busy && S\.thinking\.has\(d\.threadId\);\s*if \(wasThinking\) clearThinking\(d\.threadId\);\s*setThreadBusy\(d\.threadId, d\.busy\);/.test(app)) idle.push("web/app.js: a thread that is no longer busy must not keep the thinking indicator");
+  if (!/S\.busy\.delete\(tid\);/.test(topFn(app, "setThreadBusy")) || !/S\.thinking\.delete\(threadId\);/.test(topFn(app, "clearThinking"))) idle.push("web/app.js: the end of a turn must clear both the busy state and the thinking indicator");
+  if (!/thinkSeen\.set\(threadId, \+\+busySeq\);/.test(topFn(app, "noteThinking")) || !/thinkSeen\.set\(threadId, \+\+busySeq\);/.test(topFn(app, "clearThinking")) || (app.match(/S\.thinking\.set\(/g) || []).length !== 1) idle.push("web/app.js: every change of the thinking indicator must be numbered (noteThinking / clearThinking)");
   if (/\bsetThinking\(/.test(app) && !/function setThinking\(/.test(app)) idle.push("web/app.js: setThinking() is used but not defined");
   if (!/Date\.now\(\) - lastEventAt >= ALIVE_EVENT_MS/.test(ctx.text("server/runners.mjs") || "")) idle.push("server/runners.mjs: event-less stream lines must send a throttled alive event");
   out.push(verdict("workers:queen-idle-clears-thinking", idle));
@@ -361,5 +369,24 @@ export async function run(ctx) {
   must(/if \(ev\.type === "stream_event"\) return null;/.test(watch), `${WATCH}: Claude's streaming deltas must never count as polls`);
   must(/\bmanage_task\b/.test(watch) && /if \(d > 0 && d <= sleepGapMs\) awake \+= d;/.test(watch), `${WATCH}: must know agy's manage_task polls and never count sleep as run time`);
   out.push(verdict("workers:run-watchdogs", wd));
+
+  // WRK-27 (v2.10.3): question boxes wait in line, typing is safe, answers arrive in order
+  const qs = []; const ask = (ok, detail) => { if (!ok) qs.push(detail); };
+  const ui = stripJsComments(ctx.text("web/app.js") || ""); const uiFn = (name) => between(ui, `function ${name}(`, "\n}\n");
+  const dockFn = uiFn("renderChoiceDockFor");
+  ask(/dockEl\._choiceSig === sig && dockEl\.firstElementChild && \(!force \|\| focused\)/.test(dockFn) && /syncChoiceQueueBadgeInPlace\(dockEl, queued\);\s*return;/.test(dockFn), "web/app.js: an unchanged question box with the focus inside must never be rebuilt");
+  ask(/const focusedOther = sameCard && /.test(dockFn), "web/app.js: the cursor may only return to the same card");
+  ask(/msg: pending\[0\]/.test(uiFn("activeChoiceForThread")) && /choiceAnswerChangeable\(msgs, reopen\.messageId\)/.test(uiFn("activeChoiceForThread")), "web/app.js: the oldest open card is shown, after an answer the user is changing");
+  ask((uiFn("bindChoiceDock").match(/shownChoice\(dockEl, tid\)/g) || []).length === 3, "web/app.js: input, click and keys in the question box must go through shownChoice()");
+  ask(/keepSettledChoices\(st\.messages, busySince\);\s*S\.st = st;/.test(ui) && /if \(q && isOldChoice\(d\.threadId, d\.id, q\)\) return;/.test(ui), "web/app.js: a late snapshot or event must not bring an answered card back");
+  const keep = uiFn("keepSettledChoices");
+  ask(/choiceRevision\(m\.meta\.questions\) < choiceRevision\(questions\)\) m\.meta = /.test(keep) && /since > at && !S\.threadLoads\?\.has\(threadId\)\) settledChoices\.delete\(id\)/.test(keep) && /choiceRevision\(questions\) < Math\.max\(choiceRevision\(shown\), /.test(uiFn("isOldChoice")) && !/status === "pending"/.test(uiFn("settleChoice")), "web/app.js: a changed answer must win over every older state of its card, and confirmed cards must be forgotten");
+  const respond = methodBody(code, "respondQuestions");
+  ask(/const resolvedAt = Math\.max\(Date\.now\(\), \(Number\(card\.resolvedAt\) \|\| 0\) \+ 1\);/.test(respond) && (respond.match(/ok: true, status: "\w+",(?: replyText,)? resolvedAt,/g) || []).length === 4, `${ORCH}: every settled card must return a rising resolvedAt`);
+  ask(/findIndex\(\(q\) => !q\.bypassHold\)/.test(methodBody(code, "queueBehindCardReplies")) && /this\.queueBehindCardReplies\(threadId, \{ \.\.\.item, bypassHold: true \}\)/.test(methodBody(code, "queueCardReply")) && !/\.unshift\(/.test(respond + methodBody(code, "respondPermission") + methodBody(code, "resumeAfterUpdate")), `${ORCH}: answers must keep the order of the clicks (queueCardReply)`);
+  ask(/!overrideCards && !list\[0\]\?\.bypassHold && \(this\.hasPendingQuestions/.test(methodBody(code, "drainQueue")), `${ORCH}: another open card must never hold back an answer`);
+  ask(/this\.openQuestions\(threadId\), \.\.\.this\.unreadAnsweredQuestions\(threadId\)\]\.map\(questionKey\)/.test(methodBody(code, "offerQuestions")) && /return !asked\.has\(key\) && Boolean\(asked\.add\(key\)\);/.test(methodBody(code, "offerQuestions")), `${ORCH}: a question that is already open must not be added again`);
+  ask((code.match(/openQuestions: this\.openQuestions\(threadId\)/g) || []).length === 3 && (code.match(/if \(openCards\) lines\.push\(openCards\);/g) || []).length === 2, `${ORCH}: every Queen prompt must name the open question cards`);
+  out.push(verdict("workers:question-queue", qs));
   return out;
 }

@@ -110,7 +110,8 @@ describe("server + headless Chrome: choice card Change answer flow", () => {
     await sleep(100);
     const c2 = orch.offerQuestions(tid, [{ question: "Second?", multiSelect: false, options: ["One", "Two"] }]);
     assert.equal((await call("/api/questions/respond", { threadId: tid, messageId: c2.id, answers: [{ selected: ["One"] }] })).status, 200);
-    await sleep(100);
+    for (let i = 0; i < 200 && orch.isThreadBusy(tid); i++) await sleep(25); // the real turn must be over before one is simulated below
+    assert.equal(orch.isThreadBusy(tid), false);
 
     // Older card c1 cannot be changed once c2 exists
     assert.equal((await call("/api/questions/respond", { threadId: tid, messageId: c1.id, answers: [{ selected: ["Beta"] }], change: true })).status, 409);
@@ -276,9 +277,13 @@ describe("server + headless Chrome: choice card Change answer flow", () => {
       // Check styling in both dark and light presets
       const darkStyle = await page.evaluate(`(() => { const b = document.querySelector('[data-choice-change="${card2.id}"]'); const cs = getComputedStyle(b); return { w: b.getBoundingClientRect().width, h: b.getBoundingClientRect().height, color: cs.color }; })()`);
       assert.ok(darkStyle.w > 40 && darkStyle.h >= 20, "Change answer button visible in dark preset");
-      await page.evaluate(`document.body.dataset.palette = "light"; true`);
-      await sleep(80);
-      const lightStyle = await page.evaluate(`(() => { const b = document.querySelector('[data-choice-change="${card2.id}"]'); const cs = getComputedStyle(b); return { palette: document.body.dataset.palette, w: b.getBoundingClientRect().width, color: cs.color }; })()`);
+      const paintLight = async () => {
+        await page.evaluate(`document.body.dataset.palette = "light"; true`);
+        await sleep(80);
+        return page.evaluate(`(() => { const b = document.querySelector('[data-choice-change="${card2.id}"]'); const cs = getComputedStyle(b); return { palette: document.body.dataset.palette, w: b.getBoundingClientRect().width, color: cs.color }; })()`);
+      };
+      let lightStyle = await paintLight();
+      for (let i = 0; i < 10 && lightStyle.palette !== "light"; i++) lightStyle = await paintLight(); // a late refresh of the turn above puts the saved palette back
       assert.equal(lightStyle.palette, "light");
       assert.ok(lightStyle.w > 40 && lightStyle.color !== darkStyle.color, "Change answer button adapts to light preset");
       await page.evaluate(`document.body.dataset.palette = "obsidian"; true`);

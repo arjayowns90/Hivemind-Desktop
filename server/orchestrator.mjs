@@ -523,7 +523,7 @@ export function preferWarmQueenTier(tier, { fastProviderId = null, fastRunner = 
  * directive. OFF -> SCOUT_RULE_SOFT (scouts stay available, nothing is forced).
  */
 export const SCOUT_DIRECTIVE_MARK = "SCOUT FIRST";
-/** v1.2.30: one-line reminder for resumed sessions (the resumed delta header stays < 900 bytes). */
+/** v1.2.30: one-line reminder for resumed sessions (the resumed delta header stays < 1200 bytes; open question cards add at most OPEN_QUESTIONS_MAX_BYTES). */
 export const SCOUT_REMINDER = `${SCOUT_DIRECTIVE_MARK}: bulky reads / audits -> a read-only {"role": "scout"} bee, never your own quota.`;
 /** v2.5.3 (BRW-10): runners that have no shell and never receive the Browser CLI hint. */
 export const BROWSER_HINT_SKIP_RUNNERS = new Set(["local"]);
@@ -704,8 +704,9 @@ export const RECENT_TURNS_KEPT = 6;
  * explicitly triggered skill). The full frame (providers, hardware, delegation rules, user rules, skills, thread index,
  * recent history) is for fresh sessions only. rules = { text, hash } from the user's rule files.
  */
-export function buildQueenContext({ protocol, routerState, telemetry, project, thread, messages = [], board = null, hardware = null, maxHistory = Infinity, historyLimitTokens = AUTO_COMPACT_DEFAULT, tailTokens = 0, maxPromptBytes = Infinity, tailBytes = 0, extensions = null, skill = null, threadIndex = null, resuming = false, rules = null, rulesChanged = true, skillsChanged = true, activeWorkers = null, autoDelegateReads = true, scoutLabel = null, liveBees = null, latestCheckpointId = null, unmergedWorktrees = null, threadId = undefined, now = Date.now(), appIndex = "" } = {}) {
+export function buildQueenContext({ protocol, routerState, telemetry, project, thread, messages = [], board = null, hardware = null, maxHistory = Infinity, historyLimitTokens = AUTO_COMPACT_DEFAULT, tailTokens = 0, maxPromptBytes = Infinity, tailBytes = 0, extensions = null, skill = null, threadIndex = null, resuming = false, rules = null, rulesChanged = true, skillsChanged = true, activeWorkers = null, autoDelegateReads = true, scoutLabel = null, liveBees = null, latestCheckpointId = null, unmergedWorktrees = null, threadId = undefined, now = Date.now(), appIndex = "", openQuestions = [] } = {}) {
   const lines = [];
+  const openCards = openQuestionsLine(openQuestions);
   const ext = Array.isArray(extensions) ? extensions : (extensions?.summary || []);
   const rulesText = typeof rules?.text === "string" ? rules.text.trim() : "";
   // v1.3.29 thread isolation: when the thread is known, the Board keeps ONLY bees / board entries tagged with it
@@ -737,6 +738,7 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
     if (autoDelegateReads !== false)
       lines.push(SCOUT_REMINDER); // v1.2.30: compact (the full SCOUT FIRST rule is in the session already)
     lines.push(BROWSER_REMINDER); // v2.5.3 (BRW-10): resumed Queen always remembers the built-in signed-in Browser
+    if (openCards) lines.push(openCards);
     if (appIndex) lines.push("", appIndex); // v2.10.0 (ACT-04): only when this session has not seen it yet
     if (rulesText && rulesChanged) lines.push("", "## User rules (updated - follow strictly, they override Hivemind defaults)", rulesText);
     if (ext.length && skillsChanged) lines.push("", "## Skills & rules (updated)", ...ext);
@@ -752,6 +754,7 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
     if (Array.isArray(project.extraFolders) && project.extraFolders.length) lines.push(`Extra project folders (read/write allowed): ${project.extraFolders.join(" · ")}`);
   }
   if (thread) lines.push(`Thread: ${thread.title}`);
+  if (openCards) lines.push(openCards);
   // v1.2.5: tell the Queen what she can actually see on disk.
   lines.push(project?.path
     ? `Workspace access: read-only access to the active project folder (cwd = ${project.path}). You run inside it, so you may list and read its files.`
@@ -1014,6 +1017,39 @@ export function cleanUserQuestions(raw) {
     if (out.length >= QUESTION_MAX_PER_TURN) break;
   }
   return out;
+}
+
+/**
+ * v2.10.3 (WRK-27): two questions are the same when wording, options and single / multi choice match; case, end punctuation
+ * and option order do not count. Options are literal: only the full stop after a word is dropped, so "." and ".." or "C:" and
+ * "C" stay different. A question that is nothing but punctuation keeps it.
+ */
+const questionKey = (q) => {
+  const low = (s) => String(s || "").toLowerCase().replace(/\s+/g, " ").trim();
+  const wording = (s) => low(s).replace(/^["'\s]+|(?:["'?!:;,…\s]|(?<=[\p{L}\p{N})\]"'])\.+)+$/gu, "") || low(s);
+  const option = (s) => low(s).replace(/(?<=[\p{L}\p{N})\]])\.$/u, "");
+  return JSON.stringify([wording(q?.question), Boolean(q?.multiSelect), (Array.isArray(q?.options) ? q.options : []).map(option).sort()]);
+};
+
+/** Most bytes the line about open question cards may add to a prompt, in any script (Chinese or emoji take 3 to 4 bytes a character). */
+export const OPEN_QUESTIONS_MAX_BYTES = 960;
+const OPEN_QUESTIONS_SHOWN = 5;
+/** Cut to at most `max` UTF-8 bytes, never inside a character. */
+const clipUtf8 = (s, max) => {
+  let out = ""; let used = 0;
+  for (const ch of s) {
+    used += Buffer.byteLength(ch);
+    if (used > max) return `${out}…`;
+    out += ch;
+  }
+  return out;
+};
+/** v2.10.3 (WRK-27): the prompt line about cards the user has not answered yet ("" without any). Without it Queen Bee asked them again. */
+function openQuestionsLine(questions) {
+  const list = (Array.isArray(questions) ? questions : []).map((q) => clipUtf8(neutralizeControlMarkers(oneLine(q, 220)), 120)).filter(Boolean);
+  if (!list.length) return "";
+  const more = list.length - OPEN_QUESTIONS_SHOWN;
+  return `Open question cards (on the user's screen, not answered yet, shown one at a time): ${list.slice(0, OPEN_QUESTIONS_SHOWN).map((q) => `"${q}"`).join(" | ")}${more > 0 ? ` (+${more} more)` : ""}. They wait above the chat box: never ask them again, also not reworded.`;
 }
 
 /**
@@ -1380,9 +1416,11 @@ export class Orchestrator {
     if (!this.messageQueues.get(threadId)?.length) return null;
     if (this.updateHold) return "update"; // v2.1.4: an update waits for working bees, then restarts and resumes these
     if (this.store.getThread?.(threadId)?.pendingApproval) return "plan";
-    if (this.hasPendingQuestions(threadId)) return "choice";
-    if (this.hasPendingPermissions(threadId)) return "permission";
-    if (this.heldQueues.has(threadId) && !this.messageQueues.get(threadId)[0]?.bypassHold) return "stopped";
+    if (!this.messageQueues.get(threadId)[0]?.bypassHold) {
+      if (this.hasPendingQuestions(threadId)) return "choice";
+      if (this.hasPendingPermissions(threadId)) return "permission";
+      if (this.heldQueues.has(threadId)) return "stopped";
+    }
     if (this.isThreadBusy(threadId)) return "busy";
     return null;
   }
@@ -1394,6 +1432,21 @@ export class Orchestrator {
 
   newQueueItem({ text, prompt = text, meta = {}, options = {} } = {}) {
     return { id: `q_${randomUUID().slice(0, 8)}`, text: String(text), prompt: String(prompt), meta, options, at: Date.now() };
+  }
+
+  /** v2.10.3 (WRK-27): put an item ahead of ordinary messages but behind the card replies waiting in front. Returns its position (1 = next). */
+  queueBehindCardReplies(threadId, item) {
+    const list = this.messageQueues.get(threadId) || [];
+    const ordinary = list.findIndex((q) => !q.bypassHold);
+    const at = ordinary < 0 ? list.length : ordinary;
+    list.splice(at, 0, item);
+    this.messageQueues.set(threadId, list);
+    return at + 1;
+  }
+
+  /** v2.10.3 (WRK-27): queue what the user's own card click sends (an answer, a permission retry). Answers arrive in the order of the clicks. */
+  queueCardReply(threadId, item) {
+    return this.queueBehindCardReplies(threadId, { ...item, bypassHold: true });
   }
 
   /**
@@ -1459,8 +1512,9 @@ export class Orchestrator {
       return null;
     }
     if (thread.pendingApproval) return null;
-    // overrideCards: an explicit "Send now" click beats a choice / permission card pause (the card stays answerable)
-    if (!overrideCards && (this.hasPendingQuestions(threadId) || this.hasPendingPermissions(threadId))) return null;
+    // overrideCards: an explicit "Send now" click beats a choice / permission card pause (the card stays answerable).
+    // v2.10.3 (WRK-27): so does an answer or permission retry. Another card that is still open must never hold it back.
+    if (!overrideCards && !list[0]?.bypassHold && (this.hasPendingQuestions(threadId) || this.hasPendingPermissions(threadId))) return null;
     const item = list.shift();
     if (!list.length) this.messageQueues.delete(threadId);
     let msg;
@@ -3784,14 +3838,13 @@ export class Orchestrator {
       // Keep extra held turns as separate queued items so each keeps its own options (e.g. deepResearch / read-only)
       const extraTurns = (t.turns || []).slice(1).filter((x) => String(x?.text || "").trim());
       if (extraTurns.length) {
-        const list = this.messageQueues.get(tid) || [];
+        // Each one goes in front of the one added before, but never in front of a waiting card answer (WRK-27)
         for (let i = extraTurns.length - 1; i >= 0; i--) {
-          if (list.length < MESSAGE_QUEUE_MAX) {
+          if ((this.messageQueues.get(tid)?.length || 0) < MESSAGE_QUEUE_MAX) {
             const xt = extraTurns[i];
-            list.unshift(this.newQueueItem({ text: xt.text, prompt: xt.text, meta: { updateAutoResume: true }, options: xt.options || {} }));
+            this.queueBehindCardReplies(tid, this.newQueueItem({ text: xt.text, prompt: xt.text, meta: { updateAutoResume: true }, options: xt.options || {} }));
           }
         }
-        if (list.length) this.messageQueues.set(tid, list);
       }
       const prompt = buildUpdateResumePrompt(t);
       const options = t.turns?.[0]?.options || {};
@@ -3803,9 +3856,7 @@ export class Orchestrator {
       if (prompt) {
         const blockedByCardsOrHold = this.hasPendingQuestions(tid) || this.hasPendingPermissions(tid) || this.isQueueHeld(tid);
         if (proto === "end_now" || this.isThreadBusy(tid) || thread.pendingApproval || blockedByCardsOrHold) {
-          const list = this.messageQueues.get(tid) || [];
-          list.unshift(this.newQueueItem({ text: "Resume the work interrupted by the update", prompt, meta: { updateAutoResume: true }, options }));
-          this.messageQueues.set(tid, list);
+          this.queueBehindCardReplies(tid, this.newQueueItem({ text: "Resume the work interrupted by the update", prompt, meta: { updateAutoResume: true }, options }));
         } else {
           this.handleMessage(tid, prompt, options).catch((e) => this.emit("error", { threadId: tid, error: `update auto-resume failed: ${String(e?.message || e)}` }));
         }
@@ -3813,7 +3864,7 @@ export class Orchestrator {
       if (proto === "end_now" && this.messageQueues.get(tid)?.length) {
         this.heldQueues.add(tid);
         this.protocolHeldQueues.add(tid);
-      } else if (!prompt && !t.held) this.drainQueue(tid);
+      } else if ((!prompt && !t.held) || this.messageQueues.get(tid)?.[0]?.bypassHold) this.drainQueue(tid); // a card answer never waits for another open card
       this.emitQueue(tid);
       resumed.push(tid);
     }
@@ -4099,10 +4150,8 @@ export class Orchestrator {
       if (perm.retry?.text) {
         // v1.2.26 audit: the thread is busy (review / bees still running) or a plan waits for approval: queue the retry
         // at the front instead of silently dropping it; drainQueue sends it as soon as the thread is free.
-        const list = this.messageQueues.get(threadId) || [];
         // v1.2.26 audit R3: bypassHold sends just this retry; older messages the user held with Stop stay held
-        list.unshift({ ...this.newQueueItem({ text: perm.retry.text, prompt: perm.retry.text, meta: { permissionRetry: perm.id }, options }), bypassHold: true });
-        this.messageQueues.set(threadId, list);
+        this.queueCardReply(threadId, this.newQueueItem({ text: perm.retry.text, prompt: perm.retry.text, meta: { permissionRetry: perm.id }, options }));
         retried = "queued";
       }
       if (!this.hasPendingPermissions(threadId) && !this.hasPendingQuestions(threadId)) {
@@ -4126,12 +4175,26 @@ export class Orchestrator {
     return false;
   }
 
-  /** Latest Queen Bee choice-card message in a thread (or null). */
-  latestChoiceCardMessage(threadId) {
+  /** Every question of this thread's open cards, oldest card first: [{ question, options, multiSelect }]. */
+  openQuestions(threadId) {
+    return (this.store.getMessages?.(threadId) || []).flatMap((m) => (m?.meta?.questions?.status === "pending" && Array.isArray(m.meta.questions.items) ? m.meta.questions.items : []));
+  }
+
+  /** Questions whose answer is still waiting in the queue: Queen Bee has not read it yet, so she may ask them once more. */
+  unreadAnsweredQuestions(threadId) {
+    const cards = new Set((this.messageQueues.get(threadId) || []).map((q) => q.meta?.fromChoiceCard).filter(Boolean));
+    return cards.size ? (this.store.getMessages?.(threadId) || []).flatMap((m) => (cards.has(m?.meta?.questions?.id) && Array.isArray(m.meta.questions.items) ? m.meta.questions.items : [])) : [];
+  }
+
+  /**
+   * The card whose answer may still be changed: the latest one the user settled (or null). v2.10.3 (WRK-27): newer cards
+   * that are still open do not lock it, because the user may be changing it at the moment they arrive.
+   */
+  latestSettledChoiceCard(threadId) {
     const list = this.store.getMessages?.(threadId) || [];
     for (let i = list.length - 1; i >= 0; i--) {
       const q = list[i]?.meta?.questions;
-      if (list[i]?.role === "system" && q && Array.isArray(q.items) && q.items.length) return list[i];
+      if (list[i]?.role === "system" && q && q.status !== "pending" && Array.isArray(q.items) && q.items.length) return list[i];
     }
     return null;
   }
@@ -4153,9 +4216,15 @@ export class Orchestrator {
   /**
    * v1.2.24: attach Queen Bee's clickable choice card (USER_QUESTIONS) as a system message right under her reply.
    * Pauses any queued follow-up messages on this thread until the user answers or clicks Dismiss.
+   * v2.10.3 (WRK-27): a question gets no second card (null when none is left) while the same one is open, its answer still
+   * waits in the queue, or it stands twice in this batch.
    */
   offerQuestions(threadId, questions) {
-    const clean = cleanUserQuestions(questions);
+    const asked = new Set([...this.openQuestions(threadId), ...this.unreadAnsweredQuestions(threadId)].map(questionKey));
+    const clean = cleanUserQuestions(questions).filter((q) => {
+      const key = questionKey(q);
+      return !asked.has(key) && Boolean(asked.add(key));
+    });
     if (!clean.length) return null;
     const card = { id: `qc_${randomUUID().slice(0, 8)}`, status: "pending", items: clean, answers: null };
     const msg = this.store.addMessage(threadId, {
@@ -4193,6 +4262,8 @@ export class Orchestrator {
         throw Object.assign(new Error("pick at least one option or enter a custom answer"), { status: 400 });
       return { normAnswers, replyText };
     };
+    // v2.10.3 (WRK-27): rises with every change of this card, also when the clock does not; the client keeps the higher one
+    const resolvedAt = Math.max(Date.now(), (Number(card.resolvedAt) || 0) + 1);
     // v1.2.31: a picked answer like "Yes, start the bees" / "Go full tilt" is an explicit user go-ahead that may lift
     // END NOW / WIND DOWN; only the user's own picks are scanned (never the card's question text on its own)
     let lastNorm = null;
@@ -4215,11 +4286,9 @@ export class Orchestrator {
         this.emitQueue(threadId);
         return { sent: true, queued: false, messageId: msg.id, mode: wasBusy ? "bees" : "idle", stopped: 0 };
       }
-      const list = this.messageQueues.get(threadId) || [];
-      list.unshift({ ...item, bypassHold: true });
-      this.messageQueues.set(threadId, list);
+      const position = this.queueCardReply(threadId, item);
       this.emitQueue(threadId);
-      return { sent: "queued", queued: true, queueId: item.id, position: 1, mode: "queen" };
+      return { sent: "queued", queued: true, queueId: item.id, position, mode: "queen" };
     };
     if (change === true) {
       if (dismiss === true) throw Object.assign(new Error("cannot dismiss when changing an answer"), { status: 400 });
@@ -4230,17 +4299,17 @@ export class Orchestrator {
       if (t.pendingApproval) throw Object.assign(new Error("Resolve the pending plan first"), { status: 409 });
       if (card.status !== "answered")
         throw Object.assign(new Error("only an answered choice card can be changed"), { status: 409 });
-      if (this.latestChoiceCardMessage(threadId)?.id !== messageId)
+      if (this.latestSettledChoiceCard(threadId)?.id !== messageId)
         throw Object.assign(new Error("only the latest choice card can be changed"), { status: 409 });
       const { normAnswers, replyText } = normalizeAnswers();
       lastNorm = normAnswers;
       this.store.updateMessageMeta(threadId, messageId, {
-        questions: { ...card, status: "answered", answers: normAnswers, summary: replyText, resolvedAt: Date.now() },
+        questions: { ...card, status: "answered", answers: normAnswers, summary: replyText, resolvedAt },
       });
       applyChoiceProtocol();
       const sub = deliverChoiceAnswer(replyText, { fromChoiceCard: card.id, changedChoiceCard: true });
       return {
-        ok: true, status: "answered", replyText, changed: true,
+        ok: true, status: "answered", replyText, resolvedAt, changed: true,
         sent: sub.sent,
         mode: sub.mode,
         ...(sub.queued ? { queued: true, queueId: sub.queueId, position: sub.position } : { queued: false, messageId: sub.messageId, stopped: 0 }),
@@ -4249,31 +4318,29 @@ export class Orchestrator {
     if (card.status !== "pending")
       throw Object.assign(new Error(`these choices were already ${card.status}`), { status: 409 });
     if (dismiss === true) {
-      this.store.updateMessageMeta(threadId, messageId, { questions: { ...card, status: "dismissed", resolvedAt: Date.now() } });
+      this.store.updateMessageMeta(threadId, messageId, { questions: { ...card, status: "dismissed", resolvedAt } });
       this.emitQueue(threadId);
       if (!this.hasPendingQuestions(threadId)) this.drainQueue(threadId);
-      return { ok: true, status: "dismissed", sent: false };
+      return { ok: true, status: "dismissed", resolvedAt, sent: false };
     }
     const { normAnswers, replyText } = normalizeAnswers();
     lastNorm = normAnswers;
     this.store.updateMessageMeta(threadId, messageId, {
-      questions: { ...card, status: "answered", answers: normAnswers, summary: replyText, resolvedAt: Date.now() },
+      questions: { ...card, status: "answered", answers: normAnswers, summary: replyText, resolvedAt },
     });
     applyChoiceProtocol();
     if (t.pendingApproval) {
       // v1.2.26 audit: a plan is waiting for approval: keep the answer at the FRONT of the queue (drainQueue releases it
       // once the plan is approved / rejected) instead of dropping it on the floor.
-      const list = this.messageQueues.get(threadId) || [];
       // v1.2.26 audit R3: bypassHold sends just this answer; older messages the user held with Stop stay held
-      const item = { ...this.newQueueItem({ text: replyText, prompt: replyText, meta: { fromChoiceCard: card.id }, options: choiceOptions() }), bypassHold: true };
-      list.unshift(item);
-      this.messageQueues.set(threadId, list);
+      const item = this.newQueueItem({ text: replyText, prompt: replyText, meta: { fromChoiceCard: card.id }, options: choiceOptions() });
+      const position = this.queueCardReply(threadId, item);
       this.emitQueue(threadId);
-      return { ok: true, status: "answered", replyText, sent: "queued", queued: true, queueId: item.id, position: 1 };
+      return { ok: true, status: "answered", replyText, resolvedAt, sent: "queued", queued: true, queueId: item.id, position };
     }
     const sub = deliverChoiceAnswer(replyText, { fromChoiceCard: card.id });
     return {
-      ok: true, status: "answered", replyText,
+      ok: true, status: "answered", replyText, resolvedAt,
       sent: sub.sent,
       mode: sub.mode,
       ...(sub.queued ? { queued: true, queueId: sub.queueId, position: sub.position } : { queued: false, messageId: sub.messageId, stopped: 0 }),
@@ -5034,6 +5101,7 @@ export class Orchestrator {
         rules, rulesChanged, skillsChanged, activeWorkers: this.activeWorkerCount(threadId),
         autoDelegateReads: this.autoDelegateReads(), scoutLabel: this.scoutLabel(),
         liveBees: this.liveBeesSnapshot({ threadId }), latestCheckpointId: latestCp, unmergedWorktrees, appIndex,
+        openQuestions: this.openQuestions(threadId).map((q) => q.question),
       });
     };
     ctxFor.commit = (q) => {
@@ -5282,7 +5350,7 @@ export class Orchestrator {
         const head = buildQueenContext({
           protocol: this.store.getProtocol(), routerState: await this.routerState(), telemetry, project, thread, threadId, resuming, messages: resuming ? [] : this.store.getMessages(threadId), board: null,
           historyLimitTokens: this.historyLimit(threadId, runHint), tailTokens: estimateTokens(tail), maxPromptBytes: cliPromptMaxBytes(runHint), tailBytes: Buffer.byteLength(tail, "utf8"),
-          rulesChanged: false, skillsChanged: false, activeWorkers: 0, liveBees: [],
+          rulesChanged: false, skillsChanged: false, activeWorkers: 0, liveBees: [], openQuestions: this.openQuestions(threadId).map((q) => q.question),
         });
         return fitPromptBytes(head, tail, this.queenPromptBytes(runHint));
       },
@@ -5964,7 +6032,7 @@ export class Orchestrator {
       if (!resuming) return String(context || "");
       let telemetry = null;
       try { telemetry = await this.getTelemetry(); } catch { telemetry = null; }
-      return buildQueenContext({ protocol: this.store.getProtocol(), routerState: await this.routerState(), telemetry, project, threadId, resuming: true, rulesChanged: false, skillsChanged: false, activeWorkers: this.activeWorkerCount(threadId), liveBees: this.liveBeesSnapshot({ threadId }) });
+      return buildQueenContext({ protocol: this.store.getProtocol(), routerState: await this.routerState(), telemetry, project, threadId, resuming: true, rulesChanged: false, skillsChanged: false, activeWorkers: this.activeWorkerCount(threadId), liveBees: this.liveBeesSnapshot({ threadId }), openQuestions: this.openQuestions(threadId).map((q) => q.question) });
     };
     // v1.2.24 / v1.3.0: if workers were blocked solely because non-SAVE providers hit quota/rate-limits, persist this
     // thread (with its blocked taskTypes) so scheduleResetWake() can automatically resume it even across restarts.

@@ -794,6 +794,24 @@ export function latestChoiceCardId(msgs) {
 }
 
 /**
+ * v2.10.3 (WRK-27): may the answer of this card still be changed? Yes when it is answered and every later card is still
+ * open, so a new question that arrives while the user edits the old answer waits instead of wiping the box.
+ */
+export function choiceAnswerChangeable(msgs, id) {
+  const cards = (Array.isArray(msgs) ? msgs : []).filter((m) => m?.role === "system" && Array.isArray(m.meta?.questions?.items) && m.meta.questions.items.length);
+  const at = cards.findIndex((m) => m.id === id);
+  return at >= 0 && cards[at].meta.questions.status === "answered" && cards.slice(at + 1).every((m) => m.meta.questions.status === "pending");
+}
+
+/**
+ * v2.10.3 (WRK-27): how new a card's state is: 0 while it is open, then the server's own resolvedAt, which rises with every
+ * changed answer. The client compares it before it takes over a card from a snapshot or an event.
+ */
+export function choiceRevision(q) {
+  return !q || q.status === "pending" ? 0 : Number(q.resolvedAt) || 1;
+}
+
+/**
  * v1.3.9 Indexes of user messages that are choice-card answers (meta.fromChoiceCard) whose card is still in the list and
  * answered. Those turns already show as the card's compact "✓ … [Change answer]" pill, so the chat views skip the
  * duplicate bubble (main chat, split panes, turn scrubber). The stored message stays as-is for AI context and reload.
@@ -863,7 +881,7 @@ export function choiceCardHtml(m, mi = 0, { canChange = false } = {}) {
 
 /**
  * Docked question panel shown directly above the chat box (one question at a time, or collapsed to a one-line bar).
- * `state`: { step, collapsed, answers, reopened, submitting }.
+ * `state`: { step, collapsed, answers, reopened, submitting, queued }.
  */
 export function choicePanelHtml(m, state = {}) {
   const q = m?.meta?.questions;
@@ -875,7 +893,7 @@ export function choicePanelHtml(m, state = {}) {
   const reopened = Boolean(state.reopened);
   const collapsed = Boolean(state.collapsed);
   const submitting = Boolean(state.submitting);
-  const queued = !reopened ? Math.max(0, Number(state.queued) || 0) : 0;
+  const queued = Math.max(0, Number(state.queued) || 0);
   const queueBadgeHtml = `<span class="choice-queue-badge" data-choice-queue-badge${queued > 0 ? "" : " hidden"} aria-live="polite">${queued > 0 ? `+${queued} queued` : ""}</span>`;
   const closeAttr = reopened ? `data-choice-cancel="${id}"` : `data-choice-dismiss="${id}"`;
   const closeLabel = reopened ? "Cancel changing answer" : "Dismiss questions";

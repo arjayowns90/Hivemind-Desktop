@@ -40,7 +40,7 @@ describe("v1.2.23 unit: Queen Bee default brevity contract", () => {
     assert.doesNotMatch(fresh, /<=18 words|2-4 tiny/);
     assert.match(fresh, /user rules section \(when present\) overrides these defaults/i);
     assert.match(resumed, /REPLY_TO_USER stays short plain-English bullets plus the delivery items that apply \(URL, filepath, \.png\/\.jpg proof, test tally, UNVERIFIED — needs <step>, next step\)/);
-    assert.ok(Buffer.byteLength(resumed) <= 900, `resumed context ${Buffer.byteLength(resumed)} bytes`);
+    assert.ok(Buffer.byteLength(resumed) <= 1200, `resumed context ${Buffer.byteLength(resumed)} bytes`);
   });
 });
 

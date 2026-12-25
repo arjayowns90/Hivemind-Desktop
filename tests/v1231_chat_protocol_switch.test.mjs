@@ -4,7 +4,7 @@
 //  (b) an explicit user chat start ("start working", "go full tilt", "kick it off") or a choice-card / plan
 //      confirmation switches out of END NOW / WIND DOWN with a short note and dispatches right away;
 //  (c) the Queen prompt asks for a warm, direct teammate voice, Question Gate and a proactive next-step offer, and the
-//      resumed-session delta stays under its 900-byte cap.
+//      resumed-session delta stays under its 1200-byte cap (BRW-10 added the ~380-byte Browser reminder in v2.5.3; the voice + protocol line did not grow).
 import { test, describe, after, before } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

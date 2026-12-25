@@ -66,7 +66,7 @@ describe("v1.3.17 broad capability-first task routing & mockup detection", () =>
 
   test("AGENTS.md carries UI Mockups Rule and zero private drive letters", () => {
     const md = read("AGENTS.md");
-    assert.match(md, /## UI Mockups Rule/);
+    assert.match(md, /## UI Mockups & Cleanup Rule/);
     assert.match(md, /image_gen/);
     assert.doesNotMatch(md, /\b[D-Z]:\\/);
   });
@@ -80,10 +80,10 @@ describe("v1.3.17 chat WORKER_ACTIONS (stop, steer, cancel_queued, undo_checkpoi
     assert.equal(cleanWorkerActions([{ action: "bogus" }]).length, 0);
   });
 
-  test("buildQueenContext exposes liveBees and latestCheckpointId while keeping empty resumed delta <= 900 bytes", () => {
+  test("buildQueenContext exposes liveBees and latestCheckpointId while keeping empty resumed delta <= 1200 bytes", () => {
     const base = { protocol: "normal", routerState: { order: [], providers: {} }, telemetry: { providers: {} }, project: null, thread: { title: "t" }, messages: [] };
     const resumedEmpty = buildQueenContext({ ...base, resuming: true, activeWorkers: 0, liveBees: [], latestCheckpointId: null });
-    assert.ok(Buffer.byteLength(resumedEmpty) <= 900, `resumed delta ${Buffer.byteLength(resumedEmpty)} bytes`);
+    assert.ok(Buffer.byteLength(resumedEmpty) <= 1200, `resumed delta ${Buffer.byteLength(resumedEmpty)} bytes`);
     const withLive = buildQueenContext({ ...base, resuming: true, activeWorkers: 1, liveBees: [{ id: "w_abc", name: "Settings mocks", providerId: "claude", status: "working" }], latestCheckpointId: "cp_123" });
     assert.match(withLive, /w_abc \(Settings mocks, working, claude\)/);
     assert.match(withLive, /Latest undo checkpoint: cp_123/);

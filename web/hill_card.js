@@ -177,10 +177,12 @@ export function studioChatCards({ enabled = false, job = null, departments = [],
   else if (isGateWaiting(c)) out.push(firstRenderCardHtml({ climb: c, dept: deptOf(c), imageUrl: imageUrlOf(c), ...flag(`gate:${c.runId}`) }));
   const score = phase === "paused" || phase === "closed" ? "" : scorecardHtml({ climb: isGateWaiting(c) ? null : c, everBuzz: job.everBuzz, dept: deptOf(c) || deptOf(job.everBuzz) });
   if (score) out.push(score);
-  if (isBuzzPaused(job.everBuzz)) out.push(pausedBuzzCardHtml({ run: job.everBuzz, dept: job.everBuzz.deptId ? deptOf(job.everBuzz) : null, ...flag(`buzz:${job.everBuzz.runId}`) }));
-  if (isClimbPaused(c)) out.push(pausedClimbCardHtml({ climb: c, dept: c.deptId ? deptOf(c) : null, ...flag(`gate:${c.runId}`) }));
+  // v2.10.3 (HST-13): "paused" and "finished" cards say that nothing runs, so they wait while this chat works. Cards that need
+  // a decision to go on (arm, first render) and a file picker the user opened stay.
+  if (isBuzzPaused(job.everBuzz) && !threadBusy) out.push(pausedBuzzCardHtml({ run: job.everBuzz, dept: job.everBuzz.deptId ? deptOf(job.everBuzz) : null, ...flag(`buzz:${job.everBuzz.runId}`) }));
+  if (isClimbPaused(c) && !threadBusy) out.push(pausedClimbCardHtml({ climb: c, dept: c.deptId ? deptOf(c) : null, ...flag(`gate:${c.runId}`) }));
   if (phase === "paused" && !threadBusy) out.push(pausedJobCardHtml({ job, ...flag(`job:${job.id}`) }));
-  if (job.snapshotId && job.workspace === "in_place_checkpointed" && (phase !== "live" || ui.restore?.open) && job.status !== "orphaned") out.push(restoreCardHtml({ live: phase === "live", snapshotId: job.snapshotId, ...(ui.restore?.snapshotId === job.snapshotId ? ui.restore : {}) }));
+  if (job.snapshotId && job.workspace === "in_place_checkpointed" && ((phase !== "live" && !threadBusy) || (ui.restore?.open && ui.restore?.snapshotId === job.snapshotId)) && job.status !== "orphaned") out.push(restoreCardHtml({ live: phase === "live", snapshotId: job.snapshotId, ...(ui.restore?.snapshotId === job.snapshotId ? ui.restore : {}) }));
   if (phase === "review" && !threadBusy && !c?.awaitingArm && !score) out.push(jobReviewCardHtml({ job, quote: ui.quote?.jobId === job.id ? ui.quote : null, ...flag(`job:${job.id}`) }));
   out.push(...own);
   return out;

@@ -1,8 +1,8 @@
 // Mechanism: Menus & Overlays — menus, popovers, toasts and in-window chrome stay in the one host DOM
-// (docs/DESIGN_RULES.md MNU-01, MNU-02, MNU-04..MNU-09).
+// (docs/DESIGN_RULES.md MNU-01, MNU-02, MNU-04..MNU-12).
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { verdict } from "./_scan.mjs";
+import { stripJsComments, verdict } from "./_scan.mjs";
 
 export const guardMeta = {
   id: "menus_overlays",
@@ -18,6 +18,7 @@ export const guardMeta = {
     "menus_overlays:popovers-mirror-or-inflow",
     "menus_overlays:modal-back-one-owner",
     "menus_overlays:opened-panel-view-shows",
+    "menus_overlays:tooltip-contained",
   ],
 };
 
@@ -174,5 +175,24 @@ export async function run(ctx) {
   if (!/\[data-ledger-open="1"\]\) \{ overflow-x: hidden !important; overflow-y: auto !important; \}/.test(plainCss) || !/\[data-ledger-open="1"\] :is\(\.u-exp, \.u-min\) \{ display: none !important; \}/.test(plainCss)) led.push("web/styles.css: an open Ledger must replace the bars and scroll in the pane body");
   if (!/\[data-density\]\[data-dd-scroll\]\) \{ overflow-x: hidden !important; overflow-y: auto !important; \}/.test(plainCss)) led.push("web/styles.css: data-dd-scroll (nothing fits) must let the pane body scroll up / down");
   out.push(verdict("menus_overlays:opened-panel-view-shows", led));
+
+  // MNU-12 (v2.10.3): tooltip text stays in its box, the box stays in the window
+  const tt = [];
+  for (const s of [".tooltip {", ".u-tip {"]) {
+    const i = plainCss.indexOf(`\n${s}`); const rule = i < 0 ? "" : plainCss.slice(i, plainCss.indexOf("}", i));
+    for (const want of [/[^-]width:\s*max-content/, /max-width:/, /overflow-wrap:\s*anywhere/]) if (!want.test(rule)) tt.push(`web/styles.css: ${s.slice(0, -2)} must match ${want}`);
+    if (!/overflow:\s*hidden/.test(rule)) tt.push(`web/styles.css: ${s.slice(0, -2)} must cut text that is taller than its room`);
+  }
+  if (!/\n\.tooltip\.tip-pill \{[^}]*max-width: min\(240px, calc\(100vw - 16px\)\);/.test(plainCss)) tt.push("web/styles.css: the slim tooltip must never be wider than the window");
+  const showAt = app.indexOf("const show = (el) => {"); const show = showAt < 0 ? "" : app.slice(showAt, app.indexOf('document.addEventListener("pointerover"', showAt));
+  const limit = show.indexOf("tip.style.maxHeight = `"); const measured = show.indexOf("const tr = tip.getBoundingClientRect()");
+  if (!(limit > 0 && measured > limit)) tt.push("web/app.js: the tooltip must be measured after its height limit is set");
+  if (!/x = Math\.max\(0, Math\.min\(window\.innerWidth - tr\.width, x\)\);/.test(show) || !/y = Math\.max\(minTop, Math\.min\(window\.innerHeight - tr\.height, y\)\);/.test(show)) tt.push("web/app.js: the tooltip must be clamped on all four sides last");
+  if (!/room >= 24 \* z \? room : Math\.max\(24 \* z, window\.innerHeight - 16 \* z\)/.test(show)) tt.push("web/app.js: a tooltip of a very tall control must be cut at the window's height");
+  const { placeTipY } = await import(pathToFileURL(path.join(ctx.root, "web/usage_chart.js")).href);
+  for (const [top, tipH, hi] of [[60, 40, 200], [4, 40, 200], [30, 90, 100], [10, 400, 50], [0, 60, 12]]) { const p = placeTipY({ top, bottom: top + 14, tipH, hi }); if (p.top < 0 || p.top + (p.maxH || tipH) > hi + 1) tt.push(`web/usage_chart.js: placeTipY() leaves the pane for ${JSON.stringify({ top, tipH, hi })}`); }
+  const usage = stripJsComments(ctx.text("web/usage_chart.js") || "");
+  if (!/const spot = placeTipY\(\{/.test(usage) || !/if \(spot\.maxH\) tip\.style\.maxHeight = /.test(usage)) tt.push("web/usage_chart.js: the Live Usage tooltip must be placed and cut by placeTipY()");
+  out.push(verdict("menus_overlays:tooltip-contained", tt));
   return out;
 }

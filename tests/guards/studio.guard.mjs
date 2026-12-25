@@ -1,6 +1,6 @@
 // Mechanism: Hive Studio — off means untouched, three tiers, verbatim directives, one writer per folder, any number of
 // departments, hidden Lead threads, safe file restore, Lead routing and the stop order (docs/DESIGN_RULES.md
-// HST-01..HST-11). Structure and pure self-tests only: anything with files, git or processes lives in tests/v260_*.
+// HST-01..HST-11, HST-13). Structure and pure self-tests only: anything with files, git or processes lives in tests/v260_*.
 import crypto from "node:crypto";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,7 +9,7 @@ import { blockAfter, findCalls, matchParen, stripJsComments, verdict } from "./_
 export const guardMeta = {
   id: "studio",
   mechanism: "Hive Studio",
-  rules: ["studio:off-is-identical", "studio:depth-cap", "studio:directive-verbatim", "studio:one-writer-admission", "studio:no-dept-cap", "studio:hidden-threads-and-slim-state", "studio:safe-checkpointed-restore", "studio:lead-routing-and-stop-registry", "studio:parallel-tasks-stay-safe", "studio:quota-failover-and-launch-limit", "studio:specialty-is-a-preference"],
+  rules: ["studio:off-is-identical", "studio:depth-cap", "studio:directive-verbatim", "studio:one-writer-admission", "studio:no-dept-cap", "studio:hidden-threads-and-slim-state", "studio:safe-checkpointed-restore", "studio:lead-routing-and-stop-registry", "studio:parallel-tasks-stay-safe", "studio:quota-failover-and-launch-limit", "studio:specialty-is-a-preference", "studio:rest-cards-hide-while-busy"],
 };
 
 const ORCH = "server/orchestrator.mjs"; const STUDIO = "server/studio.mjs"; const INDEX = "server/index.mjs"; const SNAP = "server/scoped_snapshots.mjs"; const ROUTER = "server/router.mjs"; const STATE = "server/state_store.mjs";
@@ -245,6 +245,22 @@ export async function run(ctx) {
     need(bee(st(), null) === "codex" && bee(st({}, { specialtyRouting: false }), "visual_art") === "codex", `${ROUTER}: without a specialty the drag order decides, and never picks Fable`);
     need(R.isPlanModeAgy({ runner: "agy" }) === false && R.isPlanModeAgy({ runner: "agy", agyPlanMode: true }) === true, `${ROUTER}: an unknown plan mode is not a plan mode`);
     need(S.effectiveSpecialty({ name: "Character Art" }) === "visual_art" && S.effectiveSpecialty({ name: "Character Art", specialty: "auto" }) === "auto", "server/specialties.mjs: a stored specialty must beat the name");
+  });
+
+  // HST-13 (v2.10.3)
+  await check("studio:rest-cards-hide-while-busy", async (need) => {
+    const HILL = "web/hill_card.js"; const APP = "web/app.js"; const cards = fn(src(HILL), "studioChatCards"); const app = src(APP);
+    for (const [re, what] of [[/if \(isBuzzPaused\(job\.everBuzz\) && !threadBusy\)/, "paused Ever-Buzz"], [/if \(isClimbPaused\(c\) && !threadBusy\)/, "paused Honey Climb"], [/if \(phase === "paused" && !threadBusy\)/, "paused job"], [/if \(phase === "review" && !threadBusy /, "finished job"], [/\(\(phase !== "live" && !threadBusy\) \|\| \(ui\.restore\?\.open && ui\.restore\?\.snapshotId === job\.snapshotId\)\)/, "closed restore"]]) need(re.test(cards), `${HILL}: the ${what} card must wait while the chat works`);
+    for (const make of ["createStudioCards", "createPivotCard"]) { const at = app.indexOf(`= ${make}({`); need(at > 0 && app.slice(at, app.indexOf("\n});", at)).includes("isBusy: (tid) => threadIsBusy(tid)"), `${APP}: ${make}() must get threadIsBusy()`); }
+    need(/if \(threadBusy\) return false;/.test(fn(src("web/pivot_card.js"), "hasPivotCard")), "web/pivot_card.js: the proof gate must wait while the chat works");
+    const busy = fn(app, "threadIsBusy"); need(/S\.busy\.has\(tid\)/.test(busy) && /S\.thinking\.has\(tid\)/.test(busy) && /\["queued", "starting", "working"\]/.test(busy), `${APP}: threadIsBusy() must cover turns, thinking and bees`);
+    const set = fn(app, "setThreadBusy"); need(/if \(busy \|\| now\) \{\s*clearTimeout\(busyOff\.get\(tid\)\);/.test(set) && /setTimeout\(settle, BUSY_SETTLE_MS\)/.test(set) && /S\.busy\.delete\(tid\);\s*redrawBusy\(tid\);/.test(set) && /if \(!wasBusy && redraw\) redrawBusy\(tid\);/.test(set), `${APP}: setThreadBusy() must settle before idle and redraw`);
+    for (const word of ["add", "delete"]) need(app.split(`S.busy.${word}(`).length === 2 && set.includes(`S.busy.${word}(`), `${APP}: only setThreadBusy() may call S.busy.${word}()`);
+    const sync = fn(app, "syncBusyFrom"); need(/new Set\(\[\.\.\.S\.busy, \.\.\.S\.thinking\.keys\(\)\]\)/.test(sync) && /\(thinkSeen\.get\(tid\) \|\| 0\) <= since\) clearThinking\(tid\)/.test(sync) && /busyFloor = Math\.max\(busyFloor, since\)/.test(sync), `${APP}: a snapshot must end a stuck turn and a stuck thinking indicator, never a newer one`);
+    need(/const since = \+\+busySeq;/.test(fn(app, "loadQueue")) && /if \(isNewestTurnFact\(threadId, since\)\) setThreadBusy\(threadId, r\.busy, \{ since \}\)/.test(fn(app, "loadQueue")) && /const busySince = \+\+busySeq;/.test(fn(app, "refreshState")), `${APP}: an overtaken queue or state answer must not change the busy state`);
+    for (const name of ["stopThread", "regenerateReply"]) need(/clearThinking\(tid\);\s*setThreadBusy\(tid, false, \{ now: true \}\);/.test(fn(app, name)), `${APP}: ${name}() must end the turn at once through setThreadBusy()`);
+    need(/syncBusyFrom\(st\.queenBusy, busySince\)/.test(fn(app, "refreshState")), `${APP}: refreshState() must correct the busy state`);
+    for (const ev of ["queen_busy", "queue"]) { const at = app.indexOf(`on("${ev}", (d)`); need(at > 0 && app.slice(at, app.indexOf("\n  });", at)).includes("setThreadBusy(d.threadId, d.busy)"), `${APP}: the ${ev} event must go through setThreadBusy()`); }
   });
   return out;
 }
