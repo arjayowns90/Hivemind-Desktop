@@ -2,6 +2,12 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.9.3
+
+**Pivot Card Auto-Hide Fix & Codebase Hygiene Pass 2 (Human Readability + Developer Notes)**
+- **Wave 0 Proof Gate card stays out of the way (`web/pivot_card.js`, `web/app.js`):** The Proof Gate card now auto-hides whenever Queen Bee or the active thread is busy thinking/working, stops showing the misleading **Switch Method & Re-Prove** button on `UNVERIFIED` or `MISSING_ASSET` states (reserving it strictly for genuine `METHOD_FAILURE_PIVOT` / `IMPLEMENTATION_FIX` failures), and includes a dismiss `×` button that keeps the card hidden until the gate state actually changes.
+- **Full-codebase readability & developer notations (`server/`, `web/`, `src-tauri/`, `docs/ARCHITECTURE.md`):** Unwrapped packed multi-statement lines across 25 core web and server modules (AST- and token-proven identical code with zero behavior changes), added structured file headers, section banners, and invariant notes across JS, CSS (TOC + 65 banners without unwrapping rules), and Rust (`lib.rs`, `native_browser.rs`, `audio_branding.rs`), and published the 272-line `docs/ARCHITECTURE.md` developer map.
+
 ## v2.9.2
 
 **Codebase Hygiene Pass 1 — Surgical Dirty-Code Cleanup**

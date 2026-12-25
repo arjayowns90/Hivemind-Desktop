@@ -1,6 +1,6 @@
 {
   "name": "hivemind-desktop",
-  "version": "2.9.2",
+  "version": "2.9.3",
   "private": true,
   "description": "Local multi-CLI AI worker hub: auto-discovery, live quota telemetry, cost-aware routing, and a Queen Bee orchestrator served on 127.0.0.1.",
   "type": "module",

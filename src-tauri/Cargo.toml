@@ -1,6 +1,6 @@
 [package]
 name = "hivemind-desktop"
-version = "2.9.2"
+version = "2.9.3"
 description = "Hivemind Desktop - frameless Windows shell for the local multi-CLI AI worker hub"
 edition = "2021"
 publish = false
