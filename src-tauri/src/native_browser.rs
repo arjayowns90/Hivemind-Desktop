@@ -1,5 +1,11 @@
 //! Native built-in Browser: real WebView2 pages docked inside the main window (`Window::add_child`).
 //!
+//! Owns: the page of every Browser tab and popup, its place on screen, downloads, permissions, ad blocking and agent steps.
+//! Does NOT own: tab order, bars and menus (browser_panel.js, browser_tabs.js), saved browser data (browser_store.mjs).
+//! Data flow: UI command -> main window only -> checked arguments -> WebView2 on the UI thread. Page event -> tab id -> UI.
+//! Partners: lib.rs (browser arguments, page picture, window events), audio_branding.rs (whose sound it is), airspace.js.
+//! Rules: GPU-04, GPU-06, GPU-07, GPU-08, GPU-12, BRW-02 to BRW-09, BRW-11, BRW-12, AUD-05, DAT-07.
+//!
 //! v1.3.0: every tab is its own child webview (label `browser-tab-<id>`); only the active one is ever shown. All normal
 //! tabs share one persistent profile folder (`<data dir>/browser-profile-native`), so a sign-in counts in every tab,
 //! survives a restart and never mixes with Hivemind's own storage or the user's everyday browser. Private tabs use
@@ -31,6 +37,7 @@ use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, Url
 
 use crate::{capture_preview_png, data_dir, Shell};
 
+// ==== Names, limits and the scripts that run inside pages ====
 /// Every tab's webview label starts with this; no capability ever names it.
 const TAB_PREFIX: &str = "browser-tab-";
 /// Every controlled popup window label starts with this; no capability ever names it.
@@ -168,6 +175,7 @@ const DANGEROUS_DOWNLOAD_EXTS: &[&str] = &[
     ".jar", ".xlsm", ".docm", ".iso", ".img", ".vhd", ".vhdx", ".appinstaller", ".jnlp",
 ];
 
+// ==== State — what the UI asked for and which pages are open ====
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TrackingLevel {
     #[default]
@@ -267,7 +275,7 @@ impl Default for NativeBrowser {
     }
 }
 
-// ------------------------------------------------------------------------------------------------ pure rules
+// ==== Pure rules — tab names, downloads, shortcuts and addresses ====
 
 /// 1 to 32 of `a-z 0-9 _ -`, or nothing for the default tab.
 fn validate_tab_id(raw: Option<&str>) -> Result<String, String> {
@@ -450,7 +458,7 @@ pub fn is_blocked_subresource_url(raw: &str, hmd_port: u16) -> bool {
     }
 }
 
-// ------------------------------------------------------------------------------------------------ ad blocker (GPU-12)
+// ==== Ad blocker rules — scoped, capped and checked in memory (GPU-12) ====
 
 /// GPU-12: hard cap on scoped `WebResourceRequested` filter patterns (2 per domain). Never a global `*` filter.
 const ADBLOCK_MAX_SCOPED_PATTERNS: usize = 250;
@@ -746,7 +754,7 @@ fn favicon_url(raw: &str, hmd_port: u16) -> Option<String> {
     validate_native_browser_url(raw, hmd_port).ok().filter(|u| matches!(u.scheme(), "http" | "https")).map(|u| u.to_string())
 }
 
-// ------------------------------------------------------------------------------------------------ agent browsing rules
+// ==== Agent rules — tab names, actions, keys and what an approval covers (BRW-04) ====
 
 /// Agent-driven tabs are always named `agent-<suffix>`, so an agent can never steer one of the user's own tabs.
 const AGENT_TAB_PREFIX: &str = "agent-";
@@ -986,6 +994,7 @@ fn agent_step(action: &str, a: &AgentArgs, hmd_port: u16) -> Result<AgentStep, S
     })
 }
 
+// ==== Popups, page place, zoom, and messages sent by a page ====
 #[derive(Debug, PartialEq)]
 enum Popup {
     /// Unsafe address or blocked by popup policy: nothing opens.
@@ -1315,7 +1324,7 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
-// ------------------------------------------------------------------------------------------------ helpers
+// ==== Tab state — which page is open, in front and shown ====
 
 /// Only Hivemind's own page may drive the browser (second lock behind the capability file).
 fn only_host(caller: &Webview) -> Result<(), String> {
@@ -1451,6 +1460,7 @@ fn place(app: &AppHandle, view: &Webview, p: Place) -> Result<(), String> {
     place_rect(app, view, p, true)
 }
 
+// ==== WebView2 objects — reached only on the UI thread that owns them ====
 #[cfg(windows)]
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Deferral, ICoreWebView2DownloadOperation,
@@ -1487,6 +1497,7 @@ fn with_core(view: &Webview, f: impl FnOnce(&ICoreWebView2Controller, &ICoreWebV
     .map_err(|e| e.to_string())
 }
 
+// ==== Security and downloads — address checks, blocked requests and one download handler ====
 /// Apply tracking prevention level on a single `ICoreWebView2` profile.
 #[cfg(windows)]
 unsafe fn apply_tracking_level_core(core: &ICoreWebView2, level: TrackingLevel) {
@@ -1840,6 +1851,7 @@ fn permission_kind_name(kind: webview2_com::Microsoft::Web::WebView2::Win32::COR
     }
 }
 
+// ==== Page calls — history state, DevTools calls, quick picture and the clean user agent (BRW-06) ====
 /// Address + Back / Forward state as a `nav` event.
 #[cfg(windows)]
 fn nav_event(core: &ICoreWebView2) -> Value {
@@ -1854,6 +1866,7 @@ fn nav_event(core: &ICoreWebView2) -> Value {
     json!({ "kind": "nav", "url": url, "canGoBack": back.as_bool(), "canGoForward": fwd.as_bool() })
 }
 
+// Waits for the answer, and the answer arrives on the UI thread. So call it from a worker thread, never from the UI thread.
 /// Call a WebView2 DevTools Protocol method synchronously with timeout and return parsed JSON reply.
 #[cfg(windows)]
 fn call_cdp(view: &Webview, method: &'static str, params_json: String, timeout: Duration) -> Result<Value, String> {
@@ -1962,6 +1975,7 @@ fn apply_clean_user_agent(core: &webview2_com::Microsoft::Web::WebView2::Win32::
     }
 }
 
+// ==== Page events — everything a page reports, marked with its own tab ====
 /// Guard a newly created controlled popup window (`browser-popup-<n>`).
 #[cfg(windows)]
 fn guard_popup_webview(app: &AppHandle, win: &tauri::WebviewWindow, opener_id: &str, port: u16) {
@@ -2241,6 +2255,7 @@ fn watch_page(app: &AppHandle, view: &Webview, id: &str, port: u16, initial_mute
                 }));
                 let _ = core8.add_IsMutedChanged(&muted_h, &mut token);
             }
+            // ==== Page events: site permissions and the right-click menu ====
             // Site permissions hook (`add_PermissionRequested`).
             let (perm_app, perm_id) = (app.clone(), id.clone());
             let perm_h = PermissionRequestedEventHandler::create(Box::new(move |_, args| {
@@ -2418,6 +2433,7 @@ fn watch_page(app: &AppHandle, view: &Webview, id: &str, port: u16, initial_mute
 #[cfg(not(windows))]
 fn watch_page(_app: &AppHandle, _view: &Webview, _id: &str, _port: u16, _initial_muted: bool) {}
 
+// ==== Building a page — one at a time, in the normal or the private session (BRW-02) ====
 /// Build one tab's page (never called on the UI thread: creating a webview there would deadlock).
 fn create(app: &AppHandle, id: &str, url: Url, port: u16, p: Place) -> Result<Webview, String> {
     let window = app.get_window(HOST).ok_or_else(|| "the main window is gone".to_string())?;
@@ -2548,7 +2564,7 @@ fn note_audio_owner(view: &Webview) {
 #[cfg(not(windows))]
 fn note_audio_owner(_view: &Webview) {}
 
-// ------------------------------------------------------------------------------------------------ window upkeep
+// ==== Window upkeep — resize borders, lens zoom, request filters and monitor fullscreen (GPU-06, BRW-11) ====
 
 /// A frameless window is resized through a thin strip window Tauri puts above its webview. A webview added later lands
 /// on top of that strip, so the strip goes back to the top here (otherwise the edge next to the page cannot be dragged).
@@ -2762,6 +2778,7 @@ fn exit_fullscreen_if_tab(app: &AppHandle, tab_id: &str) {
     set_page_fullscreen(app, tab_id, false);
 }
 
+// ==== Window events, and closing every page ====
 /// Keep a fullscreen browser tab locked 1:1 to the monitor when `main` enters/changes fullscreen size.
 pub fn notify_resized(window: &tauri::Window) {
     if window.label() != HOST {
@@ -2856,7 +2873,7 @@ pub fn close_page(app: &AppHandle) {
     }
 }
 
-// ------------------------------------------------------------------------------------------------ commands
+// ==== Commands — open, switch, close, place and drive a tab ====
 
 /// v1.3.31: relay main-pane Left Alt state into the active browser tab so cross-pane wheel zoom prevents scroll on tick 1.
 pub(crate) fn sync_left_alt(app: &AppHandle, down: bool) {
@@ -3262,6 +3279,7 @@ pub fn browser_native_nav(
     }
 }
 
+// ==== Commands — downloads, settings and ad blocker ====
 /// Live control of an active or pending-confirmation WebView2 download (`pause` | `resume` | `cancel` | `approve` | `reject`).
 #[tauri::command]
 pub fn browser_native_download_action(webview: Webview, id: String, action: String) -> Result<(), String> {
@@ -3477,6 +3495,7 @@ pub fn browser_native_adblock_stats(webview: Webview) -> Result<Value, String> {
     }))
 }
 
+// ==== Commands — fill pane, lens, clear data, save, source and picture ====
 /// v2.3 universal Fill-Pane Theater: toggle the in-page `window.__hmdToggleFillPane()` (pure CSS inside the same
 /// WebView2 — no new window, surface or overlay).
 #[tauri::command]
@@ -3706,7 +3725,7 @@ pub async fn browser_native_capture(webview: Webview, tab_id: Option<String>, qu
     .map_err(|e| format!("built-in browser: {e}"))?
 }
 
-// ------------------------------------------------------------------------------------------------ agent browsing
+// ==== Agent browsing — page summary, checks before a step, and the step itself (BRW-08, BRW-09) ====
 
 /// v2.5.3 (BRW-09): true for any background agent tab id (`agent-<suffix>`).
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -3918,6 +3937,7 @@ fn agent_submit_js(mode: &str, sel: Option<&str>) -> String {
     AGENT_SUBMIT_JS.replacen("__MODE__", &js_str(mode), 1).replacen("__SEL__", &sel.map_or_else(|| "null".into(), js_str), 1)
 }
 
+// ==== Agent browsing — read the page in a separate script world, then act ====
 /// `Runtime.evaluate` returning the value; a page exception becomes an error.
 #[cfg(windows)]
 fn agent_eval(view: &Webview, expr: &str, context_id: Option<i64>, timeout: Duration) -> Result<Value, String> {
@@ -4072,6 +4092,7 @@ fn agent_run_step(app: &AppHandle, id: &str, view: &Webview, action: &'static st
         Ok(Some(json!({ "ok": false, "needsApproval": kind, "detail": pre["detail"], "action": action })))
     };
     let needs_approval = |pre: &Value| json!({ "ok": false, "needsApproval": pre["kind"], "detail": pre["detail"], "action": action });
+    // A page can change between the approval and the click, so the target is read again right before the step.
     let preflight = |sel: &str, focus: bool, approved: bool, approved_kind: Option<&str>| -> Result<Value, String> {
         let mut pre = agent_eval_isolated(view, &agent_preflight_js(sel, focus, approved, approved_kind))?;
         if pre["found"].as_bool() != Some(true) {
@@ -4182,6 +4203,7 @@ fn agent_run_step(app: &AppHandle, id: &str, view: &Webview, action: &'static st
     }
 }
 
+// ==== Agent commands ====
 /// Read-only summary of a tab's page for an agent (text, links, interactive elements with stable refs) plus a
 /// best-effort JPEG. Private tabs are refused.
 #[tauri::command]
@@ -4278,7 +4300,7 @@ pub fn browser_native_close(webview: Webview) -> Result<(), String> {
     Ok(())
 }
 
-// ------------------------------------------------------------------------------------------------ unit tests
+// ==== Unit tests ====
 
 #[cfg(test)]
 mod tests {

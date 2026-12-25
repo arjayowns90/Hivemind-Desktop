@@ -1,5 +1,11 @@
 //! Hivemind Desktop - frameless Tauri 2 shell around the local Node server.
 //!
+//! Owns: start-up and exit, every app window and its remembered place, the tray, native pickers and toasts, the child server.
+//! Does NOT own: Browser pages (native_browser.rs), mixer names (audio_branding.rs), any feature (server/ and web/).
+//! Data flow: run -> setup -> boot thread -> server -> update check -> cloaked main window -> reveal. UI -> command -> Win32.
+//! Partners: boot_progress.rs (steps of the bar), handoff.rs (old to new version), centered_resize.rs, splash.js, reveal.js, app.js.
+//! Rules: GPU-00 to GPU-05, STU-01, STU-02, STU-04, SET-01, SET-02, SET-04, DAT-02, BG-04, MNU-01.
+//!
 //! Boot sequence (background thread, the transparent splash stays responsive meanwhile):
 //!  1. generate a random 32-byte (64 hex chars) per-launch access token;
 //!  2. find node.exe + the sibling / bundled `server/index.mjs`, pick port 4789 (or a free fallback port);
@@ -76,6 +82,7 @@ const WAIT_SLICE: Duration = Duration::from_millis(200);
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+// ==== Shared state — what the splash shows and what the shell remembers ====
 /// What the splash shows; polled by splash.js through the `splash_status` command.
 #[derive(Clone, Serialize, Default)]
 struct SplashStatus {
@@ -149,7 +156,7 @@ impl Shell {
     }
 }
 
-// ------------------------------------------------------------------------------------------------ commands
+// ==== Commands — status, window buttons, tray state and start with Windows ====
 
 #[tauri::command]
 fn splash_status(shell: tauri::State<'_, Shell>) -> SplashStatus {
@@ -305,6 +312,7 @@ fn win_get_start_with_windows() -> bool {
     autostart::get()
 }
 
+// ==== Browser arguments — one set for every window and tab (GPU-04, SET-01, SET-02) ====
 const DARK_WINDOW_BG: tauri::window::Color = tauri::window::Color(13, 15, 19, 255);
 /// Default WebView2 switches (clean wry defaults + full hardware GPU acceleration).
 pub(crate) const WEBVIEW_ARGS: &str =
@@ -324,12 +332,14 @@ fn hardware_acceleration_in(dir: Option<PathBuf>) -> bool {
         .unwrap_or(true)
 }
 
+// WebView2 refuses a second set of arguments for a data folder that is in use, so no window makes up its own list.
 /// Process-wide WebView2 args (cached once on first call so splash, main, reveal, popouts, and browser tabs always match).
 pub(crate) fn webview_args() -> &'static str {
     static CACHED: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
     CACHED.get_or_init(|| if initial_hardware_acceleration() { WEBVIEW_ARGS } else { WEBVIEW_ARGS_NO_GPU })
 }
 
+// ==== Commands — window effect, toast and the native pickers ====
 /// Window backdrop: "none" | "mica" | "acrylic" (DWMWA_SYSTEMBACKDROP_TYPE, Windows 11 22H2+). Ok(false) when the
 /// OS does not support it (Windows 10 / older builds) - never an error for a valid effect name.
 #[tauri::command]
@@ -669,6 +679,7 @@ fn pick_image_or_folder_native(_owner: isize, title: &str) -> Result<Option<Pick
     Ok(unix_dialogs::pick_folder("Or choose a folder instead")?.map(|path| PickedMedia { kind: "folder", path }))
 }
 
+// ==== Pickers outside Windows — macOS and Linux ====
 /// v2.0.0 Beta.2: text that is safe inside an AppleScript "..." literal: no quote, no backslash, no control char
 /// (so a title can never close the literal and inject script), max 80 chars.
 #[cfg_attr(windows, allow(dead_code))]
@@ -848,6 +859,7 @@ mod unix_dialogs {
     }
 }
 
+// ==== Pop-out windows, quit and the Left Alt key ====
 /// Pop-out panel ids: short lowercase identifiers only (they become part of a window label and a URL).
 fn valid_panel_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
@@ -933,7 +945,7 @@ pub(crate) fn left_alt_only_held() -> bool {
     false
 }
 
-// ------------------------------------------------------------------------------------------------ helpers
+// ==== Server start — token for this launch, server files and Node, a free port, and the health check ====
 
 /// 32 random bytes from the OS CSPRNG as 64 lowercase hex chars.
 fn random_token() -> String {
@@ -1058,6 +1070,7 @@ fn health_ok(port: u16) -> bool {
     body.starts_with("HTTP/1.1 200") && body.contains("\"ok\":true") && body.contains("\"name\":\"hivemind-desktop\"")
 }
 
+// ==== Update status — the small HTTP reader of the splash ====
 /// GET /api/updates/boot-status over plain loopback TCP (v1.3.15 Discord-style splash update gate).
 #[derive(Debug, Clone, Deserialize)]
 struct BootUpdateResp {
@@ -1161,6 +1174,7 @@ fn splash_update_step(resp: &BootUpdateResp) -> (String, BootStep, f32) {
     }
 }
 
+// ==== Server process — started hidden, flushed, then ended with its whole tree (STU-01, DAT-02) ====
 fn log_path() -> PathBuf {
     if let Some(dir) = data_dir() {
         let _ = std::fs::create_dir_all(&dir);
@@ -1264,6 +1278,7 @@ fn kill_backend(app: &AppHandle) {
     let _ = child.wait();
 }
 
+// ==== Our own address — microphone and navigation stay inside it ====
 /// Grant microphone access (GPT Realtime Voice / local speech) to the local server origin only.
 #[cfg(windows)]
 fn grant_local_microphone(win: &WebviewWindow, port: u16) {
@@ -1321,7 +1336,7 @@ fn is_app_url(url: &tauri::Url, port: u16) -> bool {
     }
 }
 
-// ------------------------------------------------------------------------------------------------ data dir / settings
+// ==== Data folder and start-up settings ====
 
 /// Same folder the Node server uses: HIVEMIND_DESKTOP_DATA_DIR, else %APPDATA%\HivemindDesktop.
 fn data_dir() -> Option<PathBuf> {
@@ -1391,7 +1406,7 @@ fn close_to_tray_active(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
-// ------------------------------------------------------------------------------------------------ tray
+// ==== Taskbar presence and window guards ====
 
 /// v1.2.15 taskbar / Alt+Tab presence: Windows 10 Explorer sometimes drops a window that was shown while DWM-cloaked
 /// from the taskbar and the Alt+Tab switcher. Re-assert it on every uncloak / tray restore / single-instance restore:
@@ -1570,6 +1585,7 @@ fn ensure_taskbar_presence(main: &tauri::Window) {
     }
 }
 
+// ==== Tray — show, hide and the menu (SET-04) ====
 fn show_main(app: &AppHandle) {
     if let Some(main) = app.get_window("main") {
         let _ = main.show();
@@ -1622,6 +1638,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+// ==== Tray sparks — drawn once, moving only while bees work ====
 /// v1.2.24: blend a single RGBA pixel with additive electric light (clamped 0..255).
 /// v1.2.26 audit R4: the pixel index is computed in usize (u32 `y * w * 4` overflowed - a debug-build panic - for icons
 /// over ~32k px) and the colour is one [r, g, b] value (clippy: too_many_arguments).
@@ -1832,7 +1849,7 @@ fn spawn_tray_spark_loop(app: AppHandle) {
     });
 }
 
-// ------------------------------------------------------------------------------------------------ window state
+// ==== Window state — remembered places, checked against the connected monitors ====
 
 const WINDOW_STATE_FILE: &str = "window_state.json";
 /// A restored window must overlap a connected monitor by at least this much (physical px).
@@ -1956,7 +1973,7 @@ fn restore_window_state(app: &AppHandle, win: &WebviewWindow, min_w: f64, min_h:
     }
 }
 
-// ------------------------------------------------------------------------------------------------ start with Windows
+// ==== Start with Windows ====
 
 #[cfg(windows)]
 mod autostart {
@@ -2039,7 +2056,7 @@ mod autostart {
     }
 }
 
-// ------------------------------------------------------------------------------------------------ backdrop + toast
+// ==== Backdrop and toast ====
 
 /// DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE); false when unsupported (Windows 10 / pre-22H2) or on error.
 #[cfg(windows)]
@@ -2117,7 +2134,7 @@ fn show_toast(_aumid: &str, _title: &str, _body: &str) -> bool {
     false
 }
 
-// ------------------------------------------------------------------------------------------------ v1.2.9 jigsaw reveal
+// ==== Reveal — cloak, picture of the window, honeycomb window, splash placement ====
 
 /// Opt-in diagnostics (HIVEMIND_REVEAL_TRACE=1): one line per reveal step appended to `<data dir>/reveal_trace.log`.
 /// Text only - the captured frame itself never touches the disk.
@@ -2338,12 +2355,14 @@ fn fit_splash_to_monitor(splash: &WebviewWindow) {
     }
 }
 
+// ==== Reveal — start it, and end it exactly once ====
 /// Uncloak `main` (exactly once), let DWM present it, then destroy the reveal window. Safe from any thread / path.
 fn finish_reveal(app: &AppHandle) {
     let shell = app.state::<Shell>();
     if let Ok(mut g) = shell.reveal_frame.lock() {
         *g = None; // never keep the captured pixels around
     }
+    // Several paths may end the reveal: its own page, the safety limit or an error. Only the first one gets past this line.
     if shell.revealed.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -2380,7 +2399,7 @@ fn start_jigsaw(app: &AppHandle, main: &tauri::Window) -> bool {
     spawn_reveal(app, main).is_some()
 }
 
-// ------------------------------------------------------------------------------------------------ boot
+// ==== Boot — errors, the splash, quiet test copies and the server start ====
 
 fn fail(app: &AppHandle, msg: String) {
     if let Some(shell) = app.try_state::<Shell>() {
@@ -2525,6 +2544,7 @@ fn start_backend(app: &AppHandle, node: &Path, entry: &Path, step: BootStep, pat
     }
 }
 
+// ==== Update check and seamless hand-over (STU-02) ====
 /// Result of the splash update gate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Gate {
@@ -2749,6 +2769,7 @@ fn close_splash_and_exit(app: &AppHandle, ready: bool) {
     app.exit(0);
 }
 
+// ==== The boot thread — from launch to the revealed window (STU-04) ====
 fn boot(app: AppHandle) {
     let shell = app.state::<Shell>();
     let bg_test = test_background_mode();
@@ -2900,6 +2921,7 @@ fn boot(app: AppHandle) {
     let _ = main.set_focus();
 }
 
+// ==== Single instance — one app per data folder ====
 /// Name of the per-session mutex that marks a running instance.
 const SINGLE_INSTANCE_MUTEX: &str = r"Local\HivemindDesktopSingleInstance";
 
@@ -3119,6 +3141,7 @@ fn surface_running_instance() {
 #[cfg(not(windows))]
 fn surface_running_instance() {}
 
+// ==== Entry — identity, commands, window events and exit ====
 /// v1.3.21 taskbar click minimize / restore: the explicit Windows AppUserModelID of this process. It MUST equal the
 /// bundle `identifier` that the installer stamps on the Start-menu / desktop / pinned shortcuts (Tauri NSIS
 /// `SetLnkAppUserModelId`) and that toasts use. Without it, a launch that does not go through a shortcut (autostart Run
@@ -3294,6 +3317,7 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Hivemind Desktop");
 
+    // Exit order matters: the flag first, so a boot still running cannot leave a server behind, then the server, then the pages.
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
             handle.state::<Shell>().exiting.store(true, Ordering::SeqCst);
@@ -3316,7 +3340,7 @@ pub fn run() {
     });
 }
 
-// ------------------------------------------------------------------------------------------------ unit tests (pure helpers)
+// ==== Unit tests — pure helpers ====
 
 #[cfg(test)]
 mod tests {

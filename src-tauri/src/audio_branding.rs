@@ -1,5 +1,11 @@
 //! Windows Volume Mixer / EarTrumpet branding (v1.2.11; event-driven since v1.3.26; split main/Browser v2.1.6).
 //!
+//! Owns: the names, icon and grouping of our own sound sessions, and the two silent sessions that keep both sliders listed.
+//! Does NOT own: playing or pausing anything (AUD-05), and never a session of another program.
+//! Data flow: Core Audio event -> message to the worker -> process tree check -> name, icon and group, written only when wrong.
+//! Partners: lib.rs (start and stop), native_browser.rs (reports the process that runs the Browser pages).
+//! Rules: AUD-01, AUD-02, AUD-03, AUD-04, AUD-07, AUD-08.
+//!
 //! WebView2 plays page audio from its own `msedgewebview2.exe --utility-sub-type=audio.mojom.AudioService` child
 //! process, started lazily (on the first sound) once per WebView2 ENVIRONMENT. Hivemind runs two environments:
 //! the app UI (`main`, popouts; default data folder) and the native Browser tabs (`browser-profile-native`). Each has
@@ -40,6 +46,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+// ==== Names and groups — the two sliders ====
 /// The label the main app's audio sessions show in the Windows Volume Mixer.
 pub(crate) const AUDIO_SESSION_NAME: &str = "Hivemind Desktop";
 /// The label the native Browser tabs' audio sessions show in the Windows Volume Mixer.
@@ -72,6 +79,7 @@ impl SessionKind {
     }
 }
 
+// ==== Mixer icon — a real file, written once (AUD-07) ====
 /// The Hivemind app icon, embedded so the mixer can be handed a real standalone `.ico` file (v2.4.1).
 pub(crate) const MIXER_ICON: &[u8] = include_bytes!("../icons/icon.ico");
 /// File name of the standalone mixer icon written into the data folder.
@@ -122,6 +130,7 @@ pub(crate) fn mixer_icon_path(data_dir: Option<&std::path::Path>, exe: &std::pat
         .unwrap_or_else(|| icon_path_for(exe))
 }
 
+// ==== Silent anchors — when to open them again (AUD-08) ====
 /// The two permanent, silent Volume Mixer anchor sessions (one per slider) and their session GUIDs. Reusing the
 /// slider's grouping GUID as the anchor's session GUID keeps both anchors distinct within our process.
 pub(crate) const ANCHOR_KINDS: [SessionKind; 2] = [SessionKind::Main, SessionKind::Browser];
@@ -211,6 +220,7 @@ impl AnchorRecovery {
     }
 }
 
+// ==== Whose session is it — process tree and slider (AUD-03) ====
 /// One row of a process snapshot. `created` is the process creation time (FILETIME ticks); 0 = unknown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ProcEntry {
@@ -292,6 +302,7 @@ pub(crate) fn brand_plan(kind: SessionKind, current_name: &str, current_icon: &s
     }
 }
 
+// ==== Public calls — they do nothing outside Windows ====
 #[cfg(windows)]
 pub(crate) use imp::{note_browser_process, start, stop};
 
@@ -324,6 +335,7 @@ mod imp {
     };
     use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
+    // ==== Messages and Core Audio callbacks — callbacks only post (AUD-02) ====
     /// A session interface handed from an audiosrv callback thread to the worker. SAFETY: both threads are in the
     /// process MTA (the worker calls `CoInitializeEx(COINIT_MULTITHREADED)`, and Core Audio delivers callbacks
     /// on MTA RPC threads), so the interface pointer is valid on either thread without marshaling.
@@ -431,6 +443,7 @@ mod imp {
         }
     }
 
+    // ==== Strings, process times and the process tree ====
     fn take(p: PWSTR) -> String {
         if p.is_null() {
             return String::new();
@@ -511,6 +524,7 @@ mod imp {
         (tree, rows)
     }
 
+    // ==== The brander — endpoints, watches, anchors and the writing itself ====
     /// Worker-thread state. Dropping it unregisters every callback before the COM pointers are released.
     struct Brander {
         tx: Sender<Msg>,
@@ -769,6 +783,7 @@ mod imp {
         }
     }
 
+    // ==== Worker thread — loop, tear-down, start and stop ====
     fn run(rx: Receiver<Msg>, tx: Sender<Msg>, icon_path: String) {
         // Core Audio only delivers session notifications to an MTA client (RegisterSessionNotification remarks).
         // SAFETY: balanced below; CoUninitialize runs only when this call succeeded.
@@ -1091,6 +1106,7 @@ mod imp {
     }
 }
 
+// ==== Unit tests — pure rules ====
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -45,39 +45,52 @@ The server never needs the shell: `npm start` runs it alone, and the tests start
 | `tests/` | Test suites, and `tests/guards/` for the design-rule guards |
 | `models.json` | The shipped model catalog |
 
-### Key files: shell
+### Key files: shell (`src-tauri/src/`)
 
 | File | Job |
 |---|---|
-| `src-tauri/src/lib.rs` | Boot order, windows, tray, starting and stopping the server |
-| `src-tauri/src/native_browser.rs` | Built-in Browser tabs, docked inside the main window (BRW-03) |
-| `src-tauri/src/handoff.rs`, `boot_progress.rs` | Update hand-over from old to new version, honest splash progress |
+| `lib.rs` | Boot order, windows, tray, pickers, starting and stopping the server |
+| `native_browser.rs` | Built-in Browser pages, docked inside the main window: tabs, downloads, ad blocking, agent steps (BRW-03) |
+| `audio_branding.rs` | Our names and icon in the Windows Volume Mixer, driven by events (AUD-01, AUD-07) |
+| `handoff.rs`, `boot_progress.rs` | Update hand-over from old to new version, honest splash progress |
+| `centered_resize.rs` | Shift + drag: resizing the window around its centre |
+| `page_dock_init.js`, `page_state_init.js`, `overlay_menu_init.js`, `fill_pane_init.js` | Small scripts that run inside Browser pages (BRW-12) |
 
-### Key files: server
+### Key files: server (`server/`)
 
-| File | Job |
-|---|---|
-| `index.mjs` | HTTP server, event stream, and the place where all services are created and joined |
-| `v2_routes.mjs` | Every `/api/v2/…` route (Studio, workflows, plugins, backup and more) |
-| `orchestrator.mjs` | One chat turn from start to end: Queen Bee, worker bees, review |
-| `router.mjs` | Which AI seat gets a task: Model Controls order, quota, SAVE locks (WRK-13) |
-| `runners.mjs`, `subprocess.mjs`, `run_watch.mjs` | Starting AI tools hidden, reading their output, watchdogs (BG-02, WRK-24) |
-| `git_worktrees.mjs` | A separate working copy per writing bee, merge and safe removal (WRK-10, WRK-11) |
-| `studio.mjs`, `studio_store.mjs`, `studio_services.mjs` | Hive Studio jobs, their storage and their wiring |
-| `methods.mjs`, `production_gate.mjs`, `proof_capture.mjs`, `visual_critic.mjs` | Production contract, gate, proof pictures, independent review |
-| `state_store.mjs`, `db_store.mjs`, `backup_sync.mjs` | App state, SQLite storage, encrypted backups |
-| `design_rules.mjs` | Reads DESIGN_RULES.md and hands matching rules to coding bees (WRK-02) |
+| Area | Files | Job |
+|---|---|---|
+| Entry | `index.mjs`, `v2_routes.mjs` | HTTP server, event stream and wiring of all services; every `/api/v2/…` route |
+| Chat turn | `orchestrator.mjs`, `wave_planner.mjs`, `chat_protocol.mjs` | One turn from start to end: Queen Bee, worker bees, review |
+| Choosing a model | `router.mjs`, `specialties.mjs`, `telemetry.mjs`, `cli_models.mjs` | Model Controls order, quota, SAVE locks, live model lists (WRK-13, MOD-01) |
+| Running AI tools | `runners.mjs`, `subprocess.mjs`, `run_watch.mjs`, `cli_lock.mjs` | Hidden processes, output parsing, watchdogs (BG-02, WRK-24) |
+| Files and Git | `git_worktrees.mjs`, `checkpoints.mjs`, `scoped_snapshots.mjs`, `git_ops.mjs` | A working copy per writing bee, undo, snapshots, commit and push (WRK-10, WRK-11) |
+| Hive Studio | `studio.mjs`, `studio_store.mjs`, `studio_ownership.mjs`, `council.mjs` | Department jobs, their storage, who owns which file, the plan council |
+| Long jobs | `hill_climb.mjs`, `cycle_engine.mjs`, `hill_verify.mjs` | Honey Climb and Ever-Buzz: rules, limits, measuring (HIL-01, PST-01) |
+| Proof | `methods.mjs`, `method_architect.mjs`, `production_gate.mjs`, `proof_capture.mjs`, `visual_critic.mjs` | Production contract, gate, proof pictures, independent review |
+| New and older projects | `project_wizard.mjs`, `methods_upgrade.mjs` | Guided Project Creator; adding a contract to an existing project |
+| Storage | `state_store.mjs`, `db_store.mjs`, `backup_sync.mjs`, `storage_hygiene.mjs` | App state, SQLite, encrypted backups, clean-up |
+| Chats from other tools | `chat_import.mjs`, `live_sync.mjs` | Reading their logs, never writing to them (V2M-07) |
+| Skills and plugins | `extensions.mjs`, `cli_plugins.mjs`, `plugins.mjs` | Skills, rules and MCP servers; plugins of the CLIs; our own sandboxed plugins |
+| Agent browsing | `agent_browser.mjs`, `browser_approvals.mjs`, `browser_store.mjs` | What a bee may do in the Browser, and the saved browser data |
+| Voice | `voice.mjs`, `sherpa_host.mjs`, `edge_tts.mjs`, `voice_models.mjs` | Speech engines, their models and short-lived voice keys |
+| Outside this PC | `updater.mjs`, `remote_gateway.mjs`, `peer_collab.mjs` | Update check, paired phone, shared project. The last two are off by default |
+| Design rules | `design_rules.mjs` | Reads DESIGN_RULES.md and hands matching rules to coding bees (WRK-02) |
 
-### Key files: user interface
+### Key files: user interface (`web/`)
 
-| File | Job |
-|---|---|
-| `app.js` | Start-up, shared state, chat rendering, `modal()`, live events |
-| `api.js` | Requests, token, HTML escaping |
-| `flex_dock.js` / `flex_tree.js` | Dockable panels: drawing / pure layout model |
-| `browser_panel.js`, `airspace.js`, `native_view.js` | Browser panel, and when the native page must step aside for our own UI |
-| `studio_hive_view.js`, `studio_setup.js`, `hill_card.js`, `pivot_card.js` | Studio tab, setup dialog, job cards, proof card |
-| `reveal_gate.js`, `reveal.js`, `splash.js` | Launch animation and its ready check |
+| Area | Files | Job |
+|---|---|---|
+| Entry | `app.js`, `api.js`, `state_refresh.js` | Start-up, shared state, chat rendering, live events; requests and HTML escaping |
+| Layout | `flex_dock.js`, `flex_tree.js`, `auto_hide.js`, `dock_density.js` | Dockable panels: drawing, pure layout model, tucked edges, room for content |
+| Chat | `render_utils.js`, `rich_chat.js`, `composer_memory.js`, `side_preview.js` | Text to HTML, folds and cards, unsent drafts, the preview drawer |
+| Browser | `browser_panel.js`, `browser_tabs.js`, `airspace.js`, `native_view.js` | The panel, the pure tab rules, and when the native page must step aside for our own UI |
+| Studio | `studio_hive_view.js`, `studio_setup.js`, `studio_council_view.js`, `hill_card.js`, `pivot_card.js` | Hive map and rooms, setup dialog, council, job cards, proof card |
+| Project creator | `project_wizard.js`, `method_step.js` | The dialog, and its step where a production method is approved |
+| Settings | `settings_modal.js`, `v2_options_panel.js`, `extensions_panel.js`, `plugins_store.js` | The dialog and its pages |
+| Voice and AI Head | `voice.js`, `voice_engines.js`, `voice_level.js`, `honeycomb_head.js` | Talking, listening, the 3D head that moves with the voice |
+| Launch | `splash.js`, `reveal_gate.js`, `reveal.js` | Launch animation and its ready check |
+| Styles | `styles.css` | One file for all looks, with a table of contents at the top |
 
 **House style:** most UI modules split into pure functions that return HTML text (easy to test in Node) and one
 `create…()` controller that holds state, draws and listens. `studio_setup.js` is a good example to read first.
@@ -137,7 +150,28 @@ A project with a **production contract** must prove its hard parts before work m
 The two seals answer different questions. The **Wax Seal** says "it builds". The **proof seal** says "the hard part really
 works". Merging working code never opens the gate (MTH-08). A project without a contract skips all of this.
 
-## 4. Start-up and reveal
+## 4. Other data flows
+
+| Flow | Path |
+|---|---|
+| A change reaches the screen | service → `state_store.mjs` saves the changed rows → live event → `app.js` → the panel redraws |
+| A setting is saved | `settings_modal.js` draft → settings route → `state_store.mjs` checks it → event → the look is applied |
+| You open a web page | `browser_panel.js` → native command → `native_browser.rs` checks the address → page. Page events come back with their tab |
+| A bee uses the Browser | bee's tool → `agent_browser.mjs` checks token and approval → `app.js` → a background tab (BRW-04, BRW-07, BRW-08) |
+| You talk to the Queen | `voice.js` → speech engine → text in the owning chat → reply → sentence by sentence to the speaker (CTX-01, AUD-09) |
+| An old chat is imported | log of another CLI → `chat_import.mjs` → messages in one thread. `live_sync.mjs` adds only new turns |
+| A new project is made | `project_wizard.js` → questions and pictures → method approved → `project_wizard.mjs` writes a new folder (DAT-11) |
+| A Honey Climb runs | locked goal → your Arm click → attempt → the server measures → keep only a real gain (HIL-01, HIL-02) |
+| A skill reaches a bee | folders of all CLIs → `extensions.mjs` → short list in the prompt, honest per CLI (PLG-03) |
+| An update is installed | `updater.mjs` finds it → signature check → silent installer → `handoff.rs` → new version (STU-02) |
+
+Three habits repeat everywhere:
+
+- **The server decides, the UI shows.** Quota, approvals, gates and verdicts are computed in `server/`. A button only asks.
+- **Late answers are dropped.** Whoever waits for an answer compares an id or a counter before using it (CTX-01, DAT-08).
+- **Other tools stay untouched.** Their chat logs are only ever read. Copying a skill or a setting to another tool needs your click.
+
+## 5. Start-up and reveal
 
 1. The splash appears, the shell starts the server and checks for an update (STU-02).
 2. The main window is created hidden and loads the UI from the local server.
@@ -148,7 +182,7 @@ works". Merging working code never opens the gate (MTH-08). A project without a 
 
 On exit the shell asks the server to save, waits a limited time, and only then ends it (DAT-02).
 
-## 5. Graphics safety: read this before any UI work
+## 6. Graphics safety: read this before any UI work
 
 The app has one drawing pipeline. Flicker and black screens came from asking Windows to stack a second surface over a live
 page. So:
@@ -163,13 +197,43 @@ page. So:
 
 GPU-00 is a checklist to answer **before** writing code. If the answer is "a second surface", stop and redesign.
 
-## 6. Where data lives
+## 7. Where data lives
 
 Everything is stored on this PC under `%APPDATA%\HivemindDesktop`. The main database is `hivemind.db` (SQLite); proof
 pictures, attachments and Browser data have their own files and folders there. A new persistent store must be registered for
 backup (DAT-03). A normal save writes only what changed (DAT-06).
 
-## 7. Checks and tests
+## 8. Rule IDs: which family protects what
+
+Every binding rule in [DESIGN_RULES.md](DESIGN_RULES.md) has an ID. Code and commits name the ID instead of repeating the rule.
+
+| Family | Protects | Mostly lives in |
+|---|---|---|
+| `GPU` | One drawing surface, same browser arguments, no layer tricks | `src-tauri/`, `web/styles.css` |
+| `MNU` | Menus, dialogs, docking, hidden scrollbars | `web/` |
+| `BRW` | Browser tabs, private tabs, agent browsing | `native_browser.rs`, `browser_panel.js`, `agent_browser.mjs` |
+| `AUD` | Volume Mixer names, one sound at a time, voice output | `audio_branding.rs`, `voice.js`, `audio_focus.js` |
+| `STU`, `SET` | Start-up, installers, defaults of settings | `lib.rs`, `state_store.mjs` |
+| `BG` | No console window ever pops up | `subprocess.mjs`, `lib.rs` |
+| `MOD`, `PLG` | Model lists, plugins and skills | `cli_models.mjs`, `cli_plugins.mjs`, `extensions.mjs` |
+| `WRK` | Bees: prompts, worktrees, routing, watchdogs | `orchestrator.mjs`, `runners.mjs`, `router.mjs` |
+| `HST` | Hive Studio jobs and departments | `studio.mjs` |
+| `MTH` | Production contract, proof and gate | `methods.mjs`, `production_gate.mjs` |
+| `HIL`, `PST` | Honey Climb and Ever-Buzz | `hill_climb.mjs`, `cycle_engine.mjs` |
+| `DAT`, `CTX` | Saved data, backups, privacy; words stay with their own chat | `state_store.mjs`, `app.js` |
+| `RMT`, `V2M` | Paired phone, shared projects, safe upgrades | `remote_gateway.mjs`, `v2_routes.mjs` |
+
+## 9. How to read a source file
+
+The large files share one layout, so you can find your place quickly:
+
+1. **Header:** what the file *owns*, what it does *not* own and who does, its data flow, its partners and its rule IDs.
+2. **Banners:** a comment line with four equals signs on both sides starts each section. Search for them to get an outline.
+3. **Short notes** where the order of two lines matters or a check looks odd. They say *why*, not what.
+
+A few long lines are left on purpose: a test or guard looks for that exact text. Change such a line only together with its test.
+
+## 10. Checks and tests
 
 | Command | What it proves | When |
 |---|---|---|
@@ -188,13 +252,21 @@ Three things to know:
 
 Fixing a bug that could return? Add or extend a rule in DESIGN_RULES.md and its check in `tests/guards/` (WRK-04, WRK-05).
 
-## 8. Where do I start?
+## 11. Where do I start?
 
 | Task | Open first |
 |---|---|
-| Change how a chat turn runs | `server/orchestrator.mjs` → `handleMessage()` |
+| Change how a chat turn runs | `server/orchestrator.mjs` |
 | Change which model gets a task | `server/router.mjs`, `server/specialties.mjs` |
 | Add an API route | `server/v2_routes.mjs` |
+| Add a setting | `server/state_store.mjs` (default and check), then `web/settings_modal.js` |
 | Change how proof pictures work | `server/proof_capture.mjs`, then MTH-06 |
+| Change what a bee may do in the Browser | `server/agent_browser.mjs`, then BRW-04 and BRW-08 |
+| Support chats of another CLI | `server/chat_import.mjs` |
 | Change windows, tray or start-up | `src-tauri/src/lib.rs`, then the GPU and STU rules |
 | Add a panel | `web/flex_tree.js` (panel list), then `web/app.js` |
+| Change a look | `web/styles.css`: find the section in its table of contents, then GPU-09 and MNU-08 |
+
+**Your first hour:** run `npm start` and open the address it prints, read sections 1 to 4 of this page, then follow one chat
+message from `web/app.js` to `server/orchestrator.mjs` with the banners as your guide. Before your first edit, read
+[DESIGN_RULES.md](DESIGN_RULES.md) for the area you touch and run the guards once, so you know what a clean result looks like.
