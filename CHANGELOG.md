@@ -2,6 +2,18 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.10.0
+
+**Self-Aware Queen, 1-Click Chat Control of Settings & Proof Budgets, and All-Subscriptions Live Quota & Plan-Upgrade Refresh**
+- **Self-Aware Queen Bee (`server/app_actions.mjs`, `ACT-01..05`):** Queen Bee now carries a compact, auto-generated map of Hivemind Desktop's own settings, routing controls, toggles, and caps (with zero extra bytes on unrelated warm turns, `CTX-03` meter parity, and secrets shown strictly as `set` / `not set`).
+- **1-click chat action cards (`web/app_action_card.js`, `POST /api/app-actions/respond`):** Ask Queen Bee to change supported settings (appearance, routing, `SAVE` on/off, protocol, safety, Studio toggles, worktrees, or Wave 0 proof budgets) and she renders a server-authored `before → after` confirm card directly in chat. Nothing changes until you click **Apply** (desktop-only, memory-bound single-use claims, stale-value `409` protection, 30-minute/restart expiry, conflict-safe **Undo**). Risky or machine-only controls (API keys, sign-ins, CLI paths, local endpoints, backup restore, deletes, updates, hardware acceleration, voice folder, contract approval, Arm, Ever-Buzz) open their real panel instead. Direct-model pinned threads show an **Ask Queen Bee** chip on matching requests without changing your thread pin.
+- **In-place Wave 0 proof budget raise (`server/production_gate.mjs`, `web/pivot_card.js`):** Raise a pillar's Wave 0 proof limits right from chat up to `PROOF_LIMITS` (24 launches / 24 art files) without creating a new contract revision — keeping used counts, passing gates, and approvals intact and displaying `(raised by you)` clearly in chat and Studio.
+- **All-Subscriptions Live Quota & Plan-Upgrade Refresh (`TEL-01`, `PST-01`):**
+  - Unified duration-based Codex window classification (`classifyCodexWindows`) across OAuth, session rollouts, and overrides so single-window 7-day ChatGPT Pro / Pro Lite plans land cleanly in weekly instead of 5h without resurrecting stale cached bars.
+  - Per-window live authority floors (`weeklyLiveAt` / `fiveHLiveAt`) let fresh live readings (`codex-oauth`, `claude-oauth`, `agy`) drop bars immediately after any plan upgrade across all 5 subscription seats while keeping stale-file protection intact.
+  - Approved `PST-01` updates allow weekly-only Codex Pro autonomous runs (under the existing 10% weekly cap, zero fake 0% 5h) and count same-reset live dips as `0` spend (never refunding).
+  - Automatic polling and **Refresh Quotas** now refresh live plan tier labels (`ChatGPT Pro Lite` added, active Claude credentials file matched, single `agy` spawn on Refresh) and show a quiet sign-in expiry hint without ever writing CLI credentials.
+
 ## v2.9.3
 
 **Pivot Card Auto-Hide Fix & Codebase Hygiene Pass 2 (Human Readability + Developer Notes)**
