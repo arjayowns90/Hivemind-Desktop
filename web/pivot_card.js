@@ -87,6 +87,9 @@ const mergeable = (view) => ["passed", "unverified"].includes(view.waxSeal?.stat
 /** Stable key for the current gate state so dismissing a non-urgent card stays dismissed until the gate actually changes. */
 const pivotStateKey = (view, p) => `${view?.contract?.revision ?? 0}|${view?.gate?.stale ? 1 : 0}|${p?.id || ""}|${p?.verdict || ""}|${p?.awaitingApproval ? 1 : 0}|${p?.reviewRequired ? 1 : 0}|${p?.message || ""}|${view?.job?.id || ""}|${view?.job?.status || ""}`;
 
+/** "Proof budget: 24 (raised by you)": only when the user changed the contract's own limit. */
+export const budgetPillHtml = (p) => (p?.budget?.raisedByUser === true ? `<span class="hs-chip warn" title="${esc(`${p.budget.launches} of ${p.budget.maxLaunches} launches and ${p.budget.newAssets} of ${p.budget.maxNewAssets} new art files used`)}">Proof budget: ${esc(p.budget.maxLaunches)} (raised by you)</span>` : "");
+
 /** The whole card, or "" when there is nothing to show. */
 export function pivotCardHtml({ view = null, threadId = null, job = null, threadBusy = false, busy = null, error = "", urlOf = (u) => u, dismissedKey = null } = {}) {
   if (!hasPivotCard(view, { threadId, job, threadBusy })) return "";
@@ -113,7 +116,7 @@ export function pivotCardHtml({ view = null, threadId = null, job = null, thread
   // the way on for a part nobody can prove here (no capture for this kind of project, no reviewer); an edited or undecided contract has to be settled first
   const goOn = p.awaitingApproval || view.gate.stale || view.contract.resolved !== true ? "" : `<button type="button" class="btn sm" data-pv-continue${dis}>${busy === "continue" ? "Going on…" : "Continue Without Proof"}</button>`;
   return `<div class="msg hs-card-row"><section class="hs-card pv-card" role="group" aria-label="Wave 0 proof gate" data-pv-pillar="${esc(p.id)}">`
-    + `<header><b>Wave 0 Proof Gate — ${esc(title(view, p))}</b><span class="pv-pills">${wax && wax.status !== "idle" ? `<span class="hs-chip ${waxCls}">Wax Seal: ${esc(waxSealText(wax))}</span>` : ""}<span class="hs-chip ${cls}">Proof Seal: ${esc(label)}</span>${dismissBtn}</span></header>`
+    + `<header><b>Wave 0 Proof Gate — ${esc(title(view, p))}</b><span class="pv-pills">${wax && wax.status !== "idle" ? `<span class="hs-chip ${waxCls}">Wax Seal: ${esc(waxSealText(wax))}</span>` : ""}<span class="hs-chip ${cls}">Proof Seal: ${esc(label)}</span>${budgetPillHtml(p)}${dismissBtn}</span></header>`
     + `<div class="hs-card-b">${framesHtml(p, urlOf)}<ul>${diagnosis(view, p).map((t) => `<li>${esc(t)}</li>`).join("")}</ul>${more > 0 ? `<p class="muted">${more} more ${more === 1 ? "part is" : "parts are"} not proven yet.</p>` : ""}${help ? `<div class="pv-help">${help}</div>` : ""}${exceptionsHtml(view, busy)}${error ? `<div class="hs-err" role="alert">${esc(error)}</div>` : ""}</div>`
     + `<footer>${review ? `<button type="button" class="btn sm" data-pv-keep${dis}>${branch ? "Keep Branch" : "Keep Changes"}</button>` : ""}${branch ? `<button type="button" class="btn sm" data-pv-merge${busy || !mergeable(view) ? " disabled" : ""}${mergeable(view) ? "" : ` title="The Wax Seal has not passed yet"`}>Merge Systems Code Only</button>` : ""}<span class="pv-gap"></span><button type="button" class="btn sm" data-pv-target${dis}>Change Target</button>${goOn}${primary}</footer></section></div>`;
 }

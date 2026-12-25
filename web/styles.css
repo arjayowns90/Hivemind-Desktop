@@ -17,7 +17,7 @@
    Chat title and background hosts | About page, chat pills and usage zoom | Auto-hide and Quick Launch | Light theme fixes |
    File explorer, Git buttons, chat search and microphone test | Browser bar on four edges | Browser menus, vertical strips and colour picker |
    Auto-hide for the top bar and the Browser bar | First-launch setup | Hive Studio | Project creator and method step | Newer modules |
-   Hidden scrollbars
+   Hidden scrollbars | App action cards
 */
 /* ==== Theme basics — base colours, fonts and density ==== */
 :root {
@@ -4744,3 +4744,95 @@ body[data-palette="light"] .v2-board-seg button.on { color: #ffffff; background:
    scrolling are banned in this file (tests/guards/menus_overlays.guard.mjs no-resting-scrollbars). */
 .dock-body.scroll, #threadList, .dpanel[data-panel="bees"] .bz-sec, .sp-body, .sp-body .sp-stage, .sp-anno-list, .bh-scroll, .ql-items { scrollbar-width: none; }
 .dock-body.scroll::-webkit-scrollbar, #threadList::-webkit-scrollbar, .dpanel[data-panel="bees"] .bz-sec::-webkit-scrollbar, .sp-body::-webkit-scrollbar, .sp-body .sp-stage::-webkit-scrollbar, .sp-anno-list::-webkit-scrollbar, .bh-scroll::-webkit-scrollbar { display: none; }
+
+/* ==== App action cards ==== */
+/* A change of the app itself that waits for one click (web/app_action_card.js). Plain chat content: no layer, no shadow. */
+.aac {
+  max-width: 620px;
+  margin: 4px 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 13px;
+}
+.aac-card {
+  border-left: 4px solid var(--accent);
+}
+.aac-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 14px;
+}
+.aac-pill {
+  padding: 2px 10px;
+  border: 1px solid var(--accent-border);
+  border-radius: 999px;
+  color: var(--accent);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.aac-body {
+  padding: 11px 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.aac-label,
+.aac-effect {
+  color: var(--muted);
+  font-size: 12px;
+}
+.aac-change {
+  margin: 2px 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.aac-note {
+  margin-top: 6px;
+  color: var(--accent);
+  font-size: 12px;
+}
+.aac-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--line-soft);
+}
+.aac-line,
+.aac-ask {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 12px;
+}
+.aac-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-2);
+}
+.aac-text small {
+  color: var(--muted);
+}
+.aac-ok .aac-icon,
+.aac-ok .aac-text {
+  color: var(--ok);
+}
+.aac-warn .aac-icon,
+.aac-warn .aac-text {
+  color: var(--accent);
+}
+.aac-ask {
+  border-style: dashed;
+  background: none;
+  font-size: 12px;
+}
+.aac-ask .aac-text {
+  color: var(--muted);
+}

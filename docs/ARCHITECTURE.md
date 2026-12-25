@@ -62,6 +62,7 @@ The server never needs the shell: `npm start` runs it alone, and the tests start
 |---|---|---|
 | Entry | `index.mjs`, `v2_routes.mjs` | HTTP server, event stream and wiring of all services; every `/api/v2/…` route |
 | Chat turn | `orchestrator.mjs`, `wave_planner.mjs`, `chat_protocol.mjs` | One turn from start to end: Queen Bee, worker bees, review |
+| App changes from chat | `app_actions.mjs` | The list of settings Queen Bee can look up or suggest, and the cards that wait for your click (ACT-01 to ACT-05) |
 | Choosing a model | `router.mjs`, `specialties.mjs`, `telemetry.mjs`, `cli_models.mjs` | Model Controls order, quota, SAVE locks, live model lists (WRK-13, MOD-01) |
 | Running AI tools | `runners.mjs`, `subprocess.mjs`, `run_watch.mjs`, `cli_lock.mjs` | Hidden processes, output parsing, watchdogs (BG-02, WRK-24) |
 | Files and Git | `git_worktrees.mjs`, `checkpoints.mjs`, `scoped_snapshots.mjs`, `git_ops.mjs` | A working copy per writing bee, undo, snapshots, commit and push (WRK-10, WRK-11) |
@@ -83,7 +84,7 @@ The server never needs the shell: `npm start` runs it alone, and the tests start
 |---|---|---|
 | Entry | `app.js`, `api.js`, `state_refresh.js` | Start-up, shared state, chat rendering, live events; requests and HTML escaping |
 | Layout | `flex_dock.js`, `flex_tree.js`, `auto_hide.js`, `dock_density.js` | Dockable panels: drawing, pure layout model, tucked edges, room for content |
-| Chat | `render_utils.js`, `rich_chat.js`, `composer_memory.js`, `side_preview.js` | Text to HTML, folds and cards, unsent drafts, the preview drawer |
+| Chat | `render_utils.js`, `rich_chat.js`, `app_action_card.js`, `composer_memory.js`, `side_preview.js` | Text to HTML, folds and cards, app action cards, unsent drafts, the preview drawer |
 | Browser | `browser_panel.js`, `browser_tabs.js`, `airspace.js`, `native_view.js` | The panel, the pure tab rules, and when the native page must step aside for our own UI |
 | Studio | `studio_hive_view.js`, `studio_setup.js`, `studio_council_view.js`, `hill_card.js`, `pivot_card.js` | Hive map and rooms, setup dialog, council, job cards, proof card |
 | Project creator | `project_wizard.js`, `method_step.js` | The dialog, and its step where a production method is approved |
@@ -219,6 +220,7 @@ Every binding rule in [DESIGN_RULES.md](DESIGN_RULES.md) has an ID. Code and com
 | `WRK` | Bees: prompts, worktrees, routing, watchdogs | `orchestrator.mjs`, `runners.mjs`, `router.mjs` |
 | `HST` | Hive Studio jobs and departments | `studio.mjs` |
 | `MTH` | Production contract, proof and gate | `methods.mjs`, `production_gate.mjs` |
+| `ACT` | Queen Bee suggests an app change, only your click applies it | `app_actions.mjs`, `app_action_card.js` |
 | `HIL`, `PST` | Honey Climb and Ever-Buzz | `hill_climb.mjs`, `cycle_engine.mjs` |
 | `DAT`, `CTX` | Saved data, backups, privacy; words stay with their own chat | `state_store.mjs`, `app.js` |
 | `RMT`, `V2M` | Paired phone, shared projects, safe upgrades | `remote_gateway.mjs`, `v2_routes.mjs` |

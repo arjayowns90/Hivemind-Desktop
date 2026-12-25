@@ -319,7 +319,7 @@ function capUtf8(text, maxBytes) {
 function neutralize(text) {
   // Line-anchored neutralization from handoff_notes, plus inline occurrences anywhere in the text.
   return neutralizeHandoffMarkers(String(text ?? ""))
-    .replace(/(?<!\[note-text\] )\b(REPLY_TO_USER|DISPATCH_PLAN|PLANNED_OPS|REVIEW_SCORES|PERMISSION_REQUESTS|USER_QUESTIONS|QUICK_LAUNCH|WORKER_ACTIONS|BLOCKED)(\s*):/g, "[note-text] $1$2:")
+    .replace(/(?<!\[note-text\] )\b(REPLY_TO_USER|DISPATCH_PLAN|PLANNED_OPS|REVIEW_SCORES|PERMISSION_REQUESTS|USER_QUESTIONS|QUICK_LAUNCH|WORKER_ACTIONS|APP_LOOKUP|APP_ACTIONS|BLOCKED)(\s*):/g, "[note-text] $1$2:")
     .replace(/\[(?:END )?UNTRUSTED PULL REQUEST[^\]]*\]/gi, "[pr-text]");
 }
 

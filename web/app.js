@@ -87,6 +87,7 @@ import { createToolCooldowns } from "./tool_cooldowns.js"; // v2.8.4 (HST-12) im
 import { classifyLinkTarget, linkClickAction, mediaKind } from "./link_click.js"; // v2.3 Settings › Chat Links
 import { watchPopoverRoom } from "./popover_room.js"; // v2.3 MNU-07: composer / slash / context popovers clamp inside Chat
 import { createTopNoticeDock } from "./top_notices.js"; // v2.3 MNU-07: update card + lens pill sit in the top bar over a Browser
+import { createAppActionCards, appActionCardHtml, askQueenHtml, appCardSig } from "./app_action_card.js"; // v2.10.0 (ACT-03)
 import { createWatchAgent, watchAgentHtml } from "./watch_agent.js"; // v2.4.1: "Watch Agent" pill above the chat box
 
 // v1.2.13 signature guard: background refreshes (SSE `state`, providers, metrics) re-render panels with the same
@@ -239,6 +240,11 @@ const pivotCard = createPivotCard({
   api, toast: (t, o) => toast(t, o), confirmBox: (o) => confirmBox(o), getContext: () => studioCtx(), isBusy: (tid) => threadIsBusy(tid), rerender: () => renderStudioCards(), refresh: () => refreshSoon(),
   urlOf: (u) => withToken(u), openImage: (u, from) => openLightbox(u, from),
   prefill: (text) => { const box = $("#composer"); box.value = box.value.trim() ? `${box.value.trimEnd()}\n\n${text}` : text; box.dispatchEvent(new Event("input", { bubbles: true })); box.focus(); box.setSelectionRange(box.value.length, box.value.length); },
+});
+/** v2.10.0: Queen Bee's suggested changes of the app itself, one click each. */
+const appActionCards = createAppActionCards({
+  api, toast: (t, o) => toast(t, o), refresh: () => refreshSoon(),
+  openPanel: (leaf) => (leaf === "board" ? setTab("board") : settings.open(leaf.split("::")[0], { leaf })),
 });
 const studioSetup = createStudioSetup({
   modal: (h, o) => modal(h, o), confirmBox: (o) => confirmBox(o), toast: (t, o) => toast(t, o), api, apiPatch, apiDelete, storage: localStorage,
@@ -1715,6 +1721,7 @@ function createChatPane(id) {
       goToThread(tid);
       return;
     }
+    if (appActionCards.onClick(e)) return; // v2.10.0
     const choiceChange = e.target.closest("[data-choice-change]");
     if (choiceChange) {
       const msgId = choiceChange.dataset.choiceChange;
@@ -1901,7 +1908,7 @@ function renderChatPane(id, force = false) {
   if (!threadMessagesLoaded(tid)) { cp.sig = ""; cp.el.querySelector(".cp-list").innerHTML = `<div class="muted" data-chat-loading>Loading chat…</div>`; ensureThreadMessages(tid); return; } // v2.4.2 DAT-08
   const msgs = S.st?.messages?.[tid] || [];
   const latestChoiceId = isChoiceReadOnly(th) ? null : latestChoiceCardId(msgs);
-  const choiceSig = msgs.map((m) => (m?.meta?.questions ? `${m.id}:${m.meta.questions.status}:${m.meta.questions.summary || ""}` : m?.meta?.stepChecklist ? `${m.id}:steps` : "")).filter(Boolean).join(",");
+  const choiceSig = msgs.map((m) => (m?.meta?.questions ? `${m.id}:${m.meta.questions.status}:${m.meta.questions.summary || ""}` : m?.meta?.stepChecklist ? `${m.id}:steps` : appCardSig(m))).filter(Boolean).join(",");
   const sig = `${th?.title || ""}|${msgs.length}|${msgs[msgs.length - 1]?.text?.length || 0}|${S.thinking.get(tid) || ""}|${choiceSig}|${latestChoiceId || ""}`;
   if (force || sig !== cp.sig) {
     cp.sig = sig;
@@ -1918,6 +1925,8 @@ function renderChatPane(id, force = false) {
         const canChange = Boolean(latestChoiceId && m.id === latestChoiceId && m.meta.questions.status === "answered");
         return choiceCardHtml(m, mi, { canChange });
       }
+      if (m.role === "system" && m.meta?.appAction) return appActionCardHtml(m, { threadId: tid });
+      if (m.role === "system" && m.meta?.askQueen) return askQueenHtml(m, { threadId: tid });
       return transcriptHtml(m);
     };
     list.innerHTML = !th ? '<div class="empty">This thread was deleted — close this pane.</div>'
@@ -2657,6 +2666,10 @@ function renderChat(force = false) {
     } else if (m.role === "system" && m.meta?.questions) {
       const canChange = Boolean(latestChoiceId && m.id === latestChoiceId && m.meta.questions.status === "answered");
       html.push(choiceCardHtml(m, mi, { canChange })); // slim status or compact answered summary; interactive panel docks above composer
+    } else if (m.role === "system" && m.meta?.appAction) {
+      html.push(appActionCardHtml(m, { threadId: S.threadId })); // v2.10.0 (ACT-03) Apply / Dismiss / Undo
+    } else if (m.role === "system" && m.meta?.askQueen) {
+      html.push(askQueenHtml(m, { threadId: S.threadId }));
     } else if (m.role === "system" && m.meta?.unsupportedModel) {
       // v2.5.0 (MOD-01): the CLI rejected an auto-promoted model; offer "Retry with <model>" as a click — never an auto-retry
       const um = m.meta.unsupportedModel;
@@ -3422,6 +3435,7 @@ $("#chatList").addEventListener("click", (e) => {
       });
     return;
   }
+  if (appActionCards.onClick(e)) return; // v2.10.0
   const permBtn = e.target.closest("[data-perm-decision]"); // v1.2.15 inline permission card
   if (permBtn) {
     const card = permBtn.closest(".perm-card");

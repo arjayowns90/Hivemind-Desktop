@@ -49,6 +49,8 @@ import { listCliModels } from "./cli_models.mjs"; // v2.5.0 (MOD-03): the only `
 import { createCliPlugins, PLUGIN_CLIS } from "./cli_plugins.mjs"; // v2.5.0 (PLG-01 / PLG-02): the only CLI plugin spawner
 import { createWorktreeManager, isWorkerId } from "./git_worktrees.mjs";
 import { productionGateOf } from "./production_gate.mjs";
+import { createAppActions } from "./app_actions.mjs";
+import { PROOF_LIMITS } from "./methods.mjs";
 import { createStudioServices } from "./studio_services.mjs"; // v2.6.0 Hive Studio, Honey Climb, Ever-Buzz, Council
 import { createCheckpointService, snapshotTree, restoreFiles, changedFiles, diffTrees, uncommittedDiff, branchDiff, resolveBaseBranch, repoRoot, findCheckpoint, pushCheckpoint, patchCheckpoint, newCheckpointId, safeRelPath } from "./checkpoints.mjs";
 import * as gitOps from "./git_ops.mjs";
@@ -975,8 +977,17 @@ export async function startServer({
       const data = /^data:image\/(?:png|jpeg);base64,([A-Za-z0-9+/=]+)$/.exec(String(snap.screenshot || "")); return data ? Buffer.from(data[1], "base64") : null;
     }, ...studioOptions });
   const jobRegistry = { ...hive.registry, stopAll: hive.stopAll, activeCount: hive.activeCount };
+  // v2.10.0 (ACT-01): the chat's action cards. The functions they call are the very ones the settings routes use (below).
+  store.scannedProviderIds = () => Object.keys((disc || discRaw)?.providers || {});
+  const appActions = createAppActions({
+    store, gate: () => productionGateOf(store), proofLimits: PROOF_LIMITS, version: PKG.version,
+    apply: { settings: (x) => sharedApply.settings(x), safety: (x) => sharedApply.safety(x), protocol: (x, why) => sharedApply.protocol(x, why), context: (x) => sharedApply.context(x), metrics: (x) => sharedApply.metrics(x), priority: (x) => sharedApply.priority(x), studio: (x) => sharedApply.studio(x), proofBudget: (x) => sharedApply.proofBudget(x) },
+    providers: () => disc?.providers || null, catalog: () => (disc?.providers ? buildModelCatalog(disc.providers) : []),
+    keys: () => { try { return keystore.status(); } catch { return {}; } },
+  });
+  appActions.sweepStored(); // no card survives a restart or a restored backup
   const orchestrator = new Orchestrator({
-    studio: hive.studio, jobRegistry,
+    studio: hive.studio, jobRegistry, appActions,
     worktrees, checkpoints, generateImage, accountPool: () => accountStore,
     store, getRouterState, getTelemetry: freshTelemetry, runners, emit: orchestratorEmit,
     endNow: (reason) => endNow(reason), // v1.2.34: "end now" typed in chat = the END NOW button
@@ -1065,6 +1076,68 @@ export async function startServer({
     try { store.setProtocol("end_now", reason); } catch (e) { saveError = String(e?.message || e); }
     return { protocol: store.getProtocol(), killed, cancelledQueued, terminalStopped, saveError, killError };
   };
+
+  // ==== One apply path per setting — the routes below and the chat's action cards call the same functions (ACT-01) ====
+  /** Save a settings patch with everything that has to follow it: limits, waiting bees, the CLI scan and the open windows. */
+  const applySettingsPatch = (patch) => {
+    const discoveryKey = () => JSON.stringify([store.state.settings.cliOverrides || {}, store.state.settings.localEndpoints || [], store.state.settings.localModel || ""]);
+    const before = discoveryKey();
+    const pinsBefore = JSON.stringify(store.state.settings.modelPins || {});
+    const plansBefore = JSON.stringify(store.state.settings.planLabels || {});
+    const s = store.updateSettings(patch);
+    if ("localImage" in patch) toolCooldowns.publish(); // v2.8.4: the header pill follows the switch at once
+    applySafety();
+    orchestrator.pumpSlots(); // a raised maxParallelWorkers releases queued dispatches immediately
+    orchestrator.wakeGuardWaiters(); // relaxed anti-lockup thresholds re-check held-back items now
+    // Re-scan installed CLIs ONLY when CLI paths / local endpoints / local model changed (never for style / theme).
+    if (discoveryKey() !== before) {
+      disc = null;
+      broadcast("discovery", { reason: "settings" });
+    } else if (JSON.stringify(store.state.settings.modelPins || {}) !== pinsBefore) {
+      // v1.2.28: a Default model pin changed - re-apply the model overlay to the last scan (no CLI is re-spawned)
+      if (discRaw && disc) disc = overlaid(discRaw); else disc = null;
+      broadcast("discovery", { reason: "model_pins" });
+    }
+    if (JSON.stringify(store.state.settings.planLabels || {}) !== plansBefore)
+      broadcast("providers", { reason: "plan_labels" }); // v1.2.29: tooltips redraw
+    return s;
+  };
+  const applySafetyPatch = (patch) => {
+    const safety = store.setSafety(patch);
+    applySafety();
+    orchestrator.pumpSlots(); // a raised maxParallelWorkers releases queued dispatches immediately
+    orchestrator.wakeGuardWaiters();
+    return { safety, claude: runners.claudeStatus ? runners.claudeStatus() : null };
+  };
+  const applyProtocol = async (protocol, reason = "") => {
+    if (!PROTOCOLS.includes(protocol)) throw Object.assign(new Error(`protocol must be one of ${PROTOCOLS.join(", ")}`), { status: 400 });
+    if (protocol === "end_now") return endNow(reason);
+    store.setProtocol(protocol, reason);
+    return { protocol: store.getProtocol(), killed: [] };
+  };
+  const applyContextSettings = ({ autoCompactAt } = {}) => {
+    const context = store.setContextSettings({ autoCompactAt });
+    broadcast("context", { context });
+    return { context };
+  };
+  const applyMetrics = (enabled) => {
+    const snap = metrics.setEnabled(enabled);
+    try {
+      store.updateSettings({ metricsEnabled: enabled });
+    } catch { /* preference not saved; metrics still toggled */ }
+    broadcast("metrics", { enabled: metrics.enabled, sample: null });
+    return snap;
+  };
+  const sharedApply = Object.freeze({
+    settings: applySettingsPatch, safety: applySafetyPatch, protocol: applyProtocol, context: applyContextSettings, metrics: applyMetrics,
+    priority: (patch) => store.setPriority(patch),
+    studio: (input) => hive.studio.setConfig(input),
+    proofBudget: (input) => {
+      const budget = productionGateOf(store).amendProofBudget(input);
+      hive.studio?.changed?.(input.projectId);
+      return budget;
+    },
+  });
 
   // ---- Antigravity Sync END NOW watcher ----
   // While syncAntigravity is ON, the shared cli_swarm_state.json is checked every syncPollMs. If Antigravity sets
@@ -1984,12 +2057,7 @@ export async function startServer({
       if (m === "POST" && p === "/api/metrics/toggle") {
         const body = await readBody(req);
         if (typeof body.enabled !== "boolean") return send(res, 400, { error: "enabled must be true or false" });
-        const snap = metrics.setEnabled(body.enabled);
-        try {
-          store.updateSettings({ metricsEnabled: body.enabled });
-        } catch { /* preference not saved; metrics still toggled */ }
-        broadcast("metrics", { enabled: metrics.enabled, sample: null });
-        return send(res, 200, snap);
+        return send(res, 200, sharedApply.metrics(body.enabled));
       }
       if (m === "GET" && p === "/api/terminal/status") {
         return send(res, 200, terminal.status());
@@ -2109,13 +2177,7 @@ export async function startServer({
       }
       if (m === "POST" && p === "/api/protocol") {
         const body = await readBody(req);
-        if (!PROTOCOLS.includes(body.protocol))
-          return send(res, 400, { error: `protocol must be one of ${PROTOCOLS.join(", ")}` });
-        if (body.protocol !== "end_now") {
-          store.setProtocol(body.protocol, body.reason || "");
-          return send(res, 200, { protocol: store.getProtocol(), killed: [] });
-        }
-        return send(res, 200, await endNow(body.reason || ""));
+        return send(res, 200, await sharedApply.protocol(body.protocol, body.reason || ""));
       }
       // v1.2.29 Start Work / Stop Work timers
       if (p === "/api/work-timers" || p.startsWith("/api/work-timers/")) {
@@ -2142,31 +2204,11 @@ export async function startServer({
       }
       if (m === "POST" && p === "/api/priority") {
         const body = await readBody(req);
-        return send(res, 200, store.setPriority(body));
+        return send(res, 200, sharedApply.priority(body));
       }
       if ((m === "POST" || m === "PATCH") && p === "/api/settings") {
         const body = await readBody(req);
-        const discoveryKey = () => JSON.stringify([store.state.settings.cliOverrides || {}, store.state.settings.localEndpoints || [], store.state.settings.localModel || ""]);
-        const before = discoveryKey();
-        const pinsBefore = JSON.stringify(store.state.settings.modelPins || {});
-        const plansBefore = JSON.stringify(store.state.settings.planLabels || {});
-        const s = store.updateSettings(body);
-        if ("localImage" in body) toolCooldowns.publish(); // v2.8.4: the header pill follows the switch at once
-        applySafety();
-        orchestrator.pumpSlots(); // a raised maxParallelWorkers releases queued dispatches immediately
-        orchestrator.wakeGuardWaiters(); // relaxed anti-lockup thresholds re-check held-back items now
-        // Re-scan installed CLIs ONLY when CLI paths / local endpoints / local model changed (never for style / theme).
-        if (discoveryKey() !== before) {
-          disc = null;
-          broadcast("discovery", { reason: "settings" });
-        } else if (JSON.stringify(store.state.settings.modelPins || {}) !== pinsBefore) {
-          // v1.2.28: a Default model pin changed - re-apply the model overlay to the last scan (no CLI is re-spawned)
-          if (discRaw && disc) disc = overlaid(discRaw); else disc = null;
-          broadcast("discovery", { reason: "model_pins" });
-        }
-        if (JSON.stringify(store.state.settings.planLabels || {}) !== plansBefore)
-          broadcast("providers", { reason: "plan_labels" }); // v1.2.29: tooltips redraw
-        return send(res, 200, s);
+        return send(res, 200, sharedApply.settings(body));
       }
       // ==== Routes: look, voice, safety and app updates ====
       // ---- v1.1 custom background image (same-origin, size + MIME checked, stored as <dataDir>/bg_image.<ext>)
@@ -2298,11 +2340,7 @@ export async function startServer({
       }
       if (m === "POST" && p === "/api/safety") {
         const body = await readBody(req);
-        const safety = store.setSafety(body);
-        applySafety();
-        orchestrator.pumpSlots(); // a raised maxParallelWorkers releases queued dispatches immediately
-        orchestrator.wakeGuardWaiters();
-        return send(res, 200, { safety, claude: runners.claudeStatus ? runners.claudeStatus() : null });
+        return send(res, 200, sharedApply.safety(body));
       }
       if (m === "POST" && p === "/api/sync-antigravity") {
         const body = await readBody(req);
@@ -2598,9 +2636,7 @@ export async function startServer({
       }
       if (m === "POST" && p === "/api/context/settings") {
         const body = await readBody(req);
-        const context = store.setContextSettings({ autoCompactAt: body.autoCompactAt });
-        broadcast("context", { context });
-        return send(res, 200, { context });
+        return send(res, 200, sharedApply.context(body));
       }
       // ---- v1.2.2 Draft-to-notes.md relay status (pending entries waiting for the Queen)
       if (m === "GET" && p === "/api/notes") {
@@ -2980,6 +3016,18 @@ export async function startServer({
         catch (e) {
           return send(res, e.status || 500, { error: String(e?.message || e) });
         }
+      }
+      // ---- v2.10.0 app action cards (ACT-03): the desktop window's own token in the header, and nothing but the click itself
+      if (m === "POST" && p === "/api/app-actions/respond") {
+        if (token && !tokenMatches(String(req.headers["x-hivemind-token"] || ""), token)) return send(res, 401, { error: "unauthorized: only the desktop window can answer an action card" });
+        const r = await appActions.respond(await readBody(req, 4 * 1024));
+        return send(res, r.status, r.body);
+      }
+      // "Ask Queen Bee" under a pinned model's answer: the same words once more, to her. The pinned model stays pinned.
+      if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/ask-queen$/))) {
+        const body = await readBody(req, 4 * 1024);
+        const r = orchestrator.askQueenOnce(mm[1], body.messageId);
+        return send(res, r.status || 202, r.error ? { error: r.error } : { accepted: true, threadId: mm[1], messageId: r.messageId || null, queued: r.queued === true });
       }
       // ---- v1.2.24 inline Queen Bee clickable choice cards (single / multi-select + optional Other)
       if (m === "POST" && p === "/api/questions/respond") {
@@ -3548,6 +3596,7 @@ export async function startServer({
     } catch { /* best effort: v2.8.4 no render outlives the app */ }
     await Promise.race([jobRegistry.stopAll("shutdown"), new Promise((r) => setTimeout(r, 4000).unref?.())]); // v2.6.0: parked, resumed only by the user
     hive.close();
+    appActions.close();
     hygiene.stop(); // v2.4.3: storage hygiene never runs on shutdown (DAT-02)
     clearInterval(heartbeat); clearTimeout(resetTimer); if (updatePollTimer) { clearInterval(updatePollTimer); updatePollTimer = null; } unsubRuns(); scheduler.stop();
     try { await workTimers?.stop(); } catch { /* best effort: v1.2.29 no dangling timer keeps Node alive */ }
@@ -3595,7 +3644,7 @@ export async function startServer({
     await closeP;
   };
 
-  return { server, url, localImage, toolCooldowns, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, stagedRestore, hygiene, installerPreset, chatImportDone, hive, jobRegistry, orchestrator, worktrees, checkpoints, updates, updateInstaller, scheduler, workTimers, telemetry, metrics, terminal, hardware, keystore, voice, voiceModels, sherpa, secretsReady, endNow, getDiscovery, broadcast, syncTick, scheduleResetWake, liveSync, agentBrowser, browserStore, close };
+  return { server, url, localImage, toolCooldowns, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, stagedRestore, hygiene, installerPreset, chatImportDone, hive, jobRegistry, orchestrator, appActions, worktrees, checkpoints, updates, updateInstaller, scheduler, workTimers, telemetry, metrics, terminal, hardware, keystore, voice, voiceModels, sherpa, secretsReady, endNow, getDiscovery, broadcast, syncTick, scheduleResetWake, liveSync, agentBrowser, browserStore, close };
 }
 
 // ==== Run as a program — signals, the parent watch and the last flush ====

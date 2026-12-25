@@ -16,7 +16,7 @@ const MAX_TOPIC_CHARS = 200;
 
 // Matches wave_planner.mjs QUEEN_MARKER_LINE_RE conventions, plus BLOCKED: — anchored at line start
 // (optionally after heading hashes / bold asterisks) so markers can never be parsed by the orchestrator.
-const CONTROL_MARKER_RE = /^(\s*(?:[#>]+\s*)?\**)(REPLY_TO_USER|DISPATCH_PLAN|PLANNED_OPS|REVIEW_SCORES|PERMISSION_REQUESTS|USER_QUESTIONS|QUICK_LAUNCH|WORKER_ACTIONS|DEPT_DISPATCH|DEPT_REPORT|DEPT_PROPOSE_CLIMB|SHARED_FILE_REQUEST|BLOCKED)\b/gim;
+const CONTROL_MARKER_RE = /^(\s*(?:[#>]+\s*)?\**)(REPLY_TO_USER|DISPATCH_PLAN|PLANNED_OPS|REVIEW_SCORES|PERMISSION_REQUESTS|USER_QUESTIONS|QUICK_LAUNCH|WORKER_ACTIONS|APP_LOOKUP|APP_ACTIONS|DEPT_DISPATCH|DEPT_REPORT|DEPT_PROPOSE_CLIMB|SHARED_FILE_REQUEST|BLOCKED)\b/gim;
 
 /**
  * Normalize a claim path: `\` → `/`, collapse `//`, strip leading `./` and trailing `/`, lowercase

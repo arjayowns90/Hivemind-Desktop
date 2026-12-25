@@ -741,6 +741,41 @@ there sends work to an empty subscription or blocks a full one.
 - Rule: `classifyCodexWindows()` is the only reader of a Codex rate limit (live answer, session rollouts, override file). It names a window by its length (4-6 h = 5h, 6-8 days = weekly, any other length is ignored) and uses the position only when neither slot carries a length. A window counts as absent only when its slot is an explicit `null` beside a recognized one; a missing key means unknown. Every window carries its own `…At`, `…Source`, `…LiveAt` and `…AbsentAt` through the readers, the cache file and the snapshot, and `pickWindowValue()` is the only code that chooses between two views of a window (files, live reads, cache, shared Claude 5h). The newer live read wins, up or down, even with an earlier reset (plan upgrade). `…LiveAt` stays as a floor: a local or cached value measured at or before it never comes back, except a higher Claude CLI event less than 60 s older than the live read. Only `claude-oauth`, `codex-oauth` and `agy` count as live; a browser value, a rollout and an old cache entry never do. A live read is dated with the start of its request. The sign-in modules only read: they never write, rename or refresh a credential file, and no token, path or raw error reaches a snapshot (only the codes `ok`, `expired`, `unauthorized`, `rate_limited`, `error`, `missing`). One Refresh click reads the usage once; the provider list then only rescans the CLIs.
 - Safe-Wrapper: `pickWindowValue()` in `server/telemetry.mjs` + `classifyCodexWindows()` in `server/codex_oauth_usage.mjs`
 
+## Mechanism: App Actions
+
+Queen Bee knows this app's own settings and can suggest a change. A suggestion is a card; the change is the user's click.
+Text from a model, a file, a web page or a bee must never be able to change the app.
+
+### ACT-01: One registry and one apply path for every setting
+- Applies-To: server/app_actions.mjs, server/index.mjs, server/state_store.mjs, web/settings_modal.js
+- Guard: app_actions:one-registry-one-path
+- Rule: Every key of `freshSettings()` (nested objects key by key) has an entry in `APP_ACTION_REGISTRY` or a written reason in `chatExempt`; a new setting without one fails the build. An entry is typed (`tier` read / confirm / panel, `scope`, `expose`, `read`, `validate`, `apply`, `undo`) and there is no generic patch action. Keys, sign-ins, CLI paths, endpoints, restores, deletes, installs, updates, hardware acceleration (SET-01, SET-02), the voice folder (SET-06), contract and proof approval (MTH-02), Arm (HIL-01) and Ever-Buzz (PST-01) are `panel`: a card may only open their real control. Routes and cards change a setting through the same `sharedApply` functions, so every follow-up (limits, waiting bees, CLI scan, broadcasts) happens on both. `setPriority()` refuses an unknown seat before it changes anything.
+- Safe-Wrapper: `sharedApply` in `server/index.mjs` + `uncoveredSettings()` in `server/app_actions.mjs`
+
+### ACT-02: Model text is never consent
+- Applies-To: server/orchestrator.mjs, server/app_actions.mjs, server/wave_planner.mjs, server/handoff_notes.mjs, server/peer_collab.mjs, server/studio.mjs
+- Guard: app_actions:model-text-is-not-consent
+- Rule: `APP_LOOKUP` and `APP_ACTIONS` are in every list of control markers, so bee output, notes and synced text are defused. Inside a code block, a quote or an indented block they are plain text: they neither start nor end a section. They count only in the Queen's own reply to words the user typed (`options.chatText`) in a visible chat; schedules, plan runs, workflows, voice relays, resumed work, reviews and Direct models never lead to a card. `offer()` only reads: it checks at most the first proposals, posts at most 3 cards and names how many remain. Everything else the model wrote in a proposal is dropped.
+- Safe-Wrapper: `appTurn()` + `hideQuotedAppMarks()` in `server/orchestrator.mjs`
+
+### ACT-03: A click is bound to one card, works once, and carries no value
+- Applies-To: server/app_actions.mjs, server/index.mjs, server/production_gate.mjs, server/methods_upgrade.mjs, server/state_store.mjs, web/app_action_card.js
+- Guard: app_actions:bound-single-use-click
+- Rule: `POST /api/app-actions/respond` takes `{ threadId, messageId, actionId, decision }` and nothing else, and only with the desktop's own token in the header; it is not reachable through `/remote/*`, `offerPermissions()` or a bee's token (RMT-01). What a card may do lives in memory only (frozen arguments, hash of the value shown, 30 minutes); the chat keeps display text, so a restart, a restored backup or a forked chat ends it. `respond()` claims the card before anything can wait, then compares the value again: a changed one answers 409 with a fresh card, a second click gets the first result. A waiting card is replaced only by a card about the same thing. `amendProofBudget()` needs `userInitiated: true`, the approved revision, an unchanged export and whole numbers between what is used and `PROOF_LIMITS`; it writes one note in the gate's details and leaves the contract, its files, the state, the verdict, the exceptions and the counts alone. Gate rows are written only by the audited `setGate()` callers.
+- Safe-Wrapper: `createAppActions().respond()` in `server/app_actions.mjs` + `amendProofBudget()` in `server/production_gate.mjs`
+
+### ACT-04: What the Queen is told is small, live and free of secrets
+- Applies-To: server/app_actions.mjs, server/orchestrator.mjs, server/context_meter.mjs
+- Guard: app_actions:bounded-honest-context
+- Rule: The index takes at most 600 bytes and goes out once per session (`queenCtxHash.app`); an unrelated turn of a warm chat gets 0 bytes. Live values are added to the end of the prompt only for settings the user named, at most 2,400 bytes, one flat line each with section names defused, and the context meter reserves both amounts (CTX-03). A key is only ever `set` or `not set`; sign-ins, paths and addresses never appear. There is at most one `APP_LOOKUP` follow-up per turn, and it only reads.
+- Safe-Wrapper: `appActionLine()` + `liveBlock()` in `server/app_actions.mjs`
+
+### ACT-05: A card says what really happened
+- Applies-To: server/app_actions.mjs, web/app_action_card.js
+- Guard: app_actions:honest-result
+- Rule: Every word on a card is written by the server and escaped. "Applied" needs a read-back of the live value; an error with the old value in place says "Nothing changed"; anything else is "unclear" with a "Check result" button and no automatic retry. Undo exists only where an entry allows it (never for END NOW) and only while the live value is still the applied one.
+- Safe-Wrapper: `runApply()` + `runUndo()` in `server/app_actions.mjs`
+
 ## Mechanism: Data & Isolation
 
 User transcripts, backups, project-scoped drafts, thread sends, and private Browser sessions are protected by explicit

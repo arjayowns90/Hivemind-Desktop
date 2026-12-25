@@ -1515,7 +1515,7 @@ export function createStudio({
     const d = parseQueenDispatch(q.text);
     const parsed = orch().parseQueen(d.text);
     deferTicks(ctx, parsed.plannedOps);
-    store.addMessage(ctx.threadId, { role: "queen", text: parsed.reply || d.text, meta: { providerId: q.providerId, review: true, studio: true, studioJobId: ctx.id, dispatch: [] }, usage: q.usage });
+    store.addMessage(ctx.threadId, { role: "queen", text: orch().shownReply(parsed, d.text), meta: { providerId: q.providerId, review: true, studio: true, studioJobId: ctx.id, dispatch: [] }, usage: q.usage });
     return { ok: true, entries: d.entries };
   }
 
@@ -2077,7 +2077,7 @@ export function createStudio({
     const why = gate().admit({ projectId, kind: "studio_job" });
     return [
       `## Production gate: CLOSED. ${why.ok ? "" : why.reason}`,
-      ...st.pillars.filter((p) => !p.open).slice(0, 12).map((p) => `- ${p.id} | ${oneLine(p.title, 80)} | ${p.verdict || "UNVERIFIED"}${p.message ? ` | ${oneLine(p.message, 160)}` : ""} | proof starts used ${p.proof.launches} of ${p.proof.maxLaunches}${p.rejectedMethods.length ? ` | failed methods: ${p.rejectedMethods.join(", ")}` : ""}`),
+      ...st.pillars.filter((p) => !p.open).slice(0, 12).map((p) => `- ${p.id} | ${oneLine(p.title, 80)} | ${p.verdict || "UNVERIFIED"}${p.message ? ` | ${oneLine(p.message, 160)}` : ""} | proof starts used ${p.proof.launches} of ${p.proof.maxLaunches}${p.proof.raisedByUser ? " (raised by you)" : ""}${p.rejectedMethods.length ? ` | failed methods: ${p.rejectedMethods.join(", ")}` : ""}`),
       !why.ok && why.code !== "gate_locked" ? 'The server only starts research now (add "readOnly": true to every department entry). Everything else, proof work too, is refused, whatever it is called.' : 'The server only starts two kinds of department work now: research (add "readOnly": true to every department entry) or the proof of ONE part (add "proof": "<part id>" to every department entry). Everything else is refused, whatever it is called.',
     ].join("\n");
   }

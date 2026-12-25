@@ -66,6 +66,14 @@ official CLIs you have installed and signed in to, and tracks each provider's us
 
 Click any image to view full size. Every major workspace view, stage tab, and settings page is shown below (100 % synthetic demo data).
 
+### New in v2.10 — Self-Aware Queen & 1-Click Chat Control
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/41-app-action-card-v210.png" alt="Chat with Queen Bee showing an action card that raises the Wave 0 proof budget with Dismiss and Apply buttons, and above it a finished spellcheck change with an Undo button"><br><sub><b>Ask in chat, confirm with 1 click (v2.10):</b> Queen Bee suggests the change, the card shows the old and new value, and nothing changes until you click <b>Apply</b>. Most changes have <b>Undo</b>.</sub></td>
+    <td width="50%" valign="top"><sub><b>Self-Aware Queen:</b> Queen Bee can look up the app's current settings and answer questions about them. Keys show only as set or not set.<br><br><b>Raise a proof limit in place:</b> Used launches, gates and approvals stay as they are.<br><br><b>Live quota for every subscription:</b> Limits refresh for all signed-in plans, plan upgrades are picked up, and Codex Pro works with its weekly-only limit.</sub></td>
+  </tr>
+</table>
+
 ### New in v2.9 — Smart Production Methods, Built-In Exceptions & Wave 0 Proof Gates
 <table>
   <tr>

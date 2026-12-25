@@ -10,7 +10,8 @@ import os from "node:os";
 import path from "node:path";
 import { selectRunAccount } from "./router.mjs"; // v2.4 Wave C2: pooled account per run (2+ accounts only)
 import { parseSlash, pickForTask, protocolAllowsStart, isExhausted, isConsumerClaude, workerCap, TASK_TYPES, CHEAP_TASKS, CODE_TASKS, isScoutItem, pickScout, DEFAULT_SCOUT_MODEL, pickCoordinator, pickClaudeTier, withRoutingPrefs, workerSeatBlock, beeTaskType, DEFAULT_COORDINATOR_MODEL, DEFAULT_QUEEN_MODEL } from "./router.mjs";
-import { applyPlannedOps, unsafePathShape, CLI_SESSION_RUNNERS, SESSION_ID_RE, directSessionKey, cleanBeeName, nextBeeName, legacyBeeName, PLAN_RUN_ARMED } from "./state_store.mjs";
+import { applyPlannedOps, unsafePathShape, CLI_SESSION_RUNNERS, SESSION_ID_RE, directSessionKey, cleanBeeName, nextBeeName, legacyBeeName, PLAN_RUN_ARMED, isUserVisibleThread } from "./state_store.mjs";
+import { cleanAppActions, cleanAppLookup } from "./app_actions.mjs";
 import { buildModelCatalog, findCatalogModel, looksLikeAuthError } from "./discovery.mjs";
 import { formatHardwareContext, isHeavyItem, isGpuItem } from "./hardware.mjs";
 import { NO_EFFORT, probeCodexSubagentFeatures } from "./runners.mjs";
@@ -470,7 +471,7 @@ export function isFailedResult(r) {
 export function chooseQueenTier({ kind = "turn", text = "", enabled = true, slash = null, research = false, forceQueen = false, results = [], reworkRound = 0 } = {}) {
   if (!enabled) return { tier: "deep", reason: "Fast Coordinator is off" };
   if (slash?.deep) return { tier: "deep", reason: "explicit /queen" };
-  if (forceQueen) return { tier: "deep", reason: "notes.md hand-off to Queen Bee" };
+  if (forceQueen) return { tier: "deep", reason: "handed to Queen Bee" };
   const t = String(text || "");
   if (kind === "failure_review") return { tier: "deep", reason: "worker failure recovery" };
   if (kind === "review") {
@@ -703,7 +704,7 @@ export const RECENT_TURNS_KEPT = 6;
  * explicitly triggered skill). The full frame (providers, hardware, delegation rules, user rules, skills, thread index,
  * recent history) is for fresh sessions only. rules = { text, hash } from the user's rule files.
  */
-export function buildQueenContext({ protocol, routerState, telemetry, project, thread, messages = [], board = null, hardware = null, maxHistory = Infinity, historyLimitTokens = AUTO_COMPACT_DEFAULT, tailTokens = 0, maxPromptBytes = Infinity, tailBytes = 0, extensions = null, skill = null, threadIndex = null, resuming = false, rules = null, rulesChanged = true, skillsChanged = true, activeWorkers = null, autoDelegateReads = true, scoutLabel = null, liveBees = null, latestCheckpointId = null, unmergedWorktrees = null, threadId = undefined, now = Date.now() } = {}) {
+export function buildQueenContext({ protocol, routerState, telemetry, project, thread, messages = [], board = null, hardware = null, maxHistory = Infinity, historyLimitTokens = AUTO_COMPACT_DEFAULT, tailTokens = 0, maxPromptBytes = Infinity, tailBytes = 0, extensions = null, skill = null, threadIndex = null, resuming = false, rules = null, rulesChanged = true, skillsChanged = true, activeWorkers = null, autoDelegateReads = true, scoutLabel = null, liveBees = null, latestCheckpointId = null, unmergedWorktrees = null, threadId = undefined, now = Date.now(), appIndex = "" } = {}) {
   const lines = [];
   const ext = Array.isArray(extensions) ? extensions : (extensions?.summary || []);
   const rulesText = typeof rules?.text === "string" ? rules.text.trim() : "";
@@ -736,6 +737,7 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
     if (autoDelegateReads !== false)
       lines.push(SCOUT_REMINDER); // v1.2.30: compact (the full SCOUT FIRST rule is in the session already)
     lines.push(BROWSER_REMINDER); // v2.5.3 (BRW-10): resumed Queen always remembers the built-in signed-in Browser
+    if (appIndex) lines.push("", appIndex); // v2.10.0 (ACT-04): only when this session has not seen it yet
     if (rulesText && rulesChanged) lines.push("", "## User rules (updated - follow strictly, they override Hivemind defaults)", rulesText);
     if (ext.length && skillsChanged) lines.push("", "## Skills & rules (updated)", ...ext);
     if (skill?.body)
@@ -764,6 +766,7 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
   });
   if (hardware) lines.push("", ...formatHardwareContext(hardware));
   lines.push("", "## Delegation rules", ...DELEGATION_RULES.map((r) => `- ${r}`), `- ${BATCHING_RULE}`, `- ${CONSOLIDATED_REVIEW_RULE}`, `- ${scoutRule(autoDelegateReads !== false, scoutLabel || undefined)}`, `- ${NO_PREREAD_RULE}`);
+  if (appIndex) lines.push("", appIndex); // v2.10.0 (ACT-04): what she may look up and propose in this app
   // v1.2.15: the user's own global + project rules, as text (Hivemind rules.md, Antigravity, Claude Code, Codex, project)
   if (rulesText) lines.push("", "## User rules (follow strictly - they override Hivemind defaults)", rulesText);
   // v1.2: enabled skills + rule files (Plugins / Skills / MCP manager), and the skill the user triggered with /<name>.
@@ -837,6 +840,12 @@ function sectionAfter(text, marker, nextMarkers) {
   return rest.slice(0, end).trim();
 }
 
+/** Everything before the first section marker. */
+function leadIn(text, marks) {
+  const m = new RegExp(`^\\s*(?:#+\\s*)?\\**(?:${marks.join("|")})\\**\\s*(?::|$)`, "m").exec(text);
+  return showAppMarks(m ? text.slice(0, m.index) : text).trim();
+}
+
 function extractJson(seg) {
   if (!seg) return null;
   const fence = seg.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -848,26 +857,53 @@ function extractJson(seg) {
   try { return JSON.parse(body.slice(start, last + 1)); } catch { return null; }
 }
 
+// v2.10.0 (ACT-02): an APP_LOOKUP / APP_ACTIONS name inside a code block or a quote is something she shows, not something
+// she does. Its underscore is swapped for the time of the parse, so it can neither start nor end a section.
+const HIDDEN_MARK = "\ue000";
+const hideAppMarks = (line) => line.replace(/\bAPP_(LOOKUP|ACTIONS)\b/g, `APP${HIDDEN_MARK}$1`);
+const showAppMarks = (s) => (typeof s === "string" ? s.replaceAll(`APP${HIDDEN_MARK}`, "APP_") : s);
+export function hideQuotedAppMarks(text) {
+  let fence = null;
+  return String(text ?? "").split("\n").map((line) => {
+    const mark = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = null;
+      return hideAppMarks(line);
+    }
+    if (mark) fence = mark[1];
+    return mark || /^(?:\s*>| {4,}|\t)/.test(line) ? hideAppMarks(line) : line;
+  }).join("\n");
+}
+/** Shown when a reply was nothing but an app section: the section itself is never chat text. */
+const APP_ONLY_REPLY = "This is about Hivemind's own settings.";
+/** What the chat shows for a parsed reply. The raw text is only a fallback for replies without an app section. */
+export const shownReply = (parsed, raw) => parsed.reply || (parsed.appMarked ? APP_ONLY_REPLY : raw);
+
 /** Parse the Queen's structured output. Unstructured output becomes a plain reply with no dispatch. */
 export function parseQueenOutput(text) {
-  const { text: s, steps } = extractSteps(text); // v1.2.34: the checklist is taken out first, wherever she put it
-  const markers = ["REPLY_TO_USER", "DISPATCH_PLAN", "PLANNED_OPS"];
-  const allMarks = ["REPLY_TO_USER", "DISPATCH_PLAN", "PLANNED_OPS", "REVIEW_SCORES", "PERMISSION_REQUESTS", "USER_QUESTIONS", "QUICK_LAUNCH", "WORKER_ACTIONS"];
+  const taken = extractSteps(text); // v1.2.34: the checklist is taken out first, wherever she put it
+  const steps = taken.steps;
+  const s = hideQuotedAppMarks(taken.text);
+  const markers = ["REPLY_TO_USER", "DISPATCH_PLAN", "PLANNED_OPS", "APP_LOOKUP", "APP_ACTIONS"];
+  const allMarks = ["REPLY_TO_USER", "DISPATCH_PLAN", "PLANNED_OPS", "REVIEW_SCORES", "PERMISSION_REQUESTS", "USER_QUESTIONS", "QUICK_LAUNCH", "WORKER_ACTIONS", "APP_LOOKUP", "APP_ACTIONS"];
   const others = (k) => allMarks.filter((x) => x !== k);
-  const reply = sectionAfter(s, "REPLY_TO_USER", others("REPLY_TO_USER"));
-  const planSeg = sectionAfter(s, "DISPATCH_PLAN", others("DISPATCH_PLAN"));
-  const opsSeg = sectionAfter(s, "PLANNED_OPS", others("PLANNED_OPS"));
-  const scoresSeg = sectionAfter(s, "REVIEW_SCORES", others("REVIEW_SCORES"));
-  const permSeg = sectionAfter(s, "PERMISSION_REQUESTS", others("PERMISSION_REQUESTS"));
-  const qSeg = sectionAfter(s, "USER_QUESTIONS", others("USER_QUESTIONS"));
-  const qlSeg = sectionAfter(s, "QUICK_LAUNCH", others("QUICK_LAUNCH"));
-  const actionsSeg = sectionAfter(s, "WORKER_ACTIONS", others("WORKER_ACTIONS"));
+  const section = (k) => showAppMarks(sectionAfter(s, k, others(k)));
+  const reply = section("REPLY_TO_USER");
+  const planSeg = section("DISPATCH_PLAN");
+  const opsSeg = section("PLANNED_OPS");
+  const scoresSeg = section("REVIEW_SCORES");
+  const permSeg = section("PERMISSION_REQUESTS");
+  const qSeg = section("USER_QUESTIONS");
+  const qlSeg = section("QUICK_LAUNCH");
+  const actionsSeg = section("WORKER_ACTIONS");
+  const [lookupSeg, appSeg] = [section("APP_LOOKUP"), section("APP_ACTIONS")];
   let scoresRaw = extractJson(scoresSeg);
   if (scoresRaw && !Array.isArray(scoresRaw)) scoresRaw = Array.isArray(scoresRaw.reviews) ? scoresRaw.reviews : [];
   const reviews = (scoresRaw || [])
     .filter((r) => r && typeof r.workerId === "string" && r.workerId)
     .map((r) => ({ workerId: r.workerId.slice(0, 120), score: r.score ?? null, verdict: typeof r.verdict === "string" ? r.verdict.toLowerCase() : null, notes: typeof r.notes === "string" ? r.notes : "" }));
   const structured = markers.some((mk) => new RegExp(`^\\s*(?:#+\\s*)?\\**${mk}`, "m").test(s));
+  const appMarked = lookupSeg !== null || appSeg !== null;
   let dispatch = extractJson(planSeg);
   if (!Array.isArray(dispatch)) dispatch = dispatch && Array.isArray(dispatch.workers) ? dispatch.workers : [];
   const filteredDispatch = dispatch.filter((d) => d && typeof d.task === "string" && d.task.trim());
@@ -899,7 +935,8 @@ export function parseQueenOutput(text) {
     : null;
   return {
     structured,
-    reply: reply ?? (structured ? "" : s.trim()),
+    // text in front of a lone app section is her answer; the older sections keep their own rule
+    reply: reply ?? (structured ? (appMarked ? leadIn(s, allMarks) : "") : showAppMarks(s).trim()),
     dispatch,
     plannedOps,
     reviews,
@@ -908,6 +945,9 @@ export function parseQueenOutput(text) {
     quickLaunch: cleanQuickLaunchSuggestions(extractJson(qlSeg)), // v1.2.34
     steps, // v1.2.34 step checklist ([] under 3 steps)
     workerActions: cleanWorkerActions(extractJson(actionsSeg)), // v1.3.12 chat worker controls
+    appMarked, // v2.10.0: she used an app section (only handleMessageTurn ever acts on one)
+    appLookup: cleanAppLookup(extractJson(lookupSeg)),
+    appActions: cleanAppActions(extractJson(appSeg)),
   };
 }
 
@@ -1203,7 +1243,8 @@ export class Orchestrator {
    *   waits (re-checked every guardRetryMs and whenever a worker finishes) for up to guardMaxWaitMs, then is blocked.
    * getHardware(): hardware snapshot injected into the Queen's context before every dispatch decision.
    */
-  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = REVIEW_WORKER_CHARS, reviewTotalChars = REVIEW_TOTAL_CHARS, maxReworkRounds = 4, getRules = null, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null, getContextInputs = null, getCachedProviders = null, worktrees = null, checkpoints = null, generateImage = null, onAuthError = null, endNow = null, undoCheckpoint = null, readPlanned = null, accountPool = null, modelUpdates = null, studio = null, jobRegistry = null, localImage = null }) {
+  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = REVIEW_WORKER_CHARS, reviewTotalChars = REVIEW_TOTAL_CHARS, maxReworkRounds = 4, getRules = null, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null, getContextInputs = null, getCachedProviders = null, worktrees = null, checkpoints = null, generateImage = null, onAuthError = null, endNow = null, undoCheckpoint = null, readPlanned = null, accountPool = null, modelUpdates = null, studio = null, jobRegistry = null, localImage = null, appActions = null }) {
+    this.appActions = appActions; // v2.10.0: createAppActions() | null (null = no app sections, prompts unchanged)
     // v2.8.4 (WRK-25): { ready(), coolingDown(), running(), cancelAll(reason), noteRun(info) -> is Nano Banana cooling now? } | null
     this.localImage = localImage;
     this.imageAborts = new Map(); // threadId -> AbortControllers of routed pictures (chat Stop and END NOW end them)
@@ -4941,18 +4982,19 @@ export class Orchestrator {
     // routed it to - the same Direct execution path as a pinned model, for this turn only (thread.directModel untouched).
     const routed = options.capabilityRoute;
     if (routed && !slash.provider && !batchOk && options.scheduled !== true && options.forceQueen !== true && options.draftToNotes !== true) {
-      if (routed.kind === "api" || routed.kind === "local_image") return this.runImageApi(threadId, { route: routed, text: slash.text, turn });
+      if (routed.kind === "api" || routed.kind === "local_image") return this.withAskQueen(threadId, options, this.runImageApi(threadId, { route: routed, text: slash.text, turn }));
       const body = routed.promptPrefix ? `${routed.promptPrefix}\n\n## The user's message\n${slash.text}` : slash.text;
-      return this.runDirect(threadId, { project, text: body, effort: slash.effort, brief: workerBrief.replace(rulesBlock, "").trim(), rules: rulesBlock, readOnly: options.deepResearch === true, web: web || routed.web === true, turn, route: routed });
+      return this.withAskQueen(threadId, options, this.runDirect(threadId, { project, text: body, effort: slash.effort, brief: workerBrief.replace(rulesBlock, "").trim(), rules: rulesBlock, readOnly: options.deepResearch === true, web: web || routed.web === true, turn, route: routed }));
     }
     const pinned = this.store.getThread(threadId)?.directModel;
     if (pinned?.providerId && !slash.provider && !batchOk && options.scheduled !== true && options.forceQueen !== true) {
-      return this.runDirect(threadId, { project, text: slash.text, effort: slash.effort, brief: workerBrief.replace(rulesBlock, "").trim(), rules: rulesBlock, readOnly: options.deepResearch === true, web, turn });
+      return this.withAskQueen(threadId, options, this.runDirect(threadId, { project, text: slash.text, effort: slash.effort, brief: workerBrief.replace(rulesBlock, "").trim(), rules: rulesBlock, readOnly: options.deepResearch === true, web, turn }));
     }
     if (turn?.stopped) return this.stoppedTurn(threadId);
     const telemetry = await this.getTelemetry();
     const rulesHash = rules ? (rules.hash || shortHash(rules.text)) : null;
     const skillsHash = extSummary.length ? shortHash(extSummary.join("\n")) : null;
+    const app = this.appTurn(threadId, options);
     // v1.2.15: the rules / skills hashes are saved per CLI session only AFTER a Queen run on that session succeeded
     // (ctxFor.commit), so a failed or stopped run never marks rules as "already sent"
     const sessionsOf = () => Object.values(this.store.getThread(threadId)?.cliSessions || {}).filter(Boolean);
@@ -4965,6 +5007,7 @@ export class Orchestrator {
       const sameSession = Boolean(sent.session) && sessionsOf().includes(sent.session);
       const rulesChanged = !resuming || !sameSession || sent.rules !== rulesHash;
       const skillsChanged = !resuming || !sameSession || sent.skills !== skillsHash;
+      const appIndex = app && (!resuming || !sameSession || sent.app !== app.hash) ? app.index : "";
       // v1.2.15: a fresh review session never sees this batch's own worker messages in the history (the capped digest
       // carries them)
       let messages = resuming ? [] : this.store.getMessages(threadId);
@@ -4990,16 +5033,17 @@ export class Orchestrator {
         extensions: extSummary, skill, threadIndex: resuming || !project?.id ? null : this.threadIndex(threadId), resuming,
         rules, rulesChanged, skillsChanged, activeWorkers: this.activeWorkerCount(threadId),
         autoDelegateReads: this.autoDelegateReads(), scoutLabel: this.scoutLabel(),
-        liveBees: this.liveBeesSnapshot({ threadId }), latestCheckpointId: latestCp, unmergedWorktrees,
+        liveBees: this.liveBeesSnapshot({ threadId }), latestCheckpointId: latestCp, unmergedWorktrees, appIndex,
       });
     };
     ctxFor.commit = (q) => {
       const session = q?.session?.sessionId || null;
       if (!session || !(q.ok || String(q.text || "").trim()) || q.stopped) return;
       const sent = this.store.getThread(threadId)?.queenCtxHash || {};
-      if (sent.session === session && sent.rules === rulesHash && sent.skills === skillsHash) return;
+      const appHash = app ? app.hash : sent.session === session ? sent.app : undefined;
+      if (sent.session === session && sent.rules === rulesHash && sent.skills === skillsHash && sent.app === appHash) return;
       try {
-        this.store.updateThread(threadId, { queenCtxHash: { rules: rulesHash, skills: skillsHash, session } });
+        this.store.updateThread(threadId, { queenCtxHash: { rules: rulesHash, skills: skillsHash, session, ...(appHash ? { app: appHash } : {}) } });
       } catch { /* re-sent next turn */ }
     };
     // v1.2.5: the prompt is built per attempt: a resumed CLI session gets no pasted history, a fresh one the handoff.
@@ -5017,7 +5061,7 @@ export class Orchestrator {
     const correctionTail = correctionMode ? `\n\n${PROPER_FIX_GUARD_RULES}` : "";
     if (this.mode(threadId) === "readonly" || (this.store.getProtocol() === "end_now" && !(slash.provider && !slash.queen))) {
       // END NOW: the Queen may still answer read-only questions, but nothing is dispatched and planned.md is untouched.
-      const q = await this.runQueen({ threadId, turn, project, web, effort: slash.effort || undefined, tier: turnTier, buildPrompt: queenPrompt(`## ${this.store.getProtocol() === "end_now" ? "END NOW is active" : "Read-only analysis"}\nAll workers are stopped. Answer the user read-only. Do not plan or dispatch any work (any DISPATCH_PLAN is ignored). If they want work run, tell them they can just say so in chat (e.g. \"start working\" or \"go full tilt\") and Hivemind will switch the protocol for them.${correctionTail}\n\n## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}`) });
+      const q = await this.runQueenWithLookup(app, threadId, ctxFor.commit, (appTail) => this.runQueen({ threadId, turn, project, web, effort: slash.effort || undefined, tier: turnTier, buildPrompt: queenPrompt(`${appTail}## ${this.store.getProtocol() === "end_now" ? "END NOW is active" : "Read-only analysis"}\nAll workers are stopped. Answer the user read-only. Do not plan or dispatch any work (any DISPATCH_PLAN is ignored). If they want work run, tell them they can just say so in chat (e.g. \"start working\" or \"go full tilt\") and Hivemind will switch the protocol for them.${correctionTail}\n\n## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}`) }));
       if (q.stopped || turn?.stopped) return this.stoppedQueen(threadId, q, turn);
       ctxFor.commit(q);
       if (!q.ok && !q.text) {
@@ -5028,7 +5072,7 @@ export class Orchestrator {
       const parsed = parseQueenOutput(q.text);
       if (parsed.workerActions?.length)
         await this.executeWorkerActions(threadId, parsed.workerActions, { readOnly: this.mode(threadId) === "readonly" });
-      this.store.addMessage(threadId, { role: "queen", text: (parsed.reply || q.text) + (this.mode(threadId) === "readonly" ? "\n\nRead-Only mode active — no edits or workers dispatched." : ""), meta: { providerId: q.providerId, dispatch: [], readOnly: true, ...stepsMeta(parsed), ignoredDispatch: parsed.dispatch.length, ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage });
+      this.store.addMessage(threadId, { role: "queen", text: shownReply(parsed, q.text) + (this.mode(threadId) === "readonly" ? "\n\nRead-Only mode active — no edits or workers dispatched." : ""), meta: { providerId: q.providerId, dispatch: [], readOnly: true, ...stepsMeta(parsed), ignoredDispatch: parsed.dispatch.length, ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage });
       // v1.2.15: a plan that END NOW / Read-Only blocked becomes a one-click approval card (never a silent no-op)
       const blockedBy = [];
       if (parsed.dispatch.length && this.store.getProtocol() === "end_now")
@@ -5037,6 +5081,7 @@ export class Orchestrator {
         blockedBy.push({ kind: "shell_run", label: "Let bees edit files and run commands (Request Review mode)", detail: `Queen Bee planned ${parsed.dispatch.length} bee(s), but this chat is Read-Only. Request Review still asks you before every plan runs.` });
       this.offerPermissions(threadId, [...blockedBy, ...this.autoPermissions(threadId, { text: slash.text, reply: parsed.reply, web, project }), ...parsed.permissionRequests], { text: originalText, options: retryOptions(options) });
       this.offerQuestions(threadId, parsed.userQuestions);
+      this.offerAppActions(threadId, app, parsed);
       this.emit("orchestrator", { threadId, phase: "done", ok: true, reason: this.mode(threadId) === "readonly" ? "readonly" : "end_now" });
       return { ok: true, dispatched: 0, readOnly: true, ignoredDispatch: parsed.dispatch.length };
     }
@@ -5055,7 +5100,10 @@ export class Orchestrator {
       // v2.6.0: with Hive Studio on, the departments go in front of the message (a warm session that already has them
       // gets one line). Off: exactly the prompt above.
       const studioTurn = studioOn(project) && this.studio && this.mode(threadId) !== "readonly" ? this.studioTurn(threadId, project) : null;
-      const q = await this.runQueen({ threadId, turn, project, web, effort: slash.effort || undefined, tier: turnTier, buildPrompt: studioTurn ? (o) => queenPrompt(studioTurn.tail(userTail, o))(o) : queenPrompt(userTail) });
+      const q = await this.runQueenWithLookup(app, threadId, (r) => { ctxFor.commit(r); studioTurn?.commit(r); }, (appTail) => {
+        const tail = `${appTail}${userTail}`;
+        return this.runQueen({ threadId, turn, project, web, effort: slash.effort || undefined, tier: turnTier, buildPrompt: studioTurn ? (o) => queenPrompt(studioTurn.tail(tail, o))(o) : queenPrompt(tail) });
+      });
       if (q.stopped || turn?.stopped) return this.stoppedQueen(threadId, q, turn);
       ctxFor.commit(q);
       studioTurn?.commit(q);
@@ -5070,11 +5118,14 @@ export class Orchestrator {
       if (dept?.entries) {
         if (parsed.workerActions?.length)
           await this.executeWorkerActions(threadId, parsed.workerActions, { readOnly: false });
-        return this.dispatchStudio(threadId, project, { q, parsed, entries: dept.entries, directiveText: originalText, planRun: options.planRun === true });
+        const started = this.dispatchStudio(threadId, project, { q, parsed, entries: dept.entries, directiveText: originalText, planRun: options.planRun === true });
+        this.offerAppActions(threadId, app, parsed);
+        return started;
       }
       if (dept?.error)
         this.store.addMessage(threadId, { role: "system", text: `Queen Bee's department plan could not be read (${dept.error}), so nothing was started.` });
-      const queenMsg = this.store.addMessage(threadId, { role: "queen", text: parsed.reply || q.text, meta: { providerId: q.providerId, dispatch: parsed.dispatch, ...stepsMeta(parsed), ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q, dispatchActivitySteps(parsed.dispatch)) }, usage: q.usage });
+      const queenMsg = this.store.addMessage(threadId, { role: "queen", text: shownReply(parsed, q.text), meta: { providerId: q.providerId, dispatch: parsed.dispatch, ...stepsMeta(parsed), ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q, dispatchActivitySteps(parsed.dispatch)) }, usage: q.usage });
+      this.offerAppActions(threadId, app, parsed);
       if (this.mode(threadId) !== "readonly") this.offerQuickLaunch(project, parsed.quickLaunch);
       const willDispatch = this.mode(threadId) !== "readonly" && parsed.dispatch.length > 0 && !(this.mode(threadId) === "review");
       // v1.2.15: gates that blocked this request (Queen's PERMISSION_REQUESTS + server-side checks) -> approval cards
@@ -5111,6 +5162,59 @@ export class Orchestrator {
     }
 
     return this.finish(threadId, project, results, slash.text, ctxFor, options.deepResearch === true, turn, { text: originalText, options: retryOptions(options), deferredQuestions, withBrief });
+  }
+
+  // ==== App actions — the Queen may look up and propose, only in the user's own chat (ACT-02) ====
+  /**
+   * The app side of one turn, or null. Only words the user typed in a visible chat carry `chatText`; schedules, plan runs,
+   * workflows, voice relays and resumed work do not, so nothing the app says to itself can lead to a card.
+   */
+  appTurn(threadId, options) {
+    if (!this.appActions || typeof options.chatText !== "string" || options.scheduled === true || options.autonomous === true || options.planRun === true) return null;
+    if (!isUserVisibleThread(this.store.getThread(threadId))) return null;
+    const live = this.appActions.tailFor(options.chatText, threadId);
+    return { index: this.appActions.index(), hash: this.appActions.indexHash(), tail: live ? `${live}\n\n` : "" };
+  }
+
+  /** One Queen turn. If all she wants is to look something up in the app, she gets it once and then answers (ACT-04). */
+  async runQueenWithLookup(app, threadId, commit, run) {
+    const q = await run(app?.tail || "");
+    if (!app || q.stopped || !q.text) return q;
+    const first = parseQueenOutput(q.text);
+    if (!first.appLookup.length || first.dispatch.length || first.appActions.length || parseQueenDispatch(q.text).entries) return q;
+    commit(q);
+    const second = await run(`${this.appActions.lookup(first.appLookup, threadId)}\n\n`);
+    if (!second.stopped && !second.text) return q; // her first answer is better than none
+    return { ...second, usage: sumUsage(q.usage, second.usage) };
+  }
+
+  offerAppActions(threadId, app, parsed) {
+    if (app && parsed.appActions.length) this.appActions.offer(threadId, parsed.appActions);
+  }
+
+  /** A pinned or routed model cannot change this app. If that is what the user asked for, offer to ask Queen Bee once. */
+  async withAskQueen(threadId, options, run) {
+    const r = await run;
+    if (!r?.stopped && this.appTurn(threadId, options) && this.appActions.wantsAppChange(options.chatText))
+      this.store.addMessage(threadId, { role: "system", text: "This sounds like a Hivemind setting. Queen Bee can help with it.", meta: { askQueen: { text: options.chatText, used: false } } });
+    return r;
+  }
+
+  /** The click on that offer: the same words, once, to the Queen. The pinned model stays pinned. */
+  askQueenOnce(threadId, messageId) {
+    const thread = this.store.getThread(threadId);
+    if (!thread) return { status: 404, error: "unknown thread" };
+    if (thread.pendingApproval) return { status: 409, error: "Resolve the pending plan first" };
+    const ask = typeof messageId === "string" ? this.store.getMessages(threadId).find((m) => m?.id === messageId)?.meta?.askQueen : null;
+    if (!ask?.text) return { status: 404, error: "This offer does not exist." };
+    if (ask.used) return { status: 409, error: "Queen Bee was already asked." };
+    this.store.updateMessageMeta(threadId, messageId, { askQueen: { ...ask, used: true } });
+    try {
+      return this.submitMessage(threadId, { text: ask.text, meta: { askedQueen: true }, options: { chatText: ask.text, forceQueen: true } });
+    } catch (e) {
+      this.store.updateMessageMeta(threadId, messageId, { askQueen: ask });
+      return { status: e?.status || 500, error: String(e?.message || e) };
+    }
   }
 
   // ==== Studio bridge — hand a plan to the departments, and run their Leads and seats ====
@@ -5164,6 +5268,7 @@ export class Orchestrator {
   }
 
   parseQueen(text) { return parseQueenOutput(text); }
+  shownReply(parsed, raw) { return shownReply(parsed, raw); }
 
   /** The Queen's one review of a finished Studio job, on the user's own thread and in her normal session. */
   async runStudioReview({ threadId, project, turn, tail, onHandle }) {
@@ -5772,7 +5877,7 @@ export class Orchestrator {
     }
     const parsed = parseQueenOutput(rv.text);
     result.earlyFailureDispatch = parsed.dispatch;
-    this.store.addMessage(threadId, { role: "queen", text: parsed.reply || rv.text, meta: { providerId: rv.providerId, review: true, failureReview: true, dispatch: parsed.dispatch, ...(parsed.dispatch.length ? { suggestedOnly: true } : {}), ...(rv.session ? { cliSession: rv.session } : {}), ...queenActivityMeta(rv, reviewActivitySteps([result], parsed.dispatch, { proposed: true })) }, usage: rv.usage });
+    this.store.addMessage(threadId, { role: "queen", text: shownReply(parsed, rv.text), meta: { providerId: rv.providerId, review: true, failureReview: true, dispatch: parsed.dispatch, ...(parsed.dispatch.length ? { suggestedOnly: true } : {}), ...(rv.session ? { cliSession: rv.session } : {}), ...queenActivityMeta(rv, reviewActivitySteps([result], parsed.dispatch, { proposed: true })) }, usage: rv.usage });
     this.recordReviews([result], parsed, rv.providerId);
   }
 
@@ -5933,7 +6038,7 @@ export class Orchestrator {
       }
       const multiWtPause = canAutoRework && parsed.dispatch.length > 0 && uniqueUnmergedWts.length >= 2 && this.worktreesAllowed(project);
       const willAutoRework = canAutoRework && !turn?.stopped && !repeatedBlocker && !multiWtPause && parsed.dispatch.length > 0 && !parsed.userQuestions.length && !parsed.permissionRequests.length && !this.hasPendingPermissions(threadId) && !this.hasPendingQuestions(threadId);
-      const reviewMsg = this.store.addMessage(threadId, { role: "queen", text: parsed.reply || rv.text, meta: { providerId: rv.providerId, review: true, dispatch: parsed.dispatch, ...stepsMeta(parsed), ...(parsed.dispatch.length && !willAutoRework ? { suggestedOnly: true } : {}), ...(willAutoRework ? { autoReworkRound: reworkRound + 1 } : {}), ...(rv.session ? { cliSession: rv.session } : {}), ...queenActivityMeta(rv, reviewActivitySteps(reviewTargets, parsed.dispatch, { proposed: !willAutoRework })), ...cpMeta }, usage: rv.usage });
+      const reviewMsg = this.store.addMessage(threadId, { role: "queen", text: shownReply(parsed, rv.text), meta: { providerId: rv.providerId, review: true, dispatch: parsed.dispatch, ...stepsMeta(parsed), ...(parsed.dispatch.length && !willAutoRework ? { suggestedOnly: true } : {}), ...(willAutoRework ? { autoReworkRound: reworkRound + 1 } : {}), ...(rv.session ? { cliSession: rv.session } : {}), ...queenActivityMeta(rv, reviewActivitySteps(reviewTargets, parsed.dispatch, { proposed: !willAutoRework })), ...cpMeta }, usage: rv.usage });
       this.linkCheckpoint(threadId, cp, reviewMsg);
       this.recordReviews(reviewTargets, parsed, rv.providerId);
       if (repeatedBlocker) {

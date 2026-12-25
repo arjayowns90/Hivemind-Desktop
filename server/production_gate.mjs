@@ -295,7 +295,7 @@ export function createProductionGate({ store, now = Date.now }) {
     const pillars = arr(rev.contract.pillars).map((p) => {
       const g = gateRow(projectId, p.id, rev);
       const used = g.details?.proof || {};
-      return { id: p.id, title: p.title, methodId: p.methodId || null, state: g.state, open: pillarOpen(g), verdict: g.verdict, message: g.details?.message || null, basis: g.details?.basis || null, awaitingApproval: g.state !== "open_proven" && g.details?.awaitingApproval === true, captureHash: g.details?.captureHash || null, checkedAt: g.details?.checkedAt || null, needs: g.details?.needs || null, awaits: g.details?.awaits || null, reviewer: g.details?.reviewer || null, debt: arr(g.details?.debt), rejectedMethods: arr(g.details?.rejectedMethods), pivots: db().pivots(projectId, p.id), reviewRequired: g.details?.reviewRequired === true, proof: { launches: used.launches || 0, newAssets: arr(used.newAssets).length, ...budgetOf(p) } };
+      return { id: p.id, title: p.title, methodId: p.methodId || null, state: g.state, open: pillarOpen(g), verdict: g.verdict, message: g.details?.message || null, basis: g.details?.basis || null, awaitingApproval: g.state !== "open_proven" && g.details?.awaitingApproval === true, captureHash: g.details?.captureHash || null, checkedAt: g.details?.checkedAt || null, needs: g.details?.needs || null, awaits: g.details?.awaits || null, reviewer: g.details?.reviewer || null, debt: arr(g.details?.debt), rejectedMethods: arr(g.details?.rejectedMethods), pivots: db().pivots(projectId, p.id), reviewRequired: g.details?.reviewRequired === true, proof: { launches: used.launches || 0, newAssets: arr(used.newAssets).length, ...budgetOf(p, g) } };
     });
     const approved = rev.status === "approved";
     const resolved = rev.contract.status === "resolved";
@@ -307,17 +307,50 @@ export function createProductionGate({ store, now = Date.now }) {
   };
 
   // ==== Proof budget — bee starts count before they happen, new assets before they are taken over ====
-  function budgetOf(pillar) {
+  /**
+   * The limits of a pillar's proof. The contract names them; the user may change them in place (amendProofBudget). That
+   * change lives in the gate's own details, so a new contract revision ends it, and switchMethod() carries it along with
+   * the rest of a part that stays proven. Its revision is a note, never a reason to drop it.
+   */
+  function budgetOf(pillar, gate = null) {
     const cap = (v, dflt, max) => (Number.isInteger(v) && v >= 0 ? Math.min(v, max) : dflt);
-    return { maxLaunches: cap(pillar?.proof?.maxLaunches, PROOF_LIMITS.defaultLaunches, PROOF_LIMITS.maxLaunches), maxNewAssets: cap(pillar?.proof?.maxNewAssets, PROOF_LIMITS.defaultNewAssets, PROOF_LIMITS.maxNewAssets) };
+    const contractDefault = { maxLaunches: cap(pillar?.proof?.maxLaunches, PROOF_LIMITS.defaultLaunches, PROOF_LIMITS.maxLaunches), maxNewAssets: cap(pillar?.proof?.maxNewAssets, PROOF_LIMITS.defaultNewAssets, PROOF_LIMITS.maxNewAssets) };
+    const own = isObj(gate?.details?.proofBudget) ? gate.details.proofBudget : {};
+    const maxLaunches = cap(own.maxLaunches, contractDefault.maxLaunches, PROOF_LIMITS.maxLaunches);
+    const maxNewAssets = cap(own.maxNewAssets, contractDefault.maxNewAssets, PROOF_LIMITS.maxNewAssets);
+    return { maxLaunches, maxNewAssets, contractDefault, raisedByUser: maxLaunches > contractDefault.maxLaunches || maxNewAssets > contractDefault.maxNewAssets };
+  }
+  /**
+   * The user changes the proof limits of one part in place (ACT-03). Only this one note is written: the contract, its
+   * exported files, the gate state, the verdict, the exceptions and the used counts stay exactly as they are.
+   */
+  function amendProofBudget({ projectId, pillarId, revision, maxLaunches, maxNewAssets, userInitiated = false }) {
+    if (userInitiated !== true) throw fail("Only the user can change a proof budget.", 403);
+    const rev = contractRev(projectId);
+    if (!rev || rev.status !== "approved") throw fail("There is no approved production contract yet.");
+    if (revision !== rev.revision)
+      throw fail("The contract changed since you looked at it. Check it again.", 409, { code: "ERR_REVISION_MISMATCH" });
+    const p = pillarOf(rev, pillarId);
+    if (!p) throw fail("unknown pillar", 404);
+    if (drift(projectId, rev).stale)
+      throw fail(`${EXPORT_FILES.methods} was edited outside Hivemind. Approve the edit or restore the file first.`);
+    const used = gateRow(projectId, pillarId, rev).details?.proof || {};
+    for (const [n, max, spent, what] of [[maxLaunches, PROOF_LIMITS.maxLaunches, used.launches || 0, "launches"], [maxNewAssets, PROOF_LIMITS.maxNewAssets, arr(used.newAssets).length, "art files"]]) {
+      if (!Number.isInteger(n) || n < 0) throw fail(`The number of ${what} must be a whole number.`, 400);
+      if (n > max) throw fail(`A proof may use at most ${max} ${what}.`, 400);
+      if (n < spent) throw fail(`This proof already used ${spent} ${what}, so the limit cannot be lower.`);
+    }
+    saveDetails(projectId, pillarId, rev, { proofBudget: { maxLaunches, maxNewAssets, revision: rev.revision, at: now() } });
+    return budgetOf(p, gateRow(projectId, pillarId, rev));
   }
   /** Take one launch of a pillar's proof budget before the bee starts. -> { ok, refund() } | { ok: false, reason } */
   function reserveProofLaunch(projectId, pillarId) {
     const rev = contractRev(projectId);
     const p = pillarOf(rev, pillarId);
     if (!p) return { ok: false, reason: "This proof job names no pillar of the contract." };
-    const { maxLaunches } = budgetOf(p);
-    const used = gateRow(projectId, pillarId, rev).details?.proof || {};
+    const gate = gateRow(projectId, pillarId, rev);
+    const { maxLaunches } = budgetOf(p, gate);
+    const used = gate.details?.proof || {};
     if ((used.launches || 0) >= maxLaunches) return { ok: false, code: "proof_budget_spent", reason: `The proof of "${oneLine(p.title, 80)}" has used all of its ${maxLaunches} bee starts. Look at the result, then choose another method or go on yourself.` };
     const add = (n) => {
       const r = contractRev(projectId);
@@ -342,9 +375,10 @@ export function createProductionGate({ store, now = Date.now }) {
     if (!p) return { ok: false, reason: "This proof job names no pillar of the contract." };
     const fresh = arr(files).filter(isAssetFile).map((f) => String(f).replace(/\\/g, "/"));
     if (!fresh.length) return { ok: true, count: 0 };
-    const cur = gateRow(projectId, pillarId, rev).details?.proof || {};
+    const gate = gateRow(projectId, pillarId, rev);
+    const cur = gate.details?.proof || {};
     const all = [...new Set([...arr(cur.newAssets), ...fresh])];
-    const { maxNewAssets } = budgetOf(p);
+    const { maxNewAssets } = budgetOf(p, gate);
     const ok = all.length <= maxNewAssets;
     if (record && ok) saveDetails(projectId, pillarId, rev, { proof: { ...cur, newAssets: all } });
     return ok ? { ok, count: all.length } : { ok, count: all.length, reason: `A proof may add at most ${maxNewAssets} new asset files, and this would make ${all.length}. Prove the hardest case with fewer files.` };
@@ -618,7 +652,7 @@ export function createProductionGate({ store, now = Date.now }) {
 
   return {
     admit, status, isOpen, hasContract: (projectId) => Boolean(projectId && db()?.hasContract(projectId)), saveDraft, approve, exportContract, issueGrant, revokeGrant, evaluateGrants, acceptUnproven, approveProof, pivot, switchMethod, otherMethods, recordVerdict,
-    reserveProofLaunch, noteProofAssets, checkFiles, noteDebt, refreshDebt, noteDelivery, obligations, rejectedMethods, recipeHash, roleCard, approvedChecks, ownFiles, productionFiles, exceptionLines,
+    amendProofBudget, reserveProofLaunch, noteProofAssets, checkFiles, noteDebt, refreshDebt, noteDelivery, obligations, rejectedMethods, recipeHash, roleCard, approvedChecks, ownFiles, productionFiles, exceptionLines,
     attempts: (projectId, pillarId) => {
       const rev = contractRev(projectId);
       return rev ? db().listAttempts(projectId, pillarId, rev.revision) : [];

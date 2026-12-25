@@ -31,7 +31,7 @@ export const HISTORY_WORKER_CHARS = 600;
 /** Built-in CLI tool definitions (Read / Edit / Bash / Grep ...) carried by every run. */
 export const SYSTEM_TOOLS_TOKENS = 8_000;
 /** Base Queen Bee system prompt (format contract + delegation rules + provider table). */
-export const SYSTEM_PROMPT_TOKENS = 2_500;
+export const SYSTEM_PROMPT_TOKENS = 2_650; // v2.10.0: +150 for the app index (APP_INDEX_MAX_BYTES in app_actions.mjs)
 /** Average tool-schema cost of one enabled MCP server. */
 export const MCP_TOKENS_PER_SERVER = 1_500;
 /** Per-message framing overhead (role markers, separators). */
@@ -242,6 +242,7 @@ export function fitPromptBytes(head, tail, maxBytes, sep = "\n\n") {
 const flat = (v, max) => safeSlice(String(v || "").replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim(), 0, max);
 /** One Queen / Fast Coordinator history line ([worker] output clipped: the review digest carries the full batch). */
 export function queenHistoryLine(m) {
+  if (m?.meta?.appAction) return `[${m.role}] ${String(m.text ?? "")} (card: ${flat(m.meta.appAction.state, 20)})`; // what became of it
   if (m?.role !== "worker") return `[${m?.role}] ${String(m?.text ?? "")}`;
   const t = flat(m.text, HISTORY_WORKER_CHARS + 1);
   return `[worker] ${t.length > HISTORY_WORKER_CHARS ? `${safeSlice(t, 0, HISTORY_WORKER_CHARS)} …[clipped - full output on the worker record]` : t}`;
@@ -333,7 +334,7 @@ export function packHistory(messages, { budgetTokens = 0, maxBytes = Infinity, r
  * v2.4.2 (H3): bytes the Queen / Direct prompt frame takes around the history on a fresh turn (rules, skills, system
  * prompt, the new message / review tail + framing). Mirrors buildQueenContext's frameBytes (lines + tailBytes + 2048).
  */
-export const FRAME_TAIL_RESERVE_BYTES = 12_000 + 4096 + 2048;
+export const FRAME_TAIL_RESERVE_BYTES = 12_000 + 4096 + 2048 + 2400; // v2.10.0: +2400 for live app values (APP_TAIL_MAX_BYTES)
 /** Direct handoff prompts carry no Queen system prompt / review tail: the intro line, the new message and framing. */
 export const DIRECT_FRAME_RESERVE_BYTES = 2048 + 1024;
 export function estimateFrameBytes({ systemPromptTokens = SYSTEM_PROMPT_TOKENS, skillTokens = 0, ruleTokens = 0, historyStyle = "queen" } = {}) {

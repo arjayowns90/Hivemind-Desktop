@@ -186,6 +186,7 @@ describe("POST /api/grammar/fix route: auth, gates, routing, timeout, validation
 
   test("routes to the first eligible signed-in seat in Model Controls drag order, readOnly=true, and returns validated correction", async () => {
     srv.store.setProtocol("normal");
+    await srv.getDiscovery(); // v2.10.0: a seat has to exist (here: from the scan) before it can be ordered
     srv.store.setPriority({ order: ["unsigned", "qwen", "claude", "fable"] });
     srv.store.setPriority({ id: "qwen", prio: "normal" });
     srv.store.setPriority({ id: "claude", prio: "burn" });

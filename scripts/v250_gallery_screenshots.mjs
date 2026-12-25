@@ -1,4 +1,4 @@
-// Full-window (1440x900) GitHub visual gallery screenshots for Hivemind Desktop v2.5.0+ (13..38).
+// Full-window (1440x900) GitHub visual gallery screenshots for Hivemind Desktop v2.5.0+ (13..41).
 // 100% SYNTHETIC data in a throwaway Public temp directory, strict DOM privacy scan before every capture.
 // Usage: node scripts/v250_gallery_screenshots.mjs [--only-studio | --only-wizard] [output-folder] [browser-executable]
 import fs from "node:fs";
@@ -569,6 +569,36 @@ try {
       await evaluate(`document.querySelector(".pv-card")?.scrollIntoView({ block: "center" }); true`);
       await sleep(450);
       await shot("40-proof-gate-pivot-v29.png");
+
+      // ---- NEW v2.10.0: 1-click action cards in Chat. Real cards of the real registry; the clicks go through the real route.
+      // A Studio project has a chat per department: the cards belong in the one that is open on screen.
+      const openId = await evaluate(`localStorage.getItem("hmd_thread")`);
+      const { appActions, store } = demo.app;
+      const chat = store.state.threads.find((t) => t.id === openId && t.projectId === pid);
+      if (!chat) throw new Error("the open chat is not the Emberfall chat");
+      const used = { launches: 12, newAssets: ["idle.png", "run.png", "dodge.png", "signal.png"] };
+      rec.setGate({
+        projectId: pid, pillarId: "courier", revision: rev.revision, state: "locked", verdict: "UNVERIFIED",
+        details: { basis: "budget", message: "The proof launch limit is used up.", captureHash: capHash, proof: used },
+      });
+      store.updateSettings({ spellCheck: true });
+      const say = (role, text, meta = {}) => store.addMessage(chat.id, { role, text, meta });
+      const queen = { model: "Claude Opus 5.6 High" };
+      say("user", "Turn off spellcheck, please.");
+      say("queen", "Here is the switch. It changes when you click Apply.", queen);
+      appActions.offer(chat.id, [{ action: "spell_check", value: "off" }]);
+      await need(`!!document.querySelector('.aac-card [data-aac="apply"]')`);
+      await press('.aac-card [data-aac="apply"]');
+      await need(`!!document.querySelector('.aac-line [data-aac="undo"]')`);
+      say("user", "The courier proof ran out of launches. Can you raise the limit?");
+      say("queen", "All 12 launches are used. This raises the limit of the courier proof and keeps everything already approved.", queen);
+      appActions.offer(chat.id, [{ action: "proof_budget", target: "courier", value: { launches: 24, art_files: 24 } }]);
+      await need(`!!document.querySelector('.aac-card [data-aac="apply"]')`);
+      await evaluate(`document.querySelector("[data-pv-dismiss]")?.click(); true`); // room for the cards
+      await need(`!document.querySelector(".pv-card")`);
+      await evaluate(`(() => { const c = document.querySelector("#chatScroll"); c.scrollTop += document.querySelector(".aac-card").getBoundingClientRect().bottom - c.getBoundingClientRect().bottom + 90; return true; })()`);
+      await sleep(450);
+      await shot("41-app-action-card-v210.png");
     }
   }
 

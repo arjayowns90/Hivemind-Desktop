@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { PROTOCOLS, PRIOS, TASK_MODEL_SLOTS, DEFAULT_TASK_MODELS } from "./router.mjs";
-import { DEFAULT_ORDER, PROVIDER_CATALOG, DIRECT_PROVIDER_RE, SIGNIN_CLIS, MODEL_EFFORTS } from "./discovery.mjs";
+import { DEFAULT_ORDER, PROVIDER_CATALOG, EXTRA_CLI_IDS, DIRECT_PROVIDER_RE, SIGNIN_CLIS, MODEL_EFFORTS } from "./discovery.mjs";
 import { normalizeCapabilityDefaults } from "./capabilities.mjs";
 import { normalizeOnboarding, migrateOnboarding } from "./setup_defaults.mjs"; // v1.3.18 First-Time Setup
 import { DEFAULT_APPEARANCE, normalizeAppearance, migrateAppearance, STYLES } from "./appearance.mjs";
@@ -1273,6 +1273,17 @@ export function normalizeReview(r) {
  * (getThread / getMessages / saving / backups see them), but never a chat the user browses: every user-facing list
  * (state payload, search, sidebar, thread index, thread pickers, companion, auto-resume) goes through this predicate.
  */
+/**
+ * v2.10.0 (ACT-03) An action card whose live record is gone (restart, restored backup, forked chat): the permission to
+ * apply it lived in memory only, so a waiting card is over and a finished one keeps its receipt without Undo.
+ */
+export function settleAppAction(a) {
+  if (!a || typeof a !== "object") return a;
+  if (a.state === "pending") return { ...a, state: "expired", undo: false };
+  if (a.state === "applying") return { ...a, state: "unclear", undo: false };
+  return a.undo ? { ...a, undo: false } : a;
+}
+
 export const isUserVisibleThread = (t) => Boolean(t) && t.kind !== "dept";
 
 export const STUDIO_WORKSPACES = Object.freeze(["isolated_worktrees", "in_place_checkpointed"]);
@@ -1747,6 +1758,9 @@ function freshState() {
     activeProjectId: null,
   };
 }
+
+/** The settings of a brand-new profile: the list of keys the chat's registry has to know (ACT-01). */
+export const freshSettings = () => freshState().settings;
 
 // ==== More settings rules — pictures, spelling, sign-in bar, model choices ====
 /** v2.8.4 settings.localImage: { enabled, steps, width, height }; null = use config.json. strict: throw instead of dropping. */
@@ -3056,17 +3070,25 @@ export class StateStore {
     return protocol;
   }
 
+  /** v2.10.0 (ACT-01): a seat this app really has: the built-in table, the saved order, a local endpoint or the last scan. */
+  isKnownProvider(id) {
+    if (typeof id !== "string" || !id) return false;
+    return Object.hasOwn(PROVIDER_CATALOG, id) || EXTRA_CLI_IDS.includes(id) || this.state.order.includes(id)
+      || (this.state.settings.localEndpoints || []).some((e) => e?.id === id) || Boolean(this.scannedProviderIds?.().includes(id));
+  }
+
   setPriority({ order, id, prio } = {}) {
+    // everything is checked before anything changes
+    const unknown = [...(Array.isArray(order) ? order : []), ...(id !== undefined ? [id] : [])].find((x) => !this.isKnownProvider(x));
+    if (unknown !== undefined) throw Object.assign(new Error(`unknown provider '${String(unknown).slice(0, 64)}'`), { status: 400 });
+    if (id !== undefined && !PRIOS.includes(prio)) throw new Error(`unknown priority '${prio}' (use ${PRIOS.join(", ")})`);
     if (Array.isArray(order)) {
       const clean = [];
       for (const x of order) if (typeof x === "string" && !clean.includes(x)) clean.push(x);
       for (const x of this.state.order) if (!clean.includes(x)) clean.push(x);
       this.state.order = clean;
     }
-    if (id !== undefined) {
-      if (!PRIOS.includes(prio)) throw new Error(`unknown priority '${prio}' (use ${PRIOS.join(", ")})`);
-      this.state.priorities[id] = prio;
-    }
+    if (id !== undefined) this.state.priorities[id] = prio;
     this.save();
     this.emit("priority", { order: this.state.order, priorities: this.state.priorities });
     return { order: this.state.order, priorities: this.state.priorities };
@@ -3510,9 +3532,11 @@ export class StateStore {
       ...(src.importedFrom ? { importedFrom: src.importedFrom } : {}),
     };
     const list = all.slice(0, upTo + 1).map((m) => ({ ...m, id: newId("msg"), threadId: t.id, meta: m.meta && typeof m.meta === "object" ? structuredClone(m.meta) : {} }));
-    for (const m of list)
+    for (const m of list) {
       if (m.meta.stepChecklist)
         m.meta.stepChecklist = settleChecklist(m.meta.stepChecklist); // v1.2.34: the running bees belong to the original
+      if (m.meta.appAction) m.meta.appAction = settleAppAction(m.meta.appAction); // v2.10.0 (ACT-03): a click belongs to the original card
+    }
     this.state.threads.push(t);
     this.state.messages[t.id] = list;
     try { this.save(); } catch (e) {
