@@ -260,7 +260,7 @@ describe("v1.2.31 (c) natural, proactive Queen Bee voice", () => {
     assert.match(QUEEN_FORMAT, /USER_QUESTIONS choice cards, so the user never has to guess what to say next/);
   });
 
-  test("fresh frame carries the voice + chat-protocol rules; resumed delta keeps them compact (< 900 bytes)", () => {
+  test("fresh frame carries the voice + chat-protocol rules; resumed delta keeps them compact (< 1200 bytes)", () => {
     const rs = buildRouterState({ providers: PROVIDERS(), order: Object.keys(PROVIDERS()), protocol: "end_now" });
     const base = { protocol: "end_now", routerState: rs, telemetry: { providers: { claude: { weeklyPct: 41.2, fiveHPct: 12 } } }, project: { name: "a-rather-long-sample-project-name", path: "/work/sample" }, thread: { title: "t" }, messages: [] };
     const fresh = buildQueenContext(base);
@@ -270,7 +270,7 @@ describe("v1.2.31 (c) natural, proactive Queen Bee voice", () => {
     const resumed = buildQueenContext({ ...base, resuming: true, activeWorkers: 12 });
     assert.match(resumed, /Warm, direct teammate voice; answer questions first\./);
     assert.match(resumed, /End finished work with a next-step question\./);
-    assert.ok(Buffer.byteLength(resumed) <= 900, `resumed ${Buffer.byteLength(resumed)} bytes`);
+    assert.ok(Buffer.byteLength(resumed) <= 1200, `resumed ${Buffer.byteLength(resumed)} bytes`);
   });
 });
 

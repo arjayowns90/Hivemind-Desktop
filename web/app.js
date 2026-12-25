@@ -31,7 +31,7 @@ import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, def
 import { createHoldMove, beginResize } from "./hold_move.js";
 import { frameCoalescer, isResizing, onResizeEnd, cssZoom } from "./hold_move.js"; // v1.2.13 drag-time frame coalescing / deferral
 import { applyAppearance, withDefaults } from "./customizer.js";
-import { pinToBottom, diffLineHtml, inlineImageUrls, baseName, projectNameFromFolder, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml, userAttachmentsHtml, relTime, footTimeHtml, formatMsgTimeFull, usagePillHtml, queueChipsHtml, filesFromTransfer, copyReplyFromClick, importedReplyParts, vizFramesHtml, fileChangesHtml, chatPartSig, formatElapsed, activityLabel, insertLiveMessage, permissionCardHtml, choiceCardHtml, choicePanelHtml, latestChoiceCardId, pendingChoiceCard, hiddenChoiceAnswerIndexes, applyMessageMeta } from "./render_utils.js";
+import { pinToBottom, diffLineHtml, inlineImageUrls, baseName, projectNameFromFolder, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml, userAttachmentsHtml, relTime, footTimeHtml, formatMsgTimeFull, usagePillHtml, queueChipsHtml, filesFromTransfer, copyReplyFromClick, importedReplyParts, vizFramesHtml, fileChangesHtml, chatPartSig, formatElapsed, activityLabel, insertLiveMessage, permissionCardHtml, choiceCardHtml, choicePanelHtml, latestChoiceCardId, pendingChoiceCard, pendingChoiceCards, hiddenChoiceAnswerIndexes, applyMessageMeta } from "./render_utils.js";
 import { createContextMenu } from "./context_menu.js";
 import { threadMenu, projectMenu, fileLinkMenu, imageMenu, webLinkMenu, messageMenu, beeMenu, panelMenu, editMenu, panelSubmenu, dividerMenu, topBarMenu, autoHideItem } from "./menu_items.js";
 import { createSidePreview } from "./side_preview.js";
@@ -2952,11 +2952,13 @@ function activeChoiceForThread(threadId) {
   if (S.reopenChoice && S.reopenChoice.threadId === threadId) {
     const latestId = latestChoiceCardId(msgs);
     const m = msgs.find((x) => x && x.id === S.reopenChoice.messageId);
-    if (m && m.id === latestId && m.meta?.questions?.status === "answered") return { msg: m, isReopen: true };
+    if (m && m.id === latestId && m.meta?.questions?.status === "answered") return { msg: m, isReopen: true, queued: 0 };
     S.reopenChoice = null;
   }
   const pending = pendingChoiceCard(msgs);
-  return pending ? { msg: pending, isReopen: false } : null;
+  if (!pending) return null;
+  const queued = Math.max(0, pendingChoiceCards(msgs).length - 1);
+  return { msg: pending, isReopen: false, queued };
 }
 function getChoiceDraft(threadId, msg, isReopen) {
   const key = choiceDraftKey(threadId, msg.id);
@@ -2980,6 +2982,13 @@ function getChoiceDraft(threadId, msg, isReopen) {
 function choiceDockSig(msg, draft, isReopen) {
   return `${msg.id}|${msg.meta?.questions?.status}|${isReopen ? 1 : 0}|${draft.step}|${draft.collapsed ? 1 : 0}|${draft.submitting ? 1 : 0}|${JSON.stringify(draft.answers)}`;
 }
+function syncChoiceQueueBadgeInPlace(dockEl, queued) {
+  const badge = dockEl?.querySelector("[data-choice-queue-badge]");
+  if (!badge) return;
+  const count = Math.max(0, Number(queued) || 0);
+  badge.hidden = count <= 0;
+  badge.textContent = count > 0 ? `+${count} queued` : "";
+}
 function renderChoiceDockFor(dockEl, threadId, { force = false } = {}) {
   if (!dockEl) return;
   const active = activeChoiceForThread(threadId);
@@ -2991,11 +3000,22 @@ function renderChoiceDockFor(dockEl, threadId, { force = false } = {}) {
     }
     return;
   }
-  const { msg, isReopen } = active;
+  const { msg, isReopen, queued = 0 } = active;
   const draft = getChoiceDraft(threadId, msg, isReopen);
   const sig = choiceDockSig(msg, draft, isReopen);
   dockEl.hidden = false;
-  if (!force && dockEl._choiceSig === sig && dockEl.firstElementChild) return;
+  const focusedOther = document.activeElement?.classList?.contains("choice-other") && dockEl.contains(document.activeElement)
+    ? document.activeElement
+    : null;
+  // Keep active DOM intact (and never steal focus from the "Other" input) when the active card itself hasn't changed;
+  // newly queued questions only update the badge in place.
+  if (dockEl._choiceSig === sig && dockEl.firstElementChild && (!force || focusedOther)) {
+    syncChoiceQueueBadgeInPlace(dockEl, queued);
+    return;
+  }
+  const otherState = focusedOther
+    ? { step: focusedOther.dataset.choiceOther, start: focusedOther.selectionStart, end: focusedOther.selectionEnd }
+    : null;
   dockEl._choiceSig = sig;
   dockEl.innerHTML = choicePanelHtml(msg, {
     step: draft.step,
@@ -3003,7 +3023,15 @@ function renderChoiceDockFor(dockEl, threadId, { force = false } = {}) {
     answers: draft.answers,
     reopened: isReopen,
     submitting: draft.submitting,
+    queued,
   });
+  if (otherState && String(draft.step) === String(otherState.step)) {
+    const nextInp = dockEl.querySelector(`.choice-other[data-choice-other="${draft.step}"]`);
+    if (nextInp) {
+      nextInp.focus({ preventScroll: true });
+      try { if (otherState.start != null) nextInp.setSelectionRange(otherState.start, otherState.end ?? otherState.start); } catch { /* ignore */ }
+    }
+  }
 }
 function renderChoiceDock(force = false) {
   renderChoiceDockFor($("#choiceDock"), S.threadId, { force });

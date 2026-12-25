@@ -2,6 +2,12 @@
 
 All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
 
+## v2.10.2
+
+**Queued Question Boxes & Active Typing Protection**
+- **FIFO question queue (`web/render_utils.js`, `web/app.js`):** Pending Queen Bee question boxes now queue cleanly in arrival order (oldest first) instead of a newly arriving question replacing the box you are currently answering. Once you submit or dismiss the active question box, the next queued question slides in immediately.
+- **In-place queue badge & zero-blur typing lock (`web/app.js`, `web/styles.css`):** When another question arrives while you are typing in the **Other** answer box, the active question DOM stays intact (preserving cursor focus and every keystroke) and quietly shows a `+N queued` badge in the card header and collapsed bar.
+
 ## v2.10.1
 
 **Studio Job Finished Card Auto-Hide & Tooltip Path Overflow Fix**

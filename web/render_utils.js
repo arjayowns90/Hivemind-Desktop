@@ -815,15 +815,21 @@ export function hiddenChoiceAnswerIndexes(msgs) {
   return hidden;
 }
 
-/** Latest pending Queen Bee choice-card message in a thread's message list (or null). */
-export function pendingChoiceCard(msgs) {
+/** All pending Queen Bee choice-card messages in a thread in chronological FIFO order (oldest first). */
+export function pendingChoiceCards(msgs) {
   const list = Array.isArray(msgs) ? msgs : [];
-  for (let i = list.length - 1; i >= 0; i--) {
+  const out = [];
+  for (let i = 0; i < list.length; i++) {
     const m = list[i];
     const q = m?.meta?.questions;
-    if (m?.role === "system" && q && q.status === "pending" && Array.isArray(q.items) && q.items.length) return m;
+    if (m?.role === "system" && q && q.status === "pending" && Array.isArray(q.items) && q.items.length) out.push(m);
   }
-  return null;
+  return out;
+}
+
+/** First (oldest) pending Queen Bee choice-card message in a thread's message list (or null) — FIFO queue so newer questions never replace the active box. */
+export function pendingChoiceCard(msgs) {
+  return pendingChoiceCards(msgs)[0] || null;
 }
 
 /**
@@ -869,6 +875,8 @@ export function choicePanelHtml(m, state = {}) {
   const reopened = Boolean(state.reopened);
   const collapsed = Boolean(state.collapsed);
   const submitting = Boolean(state.submitting);
+  const queued = !reopened ? Math.max(0, Number(state.queued) || 0) : 0;
+  const queueBadgeHtml = `<span class="choice-queue-badge" data-choice-queue-badge${queued > 0 ? "" : " hidden"} aria-live="polite">${queued > 0 ? `+${queued} queued` : ""}</span>`;
   const closeAttr = reopened ? `data-choice-cancel="${id}"` : `data-choice-dismiss="${id}"`;
   const closeLabel = reopened ? "Cancel changing answer" : "Dismiss questions";
   const closeTip = reopened ? "Cancel" : "Dismiss";
@@ -876,7 +884,7 @@ export function choicePanelHtml(m, state = {}) {
 
   if (collapsed) {
     const barLabel = `${total} question${total === 1 ? "" : "s"} waiting`;
-    return `<section class="choice-panel is-collapsed" data-choice-card="${id}"${reopened ? ' data-choice-reopen="1"' : ""} data-choice-step="${step}" data-choice-total="${total}" role="region" aria-label="Pending questions" tabindex="-1"><button type="button" class="choice-bar-open" data-choice-expand aria-expanded="false"${disAttr}><svg class="choice-q-ico" aria-hidden="true"><use href="#i-question"/></svg><span class="choice-bar-txt">${e(barLabel)}</span><svg class="choice-bar-chev" aria-hidden="true"><use href="#i-chev-up"/></svg></button><button type="button" class="choice-ico-btn choice-close" ${closeAttr} aria-label="${closeLabel}" data-tip="${closeTip}"${disAttr}><svg aria-hidden="true"><use href="#i-x"/></svg></button></section>`;
+    return `<section class="choice-panel is-collapsed" data-choice-card="${id}"${reopened ? ' data-choice-reopen="1"' : ""} data-choice-step="${step}" data-choice-total="${total}" role="region" aria-label="Pending questions" tabindex="-1"><button type="button" class="choice-bar-open" data-choice-expand aria-expanded="false"${disAttr}><svg class="choice-q-ico" aria-hidden="true"><use href="#i-question"/></svg><span class="choice-bar-txt">${e(barLabel)}</span>${queueBadgeHtml}<svg class="choice-bar-chev" aria-hidden="true"><use href="#i-chev-up"/></svg></button><button type="button" class="choice-ico-btn choice-close" ${closeAttr} aria-label="${closeLabel}" data-tip="${closeTip}"${disAttr}><svg aria-hidden="true"><use href="#i-x"/></svg></button></section>`;
   }
 
   const item = q.items[step];
@@ -892,7 +900,7 @@ export function choicePanelHtml(m, state = {}) {
     : "";
 
   const multiTag = multi ? `<div class="choice-multi-row"><span class="choice-multi-tag">Multi-select</span></div>` : "";
-  const headHtml = `<div class="choice-panel-head"><svg class="choice-q-ico" aria-hidden="true"><use href="#i-question"/></svg><div class="choice-q-wrap"><div class="choice-q-title"><span class="choice-q-num">${step + 1}.</span> ${e(item.question)}</div>${multiTag}</div><div class="choice-head-acts">${pagerHtml}<button type="button" class="choice-ico-btn" data-choice-collapse aria-label="Collapse questions" aria-expanded="true" data-tip="Collapse (Esc)"${disAttr}><svg aria-hidden="true"><use href="#i-chev-down"/></svg></button><button type="button" class="choice-ico-btn choice-close" ${closeAttr} aria-label="${closeLabel}" data-tip="${closeTip}"${disAttr}><svg aria-hidden="true"><use href="#i-x"/></svg></button></div></div>`;
+  const headHtml = `<div class="choice-panel-head"><svg class="choice-q-ico" aria-hidden="true"><use href="#i-question"/></svg><div class="choice-q-wrap"><div class="choice-q-title"><span class="choice-q-num">${step + 1}.</span> ${e(item.question)}</div>${multiTag}</div><div class="choice-head-acts">${queueBadgeHtml}${pagerHtml}<button type="button" class="choice-ico-btn" data-choice-collapse aria-label="Collapse questions" aria-expanded="true" data-tip="Collapse (Esc)"${disAttr}><svg aria-hidden="true"><use href="#i-chev-down"/></svg></button><button type="button" class="choice-ico-btn choice-close" ${closeAttr} aria-label="${closeLabel}" data-tip="${closeTip}"${disAttr}><svg aria-hidden="true"><use href="#i-x"/></svg></button></div></div>`;
 
   const optsHtml = options.map((opt, oi) => {
     const sel = selectedSet.has(opt);
