@@ -26,13 +26,13 @@ official CLIs you have installed and signed in to, and tracks each provider's us
   reviews every result; a short slash command such as `/a` sends a task straight to one model.
 - **Hivemind Studio (3-tier departments).** Turn on Hive Studio per project to split work across unlimited customizable
   departments (Game Dev, Desktop App, Web App, or Blank presets plus add-ons). Each department gets its own persistent
-  Lead bee, owned folders, Pollen Queue, memory, and **🍯 Wax Seal** verification gate inside the golden beehive floor plan.
-- **✨ Guided Project Creator.** Go from an idea to a ready project in six steps: pick Game, Desktop App, Web App or
+  Lead bee, owned folders, Pollen Queue, memory, and **Wax Seal** verification gate inside the golden beehive floor plan.
+- **Guided Project Creator.** Go from an idea to a ready project in six steps: pick Game, Desktop App, Web App or
   Custom, click through design choices, approve concept art, compare & challenge real best-practice production methods
   (zero static templates), and launch with a server-enforced Wave 0 Proof Gate and mapped Studio departments.
 - **Built-in 3-Seat Collaborative Review Council.** Run a 3-round read-only council (propose, critique, co-edited shared
   plan & weighted sign-off) with a live cost quote before launch and automatic exclusion of the active Queen seat.
-- **Opt-in 🍯 Honey Climb & 🐝 Ever-Buzz (∞).** Measured improvement loops and long-running background cycles that rest
+- **Opt-in Honey Climb & Ever-Buzz.** Measured improvement loops and long-running background cycles that rest
   with 0 tokens between checks, stop cleanly on quota ceilings, and only arm on your explicit click.
 - **Live bee status.** The Bees panel lists queued, running and finished bees, and each running bee shows one line
   about what it is doing now, such as "Reading session_verify.js".
@@ -93,7 +93,7 @@ Click any image to view full size. Every major workspace view, stage tab, and se
 ### New in v2.7 — Guided Project Creator
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/35-guided-creator-concept-art.png" alt="Guided Project Creator on the concept art step for a synthetic game, showing three generated pictures with Approve, Reroll, Tweak and Upload Image buttons"><br><sub><b>Approve the look first (v2.7):</b> Three concept pictures per project, made by Gemini or uploaded by you, with <b>✓ Yeah</b>, <b>↻ Reroll</b> and <b>✎ Tweak</b>.</sub></td>
+    <td width="50%"><img src="docs/screenshots/35-guided-creator-concept-art.png" alt="Guided Project Creator on the concept art step for a synthetic game, showing three generated pictures with Approve, Reroll, Tweak and Upload Image buttons"><br><sub><b>Approve the look first (v2.7):</b> Three concept pictures per project, made by Gemini or uploaded by you, with <b>Yeah</b>, <b>Reroll</b> and <b>Tweak</b>.</sub></td>
     <td width="50%"><img src="docs/screenshots/36-guided-creator-launch.png" alt="Guided Project Creator summary showing the new project folder, a three-wave plan, approved pictures and eight Studio departments with their folders"><br><sub><b>Ready to launch (v2.7):</b> Folder, design bible, wave plan, first local commit and mapped Studio departments. No AI starts until you ask.</sub></td>
   </tr>
 </table>
@@ -101,11 +101,11 @@ Click any image to view full size. Every major workspace view, stage tab, and se
 ### New in v2.6 — Hivemind Studio, 3-Seat Review Council, Honey Climb & Wax Seal
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/31-studio-hive-view.png" alt="Hivemind Studio cutaway beehive floor plan showing Queen's Chamber, eight equal-sized departments with active rooms glowing in place, Wax Seal check status, and live Studio bees"><br><sub><b>Hivemind Studio — Hive View (v2.6):</b> Cutaway beehive floor plan with Queen's Chamber, active department rooms glowing in place, and <b>🍯 Wax Seal</b> verification.</sub></td>
-    <td width="50%"><img src="docs/screenshots/32-studio-department-room.png" alt="Inside a Hivemind Studio department room showing the Lead bee, buzzing worker bee, Pollen Queue checklist, and Selected Worker / Dept Lead & Memory inspector"><br><sub><b>Department Room &amp; 🌼 Pollen Queue (v2.6):</b> Enter any room to inspect its Lead bee, buzzing workers, structured task queue, and department memory.</sub></td>
+    <td width="50%"><img src="docs/screenshots/31-studio-hive-view.png" alt="Hivemind Studio cutaway beehive floor plan showing Queen's Chamber, eight equal-sized departments with active rooms glowing in place, Wax Seal check status, and live Studio bees"><br><sub><b>Hivemind Studio — Hive View (v2.6):</b> Cutaway beehive floor plan with Queen's Chamber, active department rooms glowing in place, and <b>Wax Seal</b> verification.</sub></td>
+    <td width="50%"><img src="docs/screenshots/32-studio-department-room.png" alt="Inside a Hivemind Studio department room showing the Lead bee, buzzing worker bee, Pollen Queue checklist, and Selected Worker / Dept Lead & Memory inspector"><br><sub><b>Department Room &amp; Pollen Queue (v2.6):</b> Enter any room to inspect its Lead bee, buzzing workers, structured task queue, and department memory.</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/33-studio-setup.png" alt="Hive Studio Setup modal showing Game Dev, Web App, Desktop App and Blank presets, workspace isolation mode, opt-in Honey Climb and Ever-Buzz switches, and editable department owned folders"><br><sub><b>Studio Setup (v2.6):</b> Presets, unlimited customizable departments, owned-folder routing, and opt-in <b>🍯 Honey Climb</b> &amp; <b>🐝 Ever-Buzz (∞)</b> switches.</sub></td>
+    <td width="50%"><img src="docs/screenshots/33-studio-setup.png" alt="Hive Studio Setup modal showing Game Dev, Web App, Desktop App and Blank presets, workspace isolation mode, opt-in Honey Climb and Ever-Buzz switches, and editable department owned folders"><br><sub><b>Studio Setup (v2.6):</b> Presets, unlimited customizable departments, owned-folder routing, and opt-in <b>Honey Climb</b> &amp; <b>Ever-Buzz</b> switches.</sub></td>
     <td width="50%"><img src="docs/screenshots/34-studio-council.png" alt="Built-in 3-Seat Collaborative Review Council tab showing Round 1 Propose, Round 2 Critique, Round 3 Vote, unanimous 3-0 headcount, 183/183 weighted score, and co-edited plan sections"><br><sub><b>3-Seat Review Council (v2.6):</b> 3-round read-only collaborative council with live cost quotes, raw headcount + weighted tally, and shared-plan sign-off.</sub></td>
   </tr>
 </table>

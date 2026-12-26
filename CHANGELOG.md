@@ -134,9 +134,9 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
 
 ## v2.7.0
 
-**✨ Guided Project Creator, plus Permission, Project Linking & Thinking Indicator Fixes**
-- **✨ Guided Project Creator (`server/project_wizard.mjs`, `web/project_wizard.js`):** Turn an idea into a ready project in five steps. Open it from the ✨ button above the chat list or **`✨ Guided Creator`** in the Studio tab, pick **Game**, **Desktop App**, **Web App** or **Custom**, click through the design choices, and optionally let an AI ask 3 to 4 follow-up questions.
-- **Concept art you approve:** Each project type has three picture slots with **Generate**, **✓ Yeah**, **↻ Reroll**, **✎ Tweak** and **📎 Upload Image**. Pictures come from your Gemini sign-in through Antigravity, or from a Gemini / OpenAI image key when that is set up; the dialog names every service that may be used, in order, and closing it cancels a running picture. A Gemini seat on SAVE is used only after you say yes. You can continue with any number of pictures, including none.
+**Guided Project Creator, plus Permission, Project Linking & Thinking Indicator Fixes**
+- **Guided Project Creator (`server/project_wizard.mjs`, `web/project_wizard.js`):** Turn an idea into a ready project in five steps. Open it from the sparkle button above the chat list or **`Guided Creator`** in the Studio tab, pick **Game**, **Desktop App**, **Web App** or **Custom**, click through the design choices, and optionally let an AI ask 3 to 4 follow-up questions.
+- **Concept art you approve:** Each project type has three picture slots with **Generate**, **Yeah**, **Reroll**, **Tweak** and **Upload Image**. Pictures come from your Gemini sign-in through Antigravity, or from a Gemini / OpenAI image key when that is set up; the dialog names every service that may be used, in order, and closing it cancels a running picture. A Gemini seat on SAVE is used only after you say yes. You can continue with any number of pictures, including none.
 - **A project that is ready to start:** The creator makes the folders, saves approved pictures in `docs/references/`, writes `docs/DESIGN_BIBLE.md`, `docs/VISUAL_TARGETS.md`, a three-wave `planned.md`, `README.md` and `.gitignore`, makes a first local git commit (never pushed), turns on Hive Studio and gives every department its folders. It then stops on a summary; no AI starts until you ask.
 - **Folder and image safety (`DAT-11`):** New projects are refused in drive roots, system, AppData and credential folders, Hivemind's own data folder, any folder that already has files and any folder that already is a project. Only real images from Hivemind's own attachments can be copied into a project.
 - **Allow no longer sends your request twice (`WRK-21`):** Approving a permission card on a turn whose bees or Studio job already started used to put the same prompt in the queue again. Allow now only grants access there. The same goes for a **Request Review** plan once you approve it, whether you click Allow before or after Approve; a rejected plan keeps its retry. A request that was blocked before anything started is still sent again after you allow it. "Allow once" for web search on a running turn covers your next message, and a Start Work run that waited on the card continues.
@@ -148,20 +148,20 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
 ## v2.6.1
 
 **Studio Setup, Usage Ledger, YouTube Fullscreen & Browser Page Speed Fixes**
-- **Studio Setup, `+ Add Dept` & room filter clicks (`MNU-10`):** Fixed `#view-board[data-studio-sub]` swallowing clicks inside the Studio bar so **`⚙ Studio Setup`**, **`+ Add Dept`**, and **`All / Active / Idle`** always respond. Enforced single ownership of the shared `#modalBack` backdrop across Settings, Chat Import, and Studio Setup (fixing stale sessions after replacing a dialog and preventing closed Chat Import dialogs from swallowing `Escape`).
+- **Studio Setup, `+ Add Dept` & room filter clicks (`MNU-10`):** Fixed `#view-board[data-studio-sub]` swallowing clicks inside the Studio bar so **`Studio Setup`**, **`+ Add Dept`**, and **`All / Active / Idle`** always respond. Enforced single ownership of the shared `#modalBack` backdrop across Settings, Chat Import, and Studio Setup (fixing stale sessions after replacing a dialog and preventing closed Chat Import dialogs from swallowing `Escape`).
 - **Usage `Ledger` panel visibility & scrolling (`MNU-11`):** Fixed opening **Ledger** inside `LIVE USAGE` collapsing the box to its single-line `ultrathin` header strip. Opening Ledger now always shows its `7d / 30d / All` range pills and group tabs (with clear loading, empty, or error text), replaces the usage bars while open so it scrolls smoothly inside short or narrow sidebar panes, and restores the bars and auto-density cleanly on close.
 - **Monitor fullscreen video reliability (`BRW-11`, `MNU-02`):** Fixed YouTube and HTML5 videos being kicked back out of fullscreen during window resize reflows. The shell now notifies the UI before resizing, keeps fullscreen painted across transient non-modal hides, blocks layout-profile auto-switches while a video fills the monitor, recognizes `.modal-overlay` dialogs so real dialogs still exit fullscreen cleanly, and blocks background agent tabs from taking over the monitor.
 - **Faster browser pages & YouTube comments (`BRW-06`, `BRW-12`, `GPU-12`):** Removed global `style` observation and whole-document YouTube subtree mutation scanning from `page_dock_init.js` (targeted YouTube bar elements + `yt-*` events; comment/feed/player filtering + scan backoff on other sites), throttled `page_state_init.js` mutation and resize restore checks to 250 ms, pre-seeded the clean Chromium User-Agent read-only at startup to eliminate first-tab reloads, and cached the WebView2 page address & environment in the ad-block handler while returning an empty `204` for blocked ad requests (keeping hard `403` for loopback server isolation).
 
 ## v2.6.0
 
-**Hivemind Studio, Built-in 3-Seat Review Council, 🍯 Honey Climb, 🐝 Ever-Buzz (∞) & 🍯 Wax Seal**
-- **Unified `Studio` Tab & 3-Tier Hivemind Studio (`HST-01..08`):** Replaces `Board & Graph` (preserving saved layouts) with `Hive View | Kanban | Graph | Council`. Toggle **`⬢ Hive Studio`** per project in the Protocol bar (`#bees` stays byte-identical when Studio is OFF). Tier 1 Queen delegates to persistent Tier 2 Department Leads (read-only managers on hidden threads) who coordinate Tier 3 workers (strict depth-3 cap).
-- **Unlimited 0-to-30+ Customizable Departments (`server/studio_presets.mjs`, `web/studio_setup.js`):** Flat equal-sized floor-plan room grid inside the golden cutaway beehive shell (`👑 Queen's Chamber` at top, **`🍯 Wax Seal`** at bottom, active rooms glowing in place, `All | Active | Idle` filters + search + zoom/pan). Includes `Game Dev (8)`, `Desktop App (4)`, `Web App (4)`, and `Blank (0)` editable JSON presets, 1-click System Add-Ons, deterministic Repo Auto-Suggest, searchable icon picker, owned-folder prefix routing, and Archive/Split/Merge/Delete.
-- **Department Micro View & **`🌼 Pollen Queue`**:** Click any room to enter its hexagonal bee room with Lead & worker bees, crash-proof structured sub-task claims (`🌼 Pollen Queue`), spend meter (`N/24`), and slide-in `Selected Worker | Dept Lead & Memory` inspector.
+**Hivemind Studio, Built-in 3-Seat Review Council, Honey Climb, Ever-Buzz & Wax Seal**
+- **Unified `Studio` Tab & 3-Tier Hivemind Studio (`HST-01..08`):** Replaces `Board & Graph` (preserving saved layouts) with `Hive View | Kanban | Graph | Council`. Toggle **`Hive Studio`** per project in the Protocol bar (`#bees` stays byte-identical when Studio is OFF). Tier 1 Queen delegates to persistent Tier 2 Department Leads (read-only managers on hidden threads) who coordinate Tier 3 workers (strict depth-3 cap).
+- **Unlimited 0-to-30+ Customizable Departments (`server/studio_presets.mjs`, `web/studio_setup.js`):** Flat equal-sized floor-plan room grid inside the golden cutaway beehive shell (`Queen's Chamber` at top, **`Wax Seal`** at bottom, active rooms glowing in place, `All | Active | Idle` filters + search + zoom/pan). Includes `Game Dev (8)`, `Desktop App (4)`, `Web App (4)`, and `Blank (0)` editable JSON presets, 1-click System Add-Ons, deterministic Repo Auto-Suggest, searchable icon picker, owned-folder prefix routing, and Archive/Split/Merge/Delete.
+- **Department Micro View & `Pollen Queue`:** Click any room to enter its hexagonal bee room with Lead & worker bees, crash-proof structured sub-task claims (`Pollen Queue`), spend meter (`N/24`), and slide-in `Selected Worker | Dept Lead & Memory` inspector.
 - **Built-in 3-Seat Collaborative Review Council (`server/council.mjs`, `web/studio_council_view.js`):** 3-round read-only council with shared-plan co-editing, live cost quote before launch, automatic exclusion of the active Queen model (defaulting to Fable 5.2 + Astra 6.3 + Gemini 4 Neon High), one-time legacy default migration with user-edit preservation, and commit-SHA `targetHash` outdated detection.
-- **Opt-in `🍯 Honey Climb` & `🐝 Ever-Buzz (∞)` (`server/cycle_engine.mjs`, `server/hill_climb.mjs`, `server/hill_verify.mjs`):** Both OFF by default with user-only arming (`HIL-01`), server-measured median/MAD verification, combined Performance + Reference Image dual-gate support, blind swapped visual critic, retained first-render visual approval picture (`<dataDir>/honey-climb-captures/`), 0-token resting between cycles, monotonic quota tracking using genuine per-window telemetry timestamps (`PST-01`), clean `WIND DOWN` / `END NOW` parking, and paused-climb Resume / Stop recovery cards.
-- **`🍯 Wax Seal` & Checkpointed Workspace Safety (`server/scoped_snapshots.mjs`, `server/git_worktrees.mjs`):** Pre-merge verification gate returns honest amber **`unverified`** (requiring explicit Merge confirmation) when zero project checks run in a fresh worktree; fail-closed unknown-ancestry worktree protection; Isolated mid-job containment guard; and Checkpointed Unreal-safe scoped snapshots with per-file hash-checked Restore, ordinary-bee **"Review changed files"** action, outside-department change warnings, startup orphan reconciliation (`DAT-03`), and automatic 14-day closed-snapshot pruning.
+- **Opt-in `Honey Climb` & `Ever-Buzz` (`server/cycle_engine.mjs`, `server/hill_climb.mjs`, `server/hill_verify.mjs`):** Both OFF by default with user-only arming (`HIL-01`), server-measured median/MAD verification, combined Performance + Reference Image dual-gate support, blind swapped visual critic, retained first-render visual approval picture (`<dataDir>/honey-climb-captures/`), 0-token resting between cycles, monotonic quota tracking using genuine per-window telemetry timestamps (`PST-01`), clean `WIND DOWN` / `END NOW` parking, and paused-climb Resume / Stop recovery cards.
+- **`Wax Seal` & Checkpointed Workspace Safety (`server/scoped_snapshots.mjs`, `server/git_worktrees.mjs`):** Pre-merge verification gate returns honest amber **`unverified`** (requiring explicit Merge confirmation) when zero project checks run in a fresh worktree; fail-closed unknown-ancestry worktree protection; Isolated mid-job containment guard; and Checkpointed Unreal-safe scoped snapshots with per-file hash-checked Restore, ordinary-bee **"Review changed files"** action, outside-department change warnings, startup orphan reconciliation (`DAT-03`), and automatic 14-day closed-snapshot pruning.
 
 ## v2.5.4
 
@@ -233,7 +233,7 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
 **Agent Browser Approval Scopes (`Allow once` / `Allow this site` / `Allow always`) & Unified Chat-Bar Permissions Menu**
 - **Granular Browser approval cards (`BRW-04`):** New-site prompts now offer **Allow once**, **Allow this site**, **Allow always (all sites)**, and **Deny**; download prompts offer **Allow once**, **Allow downloads on this site**, **Allow downloads always**, and **Deny**.
 - **Strict safety line on passwords & payments:** Password/credential typing and checkout/payment/purchase clicks ALWAYS require explicit per-action **`Allow once`** approval — never bypassed by `Allow always` switches and never persisted, with kind-bound native preflight approval (`approvedSensitiveKind`) so a download approval can never bleed into a checkout or password action.
-- **Unified chat-bar **`🛡 Turbo`** menu + **Settings › Safety**:** Clicking the shield button on the chat bar now controls both **Folder & Terminal** (`Turbo` / `Request Review` / `Read-Only`) and **Browser (Sites & Downloads)** (`Allow all sites`, `Allow all downloads`, and `Reset saved browser approvals`) in one place, backed by persisted, revocable per-site management in Settings › Safety (with Astra 6.3 High diff sweep fixes applied).
+- **Unified chat-bar `Turbo` menu + Settings › Safety:** Clicking the shield button on the chat bar now controls both **Folder & Terminal** (`Turbo` / `Request Review` / `Read-Only`) and **Browser (Sites & Downloads)** (`Allow all sites`, `Allow all downloads`, and `Reset saved browser approvals`) in one place, backed by persisted, revocable per-site management in Settings › Safety (with Astra 6.3 High diff sweep fixes applied).
 
 ## v2.4.3
 
@@ -309,7 +309,7 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
 - **Whole-plan Start Work (`WRK-12`):** Unified the Start button and Start Work timer onto one server-side persisted plan-run controller that advances wave → next wave across `planned.md` automatically, while stopping cleanly on errors, pending approval/question/permission cards, Wind Down/End Now, 2 consecutive zero-progress passes, or 3 passes on one wave (and loading safely as `paused_on_restart` on app reboot).
 - **Strict Model Controls routing order (`WRK-13`):** Removed weekly pace-line demotion and cheap-task price-tier overrides in `server/router.mjs` so eligible non-`SAVE` seats are picked strictly in your Model Controls list order (keeping concurrency-full spill when Claude's parallel slots are full).
 - **Full New Chat isolation (`CTX-02`):** Fresh New Chats no longer inherit the previous project's `notes.md` handoff bar, Terminal working directory (server `/api/terminal/start` now opens your home folder instead of falling back to `activeProjectId`), permissions, direct model, or file links.
-- **Chat links, per-file-type click settings & UI polish (`MNU-08`, `MNU-09`):** Added **Settings › Window › Chat Links** with per-file-type click defaults (plus Side Panel media playback via `/api/file/media`), unified the Chat Background right-click menu, removed remaining Bees/overflow scrollbars, and removed visible `⋮⋮` drag grips while keeping empty-space drag working across every strip.
+- **Chat links, per-file-type click settings & UI polish (`MNU-08`, `MNU-09`):** Added **Settings › Window › Chat Links** with per-file-type click defaults (plus Side Panel media playback via `/api/file/media`), unified the Chat Background right-click menu, removed remaining Bees/overflow scrollbars, and removed the visible dotted drag grips while keeping empty-space drag working across every strip.
 - **Real "Model Sync" AI Head color & unified provider metadata (`SET-05`):** Wired the `"Model Sync"` AI Head preset to dynamically tint to the active model/bee's live color from one canonical server provider table.
 - **Privacy hygiene, Qwen sign-in & live v2 wiring (`DAT-04`, `SET-04`):** Replaced the leftover `09:58` Stop Work default with neutral `17:00` (with migration and automated guard `DAT-04`), kept `X` closing to system tray by default (`SET-04`), detected Qwen `"No auth type is selected"` sign-in failures, wired `/api/v2/claims` & `/api/v2/notes` to live orchestrator data, fixed the updater toast page name (`Profile & Updates`), removed the `560 px` chat-rest cutoff, indexed nested Options pages in Quick Search, and removed dead duplicate tab-group/internal leftovers without removing any user-facing features.
 
@@ -497,8 +497,8 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
 - **Fixed:** Browser bar and top-bar tooltips now render as crisp 1-line slimline pills cleanly clear of both the toolbar buttons and the live WebView2 stage (zero stale-position frame and zero whole-window flicker), `.br-stage`/`.br-canvas` use dark theme background (`var(--bg, #0d0f13)`) instead of flashing white/transparent, and WebView2 still-image handoff waits a real painted frame before clearing.
 - **Fixed:** Auto-hidden HMD Top Bar and Browser Bar now reserve a slim `6px` in-flow rail with a visible center gold handle clear of Windows 11's `HTTOP` resize edge and WebView2 bounds (plus tolerant top-edge hold + instant click & right-click), so HMD's top bar always opens reliably on the Browser tab.
 - **New:** **Unified Single-Row 50/50 Dockable Browser Bar** — Tabs (left 50%) and Address/Controls (right 50%) share one sleek `36px` row split by a draggable gold divider (`18%`–`82%`, double-click resets 50/50) with a draggable edge-to-stage border splitter that resizes or collapses past its minimum floor.
-- **New:** **4-Edge Dockable Tabs & Address Strips** — drag either strip's `⋮⋮` handle (or pick Top / Left / Right / Bottom in `•••` or right-click) to dock Tabs and Address independently to any edge, including vertical tab lists and compact vertical address rails with zero horizontal scrollbars.
-- **New:** **Clean Toolbar + `•••` Overflow Menu** — always-shown controls trimmed to Back/Forward/Reload, Address box (Enter submits), Zoom (`− 100% +`), Annotate, `•••` (with a live badge dot for active/confirm downloads), and Stop (`■`); all secondary tools (`To Chat`, `Bookmark`, `Bookmarks Bar`, `Home`, `History`, `Downloads`, `Find`, `Private Tab`, `PiP`, `DevTools`, `Print`, `Save Page`, `View Source`, `Open in Desktop Browser`, `Layout`, `Settings`) live cleanly inside `•••` with full WebView2 airspace protection.
+- **New:** **4-Edge Dockable Tabs & Address Strips** — drag either strip's dotted handle (or pick Top / Left / Right / Bottom in `•••` or right-click) to dock Tabs and Address independently to any edge, including vertical tab lists and compact vertical address rails with zero horizontal scrollbars.
+- **New:** **Clean Toolbar + `•••` Overflow Menu** — always-shown controls trimmed to Back/Forward/Reload, Address box (Enter submits), Zoom (`− 100% +`), Annotate, `•••` (with a live badge dot for active/confirm downloads), and Stop; all secondary tools (`To Chat`, `Bookmark`, `Bookmarks Bar`, `Home`, `History`, `Downloads`, `Find`, `Private Tab`, `PiP`, `DevTools`, `Print`, `Save Page`, `View Source`, `Open in Desktop Browser`, `Layout`, `Settings`) live cleanly inside `•••` with full WebView2 airspace protection.
 - **New:** **Independent Auto-Hide for HMD Top Bar & Browser Bar** — toggle each independently in Settings › Layout, right-click menus, or `•••`; HMD Top Bar greets instantly on Chat/non-Browser views and enforces the `0.2s` top-edge hold on Browser, Browser Bar hides edge-to-edge on any docked edge with `0.2s` reveal, and both stack cleanly without overlap or flicker when auto-hidden on top together.
 - **Changed:** Default Built-in Browser homepage and new-tab URL is now **`https://www.google.com`** (customizable in Browser Settings).
 - **New:** bookmarks bar & bookmark star, browsing history & download shelf, in-page find (`Ctrl+F`), per-site zoom & permission controls, reader/hardened navigation guards, and crash/recovery polish alongside multi-tab Chrome parity.
@@ -554,7 +554,7 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
   reopens at the exact spot you left.
 
 **Chat**
-- **Changed:** the chat never scrolls by itself when a reply arrives. A `▾ new messages ▾` pill appears just above the
+- **Changed:** the chat never scrolls by itself when a reply arrives. A `new messages` pill appears just above the
   chat box instead; click it to jump to the first line of the newest message. It goes away once you scroll there.
 - **New:** "Sending message" and queued notes show in a small pill above the chat box and never cover what you type.
 - **New:** a soft dark reading column behind the chat text keeps it easy to read over bright wallpapers. It fades out on
@@ -797,8 +797,8 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
 - **Changed:** Queued and Buzzing Now bees are always shown in full at the top. Finished bees show the newest **50**
   cards, sorted by when each bee finished (numbers and ISO strings alike). A **Show 50 more (X remaining)** button
   and a **Show all** link load the rest, so a history of 600 to 2,000+ bees stays fast.
-- **New:** the Finished header keeps the true total, and a row of per-status totals (**✓ Done (N)**, **✕ Failed (N)**,
-  **• Stopped (N)**) counts the whole history, not just the visible cards.
+- **New:** the Finished header keeps the true total, and a row of per-status totals (**Done (N)**, **Failed (N)**,
+  **Stopped (N)**) counts the whole history, not just the visible cards.
 - **New:** once the history is longer than one page, a **Filter finished bees** box searches every finished bee by
   name, task, summary, model, wave or id. Escape clears it.
 
@@ -827,7 +827,7 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
 - Hives with working bees glow and pulse with golden sparks. Idle hives are dimmed. A hive waiting on you (a plan
   approval, a choice card or a permission card) gets a dashed alert ring.
 - Click a hive (its Queen hex, its name or a worker hex) to switch to that project. The graph stays in All Hives and
-  keeps its zoom. Use the mouse wheel to zoom and drag to pan. **⤢ Fit** or a double-click fits every hive back on
+  keeps its zoom. Use the mouse wheel to zoom and drag to pan. **Fit** or a double-click fits every hive back on
   screen. The layout works for 1 project or many, and the mode is remembered.
 
 **Sidebar pill cards**
@@ -852,7 +852,7 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
     row with an inline wave progress badge.
   - **Bees:** the panel itself never scrolls; only the Finished archive scrolls, inside itself, with its header
     pinned. Compact folds the Queen card to one line and drops the empty-state boxes. Ultra-thin is one summary strip
-    (`👑 Queen Standby · 0 Queued · 0 Buzzing · 569 Done`).
+    (`Queen Standby · 0 Queued · 0 Buzzing · 569 Done`).
 - **Fixed:** no more 1-pixel scrollbar just before a panel shrinks. **Live Usage**, **Model Controls** and **Protocol
   & Wave** can no longer paint a scrollbar at any height. Each one now switches to its next, thinner form about a pixel
   *before* its content would overflow, not after. It only goes back to the roomier form once there is clearly room
@@ -898,13 +898,13 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
 - **New:** folder slideshows **include subfolders** by default, so a project pointed at `ConceptArt/` cycles the
   images in every subfolder too. This goes at most 5 folders deep and up to 2,000 images. Turn it off with the
   **Include subfolders** checkbox in the slideshow settings.
-- **New:** right-click the Chat pane › **Background ▸**: *This chat: Set image… / Set slideshow folder…*, *Clear this
+- **New:** right-click the Chat pane › **Background**: *This chat: Set image… / Set slideshow folder…*, *Clear this
   chat background* (when set), *This project (name): Set image… / Set slideshow folder…* and *Clear project
   background* (whenever the chat belongs to a project), *Global: Set image / slideshow…* and *Background &
   slideshow settings…*.
 - **New:** **Settings › Appearance & Customizer › Project Backgrounds**, right under Per-Panel Backgrounds, lists
   every project with **Image… | Folder… | None | Reset**.
-- **New:** right-click any other panel header or empty panel space › **Background ▸**: *Set panel image…*, *Set panel
+- **New:** right-click any other panel header or empty panel space › **Background**: *Set panel image…*, *Set panel
   slideshow folder…*, *Background & slideshow settings…* (opens Settings on that panel), *Reset panel to global
   background* (when the panel has an override) and *Set global background image / slideshow…*. Text fields, selected
   text and links keep their own menus.
@@ -942,15 +942,15 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
 ## v1.2.29
 
 **Start Work & Stop Work timers**
-- **New:** a compact **⏱** icon button at the end of the Protocol & Wave card's **▶ Start / Full Tilt … End Now** row
+- **New:** a compact **timer** icon button at the end of the Protocol & Wave card's **Start / Full Tilt … End Now** row
   (no extra row, zero added height while closed). Click it to open the timer panel: **Start work at** (HH:MM, Once or
   Daily, Full Tilt or Normal), **Stop work at** (HH:MM, Once or Daily, End Now or Wind Down) and **+30m / +1h / +2h**
   quick stops, under a header with the armed times and a live countdown that ticks every second while a timer is
-  armed (and does not run at all while none is). Click **⏱** again, press **Escape**, click **×** or click anywhere
-  outside to fold it back to the icon. While closed, a tiny glowing dot on ⏱ shows a timer is armed (amber = start
+  armed (and does not run at all while none is). Click the timer icon again, press **Escape**, click **×** or click anywhere
+  outside to fold it back to the icon. While closed, a tiny glowing dot on it shows a timer is armed (amber = start
   next, red = stop next) and its tooltip lists the times.
 - **Start:** switches the protocol, resumes the messages END NOW had held, and sends the next open `planned.md` wave
-  to Queen Bee in the thread you were in, exactly like clicking **▶ Start**.
+  to Queen Bee in the thread you were in, exactly like clicking **Start**.
 - **Stop · End Now:** the same path as the End Now button: every Queen turn is stopped, every worker process tree is
   killed, active bees are marked stopped and queued messages are held. Nothing new starts until you resume.
 - **Stop · Wind Down:** active bees finish, nothing new starts.
@@ -985,7 +985,7 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
 ## v1.2.28
 
 **One-click "Update Models"**
-- **New button:** a small **↻ Models** pill in the Model Controls header (and **↻ Update Models** in Settings › CLI
+- **New button:** a small **Models** pill in the Model Controls header (and **Update Models** in Settings › CLI
   Paths & Local Models) pulls new models into the model pickers and seat defaults without an app update or restart.
 - **Sources:** the built-in list (always the offline baseline), Codex CLI's own local model list (read-only), your
   Ollama / LM Studio servers, the `/models` list of an API key saved in Hivemind (Anthropic / OpenAI, optional), and a
@@ -1061,7 +1061,7 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
 - Pending choice cards pause queued follow-up messages (and defer above-worker questions to the bottom of the turn) so
   the chat waits for your answer instead of blowing past it, with a slim `Waiting for your choice` jump bar above the
   composer. Answering dispatches your pick first; **Dismiss** resumes any paused queue.
-- Resolved cards collapse to a compact one-line summary (`✓ ...` or `Dismissed`).
+- Resolved cards collapse to a compact one-line summary (your answer or `Dismissed`).
 - Tightened default Queen Bee reply brevity further to **2–4 tiny one-sentence bullets (~25–70 words total)** across
   initial, resumed, and review turns.
 
@@ -1155,9 +1155,9 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
 **Built-in interactive Browser (Browser tab)**
 - A new dockable **Browser** stage tab (saved layouts get it once, next to the Terminal) streams a real hidden
   Chrome / Edge / Brave page over the DevTools protocol: click, drag, scroll, type and paste straight into the page,
-  with Back / Forward / Reload, an address bar, quick-launch chips, **📷 To Chat** (PNG screenshot into the composer),
-  **✏ Annotate** (screenshot opened in the Side Panel sketch & comment studio), **↗** open in your own browser and
-  **■** stop. Right-click a web link in chat → **Open in Built-in Browser**.
+  with Back / Forward / Reload, an address bar, quick-launch chips, **To Chat** (PNG screenshot into the composer),
+  **Annotate** (screenshot opened in the Side Panel sketch & comment studio), an **open in your own browser** button and
+  **Stop**. Right-click a web link in chat → **Open in Built-in Browser**.
 - Every model can browse: a message like "open http://localhost:3000 in the browser", "browse https://example.com" or
   "preview localhost:5173" opens the page first, then Queen Bee or the Direct model gets its title, visible text,
   links, console errors and a screenshot (YouTube links still route to the `youtube` capability).
@@ -1271,7 +1271,7 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
   covers Image Generation, Web / Deep Research, PDF Analysis, Interactive Charts and Code Review. Tick **Remember my
   choice** to skip the question next time, pick **Just use normal chat**, or press `Esc` to cancel and keep your text.
 - A model set to **SAVE** is never used without asking you first.
-- Slash commands and a pinned model always win over routing. Routed messages show a small `⚡ Routed to …` pill.
+- Slash commands and a pinned model always win over routing. Routed messages show a small `Routed to …` pill.
 - A new **Settings → Smart Capability Routing** section has the on/off switch and lists your remembered choices,
   each with a reset button.
 - Network use: routing a YouTube link makes Hivemind fetch the video's public title, channel and captions from
@@ -1328,7 +1328,7 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
 **Fixes**
 - The thread sidebar no longer redraws itself on every background update. Since v1.2.17 the group header badges got a
   new internal id on every render, so an unchanged thread list never looked unchanged.
-- **Edit & Resend** clears the `⚡ Routed to …` pill, so a resent message answered by Queen Bee or the thread's own
+- **Edit & Resend** clears the `Routed to …` pill, so a resent message answered by Queen Bee or the thread's own
   model no longer shows a stale route.
 - Pressing `Enter` twice while a message is still being checked or a YouTube link is being looked up no longer sends
   it twice.
@@ -1431,9 +1431,9 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
 
 ## v1.2.14
 
-**🌐 Web search and 🔬 Deep research now really reach the web**
-- Queen Bee can search the web and open web pages herself when you send a message with **🌐 Web search** or
-  **🔬 Deep research** switched on in the `+` menu. Before, those two switches only added a sentence to the prompt:
+**Web search and Deep research now really reach the web**
+- Queen Bee can search the web and open web pages herself when you send a message with **Web search** or
+  **Deep research** switched on in the `+` menu. Before, those two switches only added a sentence to the prompt:
   Queen Bee had no web tools at all, so she could never look anything up, whatever you asked.
 - The same goes for read-only bees she sends out for that message, and for a Direct model chat with a Claude model in
   Read-Only or Request Review mode. Bees that are allowed to edit files could already use the web and are unchanged.
@@ -1632,7 +1632,7 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
   its scroll position when it refreshes.
 - **New chats name themselves.** A thread still called "New chat" takes its name from your first message.
 - **Slimmer panel headers.** Panel headers are borderless and slim (22 px; 20 px compact, 24 px cozy), with a small
-  inline **↗** pop-out button.
+  inline **pop-out** button.
 - **Move panels by grabbing them.** Click and drag the empty space of a panel or its top label (or `Alt`+drag
   anywhere) to move or dock it right away. Text, buttons, code, diffs, logs and charts are never grabbed, so selecting
   text still works.
@@ -1676,7 +1676,7 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
 
 **Direct per-thread CLI + model selection**
 - The **model** button under the composer is now a grouped, scrollable **CLI → Models** picker. The top option is
-  **👑 Queen Bee (Hive Mode)**. Below it, every installed CLI has its own section with its color badge and models:
+  **Queen Bee (Hive Mode)**. Below it, every installed CLI has its own section with its color badge and models:
   - **Claude Code:** Fable 5.2, Opus 5.5, Sonnet 5.5, Haiku 4.5
   - **Codex CLI:** GPT-6.2 Astra, GPT-6.2 Sol, GPT-5.4, o4-mini
   - **Antigravity:** Claude Opus 5.5, Claude Sonnet 5.5, Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen
@@ -1686,7 +1686,7 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
   - **Aider / OpenCode:** their default model
   - **Local models:** every model that Ollama, LM Studio or a custom local server reports right now
 - Picking a model pins it to that thread. The button keeps showing it (for example **Sonnet 5.5 · Med**) on every
-  turn, and it doesn't switch back to Queen Bee after you send. Picking **👑 Queen Bee** unpins it. New threads and
+  turn, and it doesn't switch back to Queen Bee after you send. Picking **Queen Bee** unpins it. New threads and
   imported chats start in Queen Bee mode, and you can switch any thread at any time.
 - The **Low / Med / High / Extra** row sets the pinned model's effort. Effort levels that a model doesn't support are
   greyed out.
@@ -1698,7 +1698,7 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
   - **Safety limits:** **End Now**, the worker-slot limit and the hardware guards apply.
   - **Permissions:** in Read-Only mode, direct Claude runs get no MCP servers at all. In Request Review mode, direct
     models answer read-only.
-  - **Undo:** per-turn checkpoints with **↩ Undo changes** work for direct replies.
+  - **Undo:** per-turn checkpoints with **Undo changes** work for direct replies.
   - **Message queue:** a message sent while a reply is running waits in the thread's queue.
   - **Usage:** real token and cost usage is recorded, along with **Worked for …**.
 - **Session continuity:** each direct CLI resumes its own native session for the thread (`--resume`). A Claude
@@ -1774,7 +1774,7 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
 **Chat power-user pack**
 - **Ctrl+V** with an image on the clipboard attaches it right away. You can also drag and drop image or text files
   onto the Chat pane; a dashed border shows where to drop. Both use the same attachment checks as the **+** button.
-- **Edit & Resend**: hover over one of your messages and click ✎, or right-click it. Edit the text, then click
+- **Edit & Resend**: hover over one of your messages and click the pencil button, or right-click it. Edit the text, then click
   **Save & Resend**. Everything after that message is removed, the thread's saved CLI sessions are cleared, and Queen
   Bee answers again from that point.
 - **Ctrl+K** now also searches inside message text. Matches show the thread title and a snippet with the match
@@ -1794,14 +1794,14 @@ All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the G
 **See and undo what changed in a turn**
 - Before bees edit files in a git project, Hivemind saves a snapshot of the project. The snapshot uses a temporary
   index, so your HEAD, index, `git status` and stash list are never changed.
-- Replies from turns that changed files show **View turn diff** and **↩ Undo changes**. Undo asks you first, saves the
+- Replies from turns that changed files show **View turn diff** and **Undo changes**. Undo asks you first, saves the
   current state, then restores only the files that turn changed and deletes files it created. Other files are left
   alone. You can undo an Undo the same way.
 - The Diffs panel has three views: **Uncommitted** (now including the contents of untracked files), **This Turn** and
   **Branch vs Main**.
 
 **Commit, Push and Open PR from the Diffs panel**
-- A new toolbar has **Commit** (message box, **✨ Draft message**, **Stage all**), **Push** (`git push -u origin
+- A new toolbar has **Commit** (message box, **Draft message**, **Stage all**), **Push** (`git push -u origin
   <branch>`, never `--force`) and **Open PR**. Open PR uses `gh pr create` if the GitHub CLI is installed and signed
   in. Otherwise it opens the GitHub compare page in your browser.
 - Nothing is committed, pushed or opened unless you click the button and confirm. Commands are passed as argument

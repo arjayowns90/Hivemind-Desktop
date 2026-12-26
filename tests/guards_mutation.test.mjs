@@ -4,7 +4,8 @@ import { describe, test, before } from "node:test";
 import assert from "node:assert/strict";
 import { runAllGuards } from "../scripts/run_guards.mjs";
 import os from "node:os";
-import { indexRepo, REPO_ROOT } from "./guards/_scan.mjs";
+import path from "node:path";
+import { indexRepo, readSourceText, REPO_ROOT } from "./guards/_scan.mjs";
 import { SAFE_USER_NAMES } from "./guards/data_safety.guard.mjs";
 
 let base;
@@ -23,6 +24,15 @@ const edit = (files, rel, from, to) => {
   assert.ok(s && s.includes(from), `${rel} must contain ${from}`);
   files.set(rel, s.replace(from, to));
 };
+
+// WRK-28 fixtures: the plain-text stop inside main() of the publisher, exactly as it is in the real file
+const PUB = "scripts/publish_release.mjs";
+const PLAIN_CALL = "const plain = plainTextPreflight({ title, notes: body });";
+const PLAIN_STOP = (() => {
+  const src = readSourceText(path.join(REPO_ROOT, PUB));
+  const at = src.indexOf(`  ${PLAIN_CALL}`);
+  return src.slice(at, src.indexOf("\n  }\n", at) + 5);
+})();
 
 describe("permanent guard suite", () => {
   test("the real repo passes every guard check in under 2 s", async () => {
@@ -564,6 +574,34 @@ describe("permanent guard suite", () => {
     ["gates:release-readme-gallery", (f) => edit(f, "README.md", "docs/screenshots/31-studio-hive-view.png", "docs/screenshots/99-nonexistent-shot.png")],
     ["gates:release-readme-gallery", (f) => edit(f, "README.md", `### New in v${JSON.parse(f.get("package.json")).version.split(".").slice(0, 2).join(".")} `, "### Newest features ")],
     ["gates:release-readme-gallery", (f) => edit(f, "scripts/publish_release.mjs", "if (!hasSeriesShowcase(readme, minorSeries, exists))", "if (!readme.includes(minorSeries))")],
+    // WRK-28: no emoji or icon characters on the GitHub page (characters are written as escapes)
+    ["gates:github-page-plain-text", (f) => append(f, "README.md", "- **\u{1F36F} Wax Seal**")],
+    ["gates:github-page-plain-text", (f) => append(f, "CHANGELOG.md", "- **\u2728 New button**")],
+    ["gates:github-page-plain-text", (f) => append(f, "CHANGELOG.md", "- **\u2713 Done**")],
+    ["gates:github-page-plain-text", (f) => append(f, "README.md", "- Ready :tada:")],
+    ["gates:github-page-plain-text", (f) => append(f, "docs/GITHUB_PAGE_GUIDE.md", "\u{1F41D}")],
+    ["gates:github-page-plain-text", (f) => f.delete("docs/GITHUB_PAGE_GUIDE.md")],
+    ["gates:github-page-plain-text", (f) => edit(f, "scripts/publish_release.mjs", "const plain = plainTextPreflight({ title, notes: body });", "const plain = { ok: true, errors: [] };")],
+    ["gates:github-page-plain-text", (f) => edit(f, "scripts/publish_release.mjs", "...plainTextProblems(\"release notes\", notes)", "")],
+    ["gates:github-page-plain-text", (f) => append(f, "README.md", "- Open &nearr; there")],
+    ["gates:github-page-plain-text", (f) => append(f, "CHANGELOG.md", "- Notes \uFFFD here")],
+    ["gates:github-page-plain-text", (f) => edit(f, PUB, "import { PLAIN_TEXT_DOCS, plainTextProblems }", "// import { PLAIN_TEXT_DOCS, plainTextProblems }")],
+    ["gates:github-page-plain-text", (f) => edit(f, PUB, PLAIN_CALL, `// ${PLAIN_CALL}`)],
+    ["gates:github-page-plain-text", (f) => edit(f, PUB, PLAIN_STOP, "  if (false) {\n$&  }\n")],
+    ["gates:github-page-plain-text", (f) => edit(f, PUB, PLAIN_STOP, "  if (!cfg.skipGitCheck) {\n$&  }\n")],
+    ["gates:github-page-plain-text", (f) => edit(f, PUB, PLAIN_STOP, "  const later = () => {\n$&  };\n")],
+    ["gates:github-page-plain-text", (f) => edit(f, PUB, PLAIN_STOP, "  if (cfg.title) return;\n$&")],
+    ["gates:github-page-plain-text", (f) => edit(f, PUB, PLAIN_STOP, `  ${PLAIN_CALL}\n  if (!plain.ok) {\n  }\n`)],
+    ["gates:github-page-plain-text", (f) => edit(f, PUB, PLAIN_STOP, `  ${PLAIN_CALL}\n  if (!plain.ok) {\n    console.error("process.exit(1)");\n  }\n`)],
+    ["gates:github-page-plain-text", (f) => edit(f, PUB, PLAIN_STOP, `  ${PLAIN_CALL}\n  if (!plain.ok) {\n    if (false) process.exit(1);\n  }\n`)],
+    ["gates:github-page-plain-text", (f) => edit(f, PUB, PLAIN_STOP, `  ${PLAIN_CALL}\n  if (!plain.ok) {\n    if (false) { process.exit(1); }\n  }\n`)],
+    ["gates:github-page-plain-text", (f) => edit(f, PUB, PLAIN_STOP, `  ${PLAIN_CALL}\n  if (!plain.ok) {\n    process.exit(0);\n  }\n`)],
+    ["gates:github-page-plain-text", (f) => edit(f, PUB, PLAIN_STOP, `  ${PLAIN_CALL}\n  if (!plain.ok && !cfg.skipGitCheck) {\n    process.exit(1);\n  }\n`)],
+    ["gates:github-page-plain-text", (f) => { // moved behind the first GitHub call
+      edit(f, PUB, PLAIN_STOP, "");
+      edit(f, PUB, "  const plan = planReleaseCleanup(initial, cfg.tag);\n", `$&  ${PLAIN_CALL}\n  if (!plain.ok) {\n    process.exit(1);\n  }\n`);
+    }],
+    ["gates:github-page-plain-text", (f) => edit(f, PUB, "  return { ok: errors.length === 0, errors };\n}\n\nfunction gh(", "  return { ok: true, errors };\n}\n\nfunction gh(")],
     // BRW-05 / BRW-06 (v2.4.1): Watch Agent switches tabs only on a click; clean Chromium UA + scoped browser-nag CSS
     ["browser_privacy:watch-agent-click-only", (f) => edit(f, "web/browser_panel.js", "    if (action === \"navigate\") opened(res, req.url);", "    if (action === \"navigate\") { opened(res, req.url); activateTab(tabId); }")],
     ["browser_privacy:watch-agent-click-only", (f) => edit(f, "web/app.js", "on(\"agent_browser_active\", (d) => { if (S.watchAgent.apply(d)) renderWatchAgent(); });", "on(\"agent_browser_active\", (d) => { if (S.watchAgent.apply(d)) watchAgentTab(d.tabId); });")],

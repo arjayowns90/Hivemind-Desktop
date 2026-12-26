@@ -3,13 +3,14 @@
 // stop invoking scripts/run_guards.mjs.
 import fs from "node:fs";
 import path from "node:path";
+import { PLAIN_TEXT_DOCS, plainTextProblems } from "../../scripts/plain_text_check.mjs";
 import { hasSeriesShowcase, screenshotRefs } from "../../scripts/readme_gallery.mjs";
 import { blockAfter, matchParen, stripJsComments, verdict } from "./_scan.mjs";
 
 export const guardMeta = {
   id: "gates",
   mechanism: "Workers",
-  rules: ["gates:run-guards-wired", "gates:release-readme-gallery"],
+  rules: ["gates:run-guards-wired", "gates:release-readme-gallery", "gates:github-page-plain-text"],
 };
 
 const RUNNER = "scripts/run_guards.mjs";
@@ -18,6 +19,20 @@ const RUN_GUARDS_CMD = /\bnode\s+(?:\.\/)?scripts\/run_guards\.mjs\b/;
 function gateCallIndex(src) {
   const m = /const\s+([A-Za-z_$][\w$]*)\s*=\s*runGuardsGate\s*\([^)]*\)\s*;\s*if\s*\(\s*\1\s*!==?\s*0\s*\)\s*process\.exit\(\s*\1\s*\)/.exec(src);
   return m ? m.index : -1;
+}
+/** Same-length copy of a `{ … }` block where nested blocks and strings are blanked: what is left always runs with it. */
+function topLevel(block) {
+  let out = "";
+  for (let i = 0; i < block.length; i++) {
+    const ch = block[i];
+    let end = -1;
+    if (i > 0 && ch === "{") end = matchParen(block, i, ["{", "}"]);
+    else if (ch === "\"" || ch === "'" || ch === "`") for (end = i + 1; end < block.length && block[end] !== ch; end++) if (block[end] === "\\") end++;
+    if (end <= i) { out += ch; continue; }
+    out += `${ch}${" ".repeat(end - i - 1)}${block[end] ?? ""}`;
+    i = end;
+  }
+  return out;
 }
 const importsGate = (src) => /import\s*\{[^}]*\brunGuardsGate\b[^}]*\}\s*from\s*["']\.\/run_guards\.mjs["']/.test(src);
 
@@ -51,6 +66,7 @@ export async function run(ctx) {
 
   // 3. release gate: publish path of publish_release.mjs, before any git / GitHub call (--audit-only stays read-only)
   const pub = ctx.text("scripts/publish_release.mjs");
+  let publishPath = ""; // body of main() without the read-only --audit-only branch
   if (pub == null) bad.push("scripts/publish_release.mjs: missing");
   else {
     const src = stripJsComments(pub).replace(/\r\n/g, "\n");
@@ -60,6 +76,7 @@ export async function run(ctx) {
     let body = mainClose < 0 ? "" : blockAfter(src, mainClose);
     const audit = body.search(/if\s*\(\s*cfg\.auditOnly\s*\)/);
     if (audit >= 0) { const blk = blockAfter(body, audit); const s = body.indexOf(blk, audit); if (s >= 0) body = body.slice(0, audit) + body.slice(s + blk.length); }
+    publishPath = body;
     const at = gateCallIndex(body);
     const firstCall = body.search(/\b(?:gh|listAllReleases|deleteRelease|uploadWithRetry|gitPreflight)\s*\(/);
     if (!importsGate(src) || at < 0) bad.push("scripts/publish_release.mjs: main() must call runGuardsGate() and process.exit() with its non-zero status on the publish path");
@@ -148,9 +165,42 @@ export async function run(ctx) {
     if (!/if \(!hasSeriesShowcase\(readme, minorSeries, exists\)\)/.test(pubSrc)) gal.push("scripts/publish_release.mjs: readmeGalleryPreflight() must look for the screenshot inside the vX.Y section (hasSeriesShowcase)");
   }
 
+  // 9. WRK-28: no emoji or icon characters on the GitHub page, and publish_release.mjs checks the release notes the same way
+  // (the index reads files as UTF-8 text: a wrong encoding shows up as U+FFFD or NUL, which the checker refuses)
+  const plain = [];
+  for (const rel of PLAIN_TEXT_DOCS) {
+    const text = ctx.text(rel);
+    if (text == null) plain.push(`${rel}: missing`);
+    else plain.push(...plainTextProblems(rel, text));
+  }
+  if (pub != null) {
+    const pubCode = stripJsComments(pub);
+    // the call must be a plain statement of main() itself: not inside an if, a try, a callback or a helper
+    const mainTop = topLevel(publishPath);
+    const callAt = mainTop.search(/(?<=[;{}]\s*)const\s+plain\s*=\s*plainTextPreflight\s*\(/);
+    const stop = callAt < 0 ? null : /^const\s+plain\s*=\s*plainTextPreflight\(\s*\{\s*title\s*,\s*notes:\s*body\s*\}\s*\)\s*;\s*if\s*\(\s*!plain\.ok\s*\)\s*(?=\{)/.exec(publishPath.slice(callAt));
+    const failBranch = stop ? topLevel(blockAfter(publishPath, callAt + stop[0].length)) : "";
+    const firstCall = publishPath.search(/\b(?:gh|listAllReleases|deleteRelease|uploadWithRetry|gitPreflight|execFileSync|spawnSync)\s*\(/);
+    const skipAt = publishPath.search(/if\s*\(\s*cfg\.skipGitCheck\s*\)/);
+    if (!stop) plain.push("scripts/publish_release.mjs: main() must always call plainTextPreflight({ title, notes: body }), outside any condition, and test !plain.ok right after it");
+    else if ((firstCall >= 0 && firstCall < callAt) || (skipAt >= 0 && skipAt < callAt)) plain.push("scripts/publish_release.mjs: plainTextPreflight() must run before --skip-git-check, git preflight and any GitHub call");
+    if (stop && /\breturn\b|\bprocess\.exit\(\s*0?\s*\)/.test(publishPath.slice(0, callAt))) plain.push("scripts/publish_release.mjs: main() must not leave the publish path before plainTextPreflight()");
+    if (stop && (/\breturn\b|\bprocess\.exit\(\s*0?\s*\)/.test(failBranch) || !/(?<=[;{}]\s*)(?:process\.exit\(\s*1\s*\)|throw\b)/.test(failBranch))) plain.push("scripts/publish_release.mjs: a failed plainTextPreflight() must always process.exit(1) or throw");
+    const fnAt = pubCode.search(/export\s+function\s+plainTextPreflight\s*\(/);
+    const fnClose = fnAt < 0 ? -1 : matchParen(pubCode, pubCode.indexOf("(", fnAt));
+    const fn = fnClose < 0 ? "" : blockAfter(pubCode, fnClose);
+    if (!/import\s*\{[^}]*\bplainTextProblems\b[^}]*\}\s*from\s*["']\.\/plain_text_check\.mjs["']/.test(pubCode)
+      || !/plainTextProblems\("release title", title\)/.test(fn) || !/plainTextProblems\("release notes", notes\)/.test(fn)
+      || !/of PLAIN_TEXT_DOCS\)/.test(fn) || !/plainTextProblems\(rel, text\)/.test(fn)
+      || (fn.match(/\breturn\b/g) || []).length !== 1 || !/return\s*\{\s*ok:\s*errors\.length === 0\s*,\s*errors\s*\}/.test(fn)) {
+      plain.push("scripts/publish_release.mjs: plainTextPreflight() must check the title, the notes and every PLAIN_TEXT_DOCS file with plainTextProblems() from ./plain_text_check.mjs, and return { ok: errors.length === 0, errors }");
+    }
+  }
+
   return [
     verdict("gates:run-guards-wired", bad),
     verdict("gates:release-readme-gallery", gal),
+    verdict("gates:github-page-plain-text", plain, `${PLAIN_TEXT_DOCS.length} files without emoji`),
   ];
 }
 

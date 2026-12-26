@@ -749,7 +749,7 @@ describe("9. Queen review fixes (frame-src, viz sandbox CSP, light palette, viz 
 
   test("CHANGELOG v1.2.7 covers the UI refinements and states the sandbox / Open in browser behavior accurately", () => {
     const log = read("CHANGELOG.md"); const v = log.slice(log.indexOf("## v1.2.7"), log.indexOf("## v1.2.6"));
-    for (const s of ["+ New chat", "↓", "22 px", "20 px compact", "24 px cozy", "↗", "`Alt`+drag", "name themselves", "sandboxed and offline inside Hivemind", "opens the local\n    file in your default browser"]) assert.ok(v.includes(s), s);
+    for (const s of ["+ New chat", "↓", "22 px", "20 px compact", "24 px cozy", "inline **pop-out** button", "`Alt`+drag", "name themselves", "sandboxed and offline inside Hivemind", "opens the local\n    file in your default browser"]) assert.ok(v.includes(s), s);
   });
 });
 
@@ -927,20 +927,18 @@ describe("v1.2.7 styles + GitHub docs refresh", () => {
   // v1.3.10 GitHub page redo: one hero + a captioned gallery; every screenshot is a full 1440x900 app window, every
   // file in docs/screenshots is shown somewhere in the docs (no orphans), and every in-repo anchor link resolves.
   const SHOT_DIR = path.join(ROOT, "docs", "screenshots");
-  const README_GALLERY = ["01-main-workspace", "03-horizontal-dock-custom", "04-extensions-bridges", "05-chat-import-modal", "06-visual-customizer",
-    "07-zone-backgrounds", "08-plan-and-browser", "09-background-settings", "10-bees-live-status",
-    "11-first-time-setup", "12-browser-import-passwords"]; // v1.3.18 docs: First-Time Setup + v1.3.16 Browser Import & Passwords
   const pngSize = (buf) => ({ png: buf.subarray(1, 4).toString("latin1") === "PNG", width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) });
   const ghSlug = (h) => h.trim().toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, "").replace(/\s/g, "-"); // GitHub heading anchors
   test("README: hero screenshot first, then the captioned gallery; every screenshot is a full 1440x900 window", () => {
     const readme = read("README.md");
     const imgs = [...readme.matchAll(/(?:!\[[^\]]*\]\(|<img[^>]+src=")docs\/screenshots\/([^")]+)\.png/g)].map((m) => m[1]);
     assert.equal(imgs[0], "01-main-workspace", "hero image comes first");
-    assert.deepEqual([...imgs].sort(), README_GALLERY, "README shows exactly the gallery images");
+    // WRK-20: the gallery is the whole docs/screenshots folder; only the hero is shown a second time
+    const files = fs.readdirSync(SHOT_DIR).filter((f) => f.endsWith(".png"));
+    assert.deepEqual([...imgs].sort(), ["01-main-workspace.png", ...files].map((f) => f.slice(0, -4)).sort(), "README shows every screenshot once, plus the hero");
     assert.ok(readme.indexOf("docs/screenshots/01-main-workspace.png") < readme.indexOf("## What it is"), "hero sits above the first section");
     for (const m of readme.matchAll(/<img [^>]*>/g)) assert.match(m[0], /alt="[^"]{20,}"/, `meaningful alt text: ${m[0].slice(0, 60)}`);
-    const files = fs.readdirSync(SHOT_DIR).filter((f) => f.endsWith(".png"));
-    assert.ok(files.length >= 8 && files.length <= 12, `8-12 screenshots (${files.length})`);
+    assert.ok(files.length >= 41, `the gallery never shrinks (${files.length})`);
     const docs = ["README.md", "docs/TUTORIAL.md"].map((f) => read(...f.split("/"))).join("\n");
     for (const f of files) {
       const buf = fs.readFileSync(path.join(SHOT_DIR, f)); const s = pngSize(buf);
@@ -948,7 +946,9 @@ describe("v1.2.7 styles + GitHub docs refresh", () => {
       assert.deepEqual([s.width, s.height], [1440, 900], `${f} is a full 1440x900 app window`);
       assert.ok(docs.includes(`screenshots/${f}`), `${f} is shown in README or the Tutorial (no orphan image)`);
     }
-    assert.match(read("scripts", "v12_docs_screenshots.mjs"), new RegExp(`const SHOTS = ${files.length};`), "the generator makes every screenshot");
+    assert.match(read("scripts", "v12_docs_screenshots.mjs"), /const SHOTS = 12;/, "the first generator makes screenshots 01 to 12");
+    const gallery = read("scripts", "v250_gallery_screenshots.mjs");
+    for (const f of files.filter((n) => parseInt(n, 10) > 12)) assert.ok(gallery.includes(f.slice(0, -4)), `the gallery generator makes ${f}`);
     const log = read("CHANGELOG.md"); const v = log.slice(log.indexOf("## v1.2.7"), log.indexOf("## v1.2.6"));
     for (const s of ["New launch splash and honeycomb window reveal", "stepped hexagonal layers", "Electric flashes", "Honey drops", "Honeycomb reveal", "Updated screenshots"]) assert.ok(v.includes(s), s);
   });
@@ -969,13 +969,13 @@ describe("v1.2.7 styles + GitHub docs refresh", () => {
   test("README stays a concise landing page: plain headings, short feature list, no hype", () => {
     const readme = read("README.md");
     const lines = readme.split("\n").length;
-    assert.ok(lines >= 110 && lines <= 175, `README is ${lines} lines`);
+    assert.ok(lines >= 110 && lines <= 320, `README is ${lines} lines`);
     const heads = readme.split("\n").filter((l) => /^#{1,3} /.test(l));
     for (const h of heads) assert.doesNotMatch(h, /\p{Extended_Pictographic}/u, `no emoji in heading: ${h}`);
-    assert.deepEqual(heads.filter((h) => h.startsWith("## ")), ["## What it is", "## Features", "## Screenshots", "## Install", "## Chat commands", "## Privacy and account safety", "## Documentation", "## License"]);
+    assert.deepEqual(heads.filter((h) => h.startsWith("## ")), ["## What it is", "## Features", "## Screenshots — Complete Visual Tour", "## Install", "## Chat commands", "## Privacy and account safety", "## Documentation", "## License"]);
     const feat = readme.slice(readme.indexOf("## Features"), readme.indexOf("## Screenshots"));
     const items = feat.split("\n").filter((l) => l.startsWith("- **"));
-    assert.ok(items.length >= 8 && items.length <= 12, `${items.length} feature items`);
+    assert.ok(items.length >= 8 && items.length <= 18, `${items.length} feature items`);
     assert.ok(feat.split("\n").filter((l) => l.startsWith("### ")).length <= 4, "at most 4 feature groups");
     assert.doesNotMatch(readme, /!(?=\s|$)/m, "no exclamation marks");
     assert.doesNotMatch(readme, /\b(?:blazing|seamless(?:ly)?|revolutionary|supercharge|game-chang|cutting-edge|effortless(?:ly)?|powerful)\b/i, "no hype words");

@@ -20,6 +20,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_REPO } from "../server/updater.mjs";
+import { PLAIN_TEXT_DOCS, plainTextProblems } from "./plain_text_check.mjs";
 import { hasSeriesShowcase, screenshotRefs } from "./readme_gallery.mjs";
 import { runGuardsGate } from "./run_guards.mjs";
 
@@ -229,6 +230,21 @@ export function readmeGalleryPreflight({
   return { ok: errors.length === 0, errors, screenshotsChecked: refs.length };
 }
 
+/**
+ * WRK-28: no emoji and no icon characters on the GitHub page (docs/GITHUB_PAGE_GUIDE.md). Checks the release title, the
+ * release notes and every file of PLAIN_TEXT_DOCS (as raw bytes, so a wrong encoding is refused) with the same helper as
+ * the guard suite. Returns { ok, errors }.
+ */
+export function plainTextPreflight({ title = "", notes = "", root = ROOT, readFile = (p) => fs.readFileSync(p) } = {}) {
+  const errors = [...plainTextProblems("release title", title), ...plainTextProblems("release notes", notes)];
+  for (const rel of PLAIN_TEXT_DOCS) {
+    let text;
+    try { text = readFile(path.join(root, rel)); } catch { errors.push(`${rel}: missing or unreadable`); continue; }
+    errors.push(...plainTextProblems(rel, text));
+  }
+  return { ok: errors.length === 0, errors };
+}
+
 function gh(args, opts = {}) {
   return execFileSync("gh", args, {
     encoding: "utf8",
@@ -321,6 +337,13 @@ function main() {
 
   const title = cfg.title || `Hivemind Desktop ${cfg.tag}`;
   const body = fs.readFileSync(cfg.notesFile, "utf8");
+
+  // WRK-28: checked before any git or GitHub call, and --skip-git-check does not switch it off.
+  const plain = plainTextPreflight({ title, notes: body });
+  if (!plain.ok) {
+    console.error(`PLAIN TEXT PREFLIGHT FAILED (no emoji or icon characters, see docs/GITHUB_PAGE_GUIDE.md):\n- ${plain.errors.join("\n- ")}`);
+    process.exit(1);
+  }
 
   // 0. v1.3.35 git preflight: never publish from a dirty / unpushed / unmerged tree or a mismatched version.
   let targetCommitish = null;
