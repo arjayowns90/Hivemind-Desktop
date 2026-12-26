@@ -48,6 +48,7 @@
     <symbol id="i-chev-up" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
     <symbol id="i-sketch" viewBox="0 0 24 24"><path d="M4 20h4l10.5-10.5a1.5 1.5 0 0 0 0-2.1l-1.9-1.9a1.5 1.5 0 0 0-2.1 0L4 16v4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M13 7l4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+    <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M7.5 5v14M16.5 5v14M3 9.7h4.5M3 14.3h4.5M16.5 9.7H21M16.5 14.3H21" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
   </defs>
 </svg>
 
@@ -78,6 +79,7 @@
     <button class="tab" data-tab="arcade" data-tip="Arcade — Flappy Bee, Hive Pinball, Brick Breaker, Swarm Invaders, Honey Slice &amp; more"><svg><use href="#i-game"/></svg><span class="lbl">Arcade</span></button>
     <button class="tab" data-tab="scheduled" data-tip="Scheduled — recurring &amp; one-shot automated tasks"><svg><use href="#i-calcheck"/></svg><span class="lbl">Scheduled</span></button>
     <button class="tab" data-tab="sketch" data-tip="Sketchpad — draw quick mockups or notes and attach them to chat"><svg><use href="#i-sketch"/></svg><span class="lbl">Sketchpad</span></button>
+    <button class="tab" data-tab="media" data-tip="Media — storyboards, shot prompts, a reel editor &amp; your own image and video tools"><svg><use href="#i-film"/></svg><span class="lbl">Media</span></button>
   </nav>
   <div class="tb-right">
     <div class="tb-drag" data-tauri-drag-region aria-hidden="true"></div>
@@ -255,6 +257,8 @@
   <section class="dpanel fill view" data-panel="arcade" id="view-arcade"></section>
   <section class="dpanel fill view" data-panel="scheduled" id="view-scheduled"></section>
   <section class="dpanel fill view" data-panel="sketch" id="view-sketch"></section>
+  <!-- v2.11.0 MEDIA STUDIO (web/media_studio.js, loaded on first open only) -->
+  <section class="dpanel fill view" data-panel="media" id="view-media"></section>
   <!-- DASHBOARD -->
   <div class="dpanel" data-panel="charts">
     <!-- v1.2 Live Usage: Expanded (stacked full-width bars) / Minimal (single pill tracks with markers + pace needles).

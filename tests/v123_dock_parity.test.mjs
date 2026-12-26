@@ -23,7 +23,7 @@ describe("v1.2.3 layout model v2", () => {
     for (const n of F.BUILTIN_PROFILE_NAMES) { const t = F.builtinTree(n); assert.deepEqual(F.validateTree(t), t); assert.equal(JSON.stringify(t).includes("closed"), false); }
     const d = F.defaultLayout(); assert.equal(d.version, F.LAYOUT_VERSION); assert.deepEqual(d.profileOpts, {});
     const m = F.migrateLayout({ locked: true, profiles: { Mine: minimal } }); // a v1 layout (no version)
-    assert.equal(m.version, F.LAYOUT_VERSION); assert.deepEqual(m.profiles.Mine, minimal); // minimal already holds "browser", "plan" & "sketch": nothing added
+    assert.equal(m.version, F.LAYOUT_VERSION); assert.deepEqual(m.profiles.Mine, minimal); // minimal already holds "browser", "plan", "sketch" & "media": nothing added
     assert.equal(F.normalizeLayout({}).version, F.LAYOUT_VERSION); assert.ok(F.LAYOUT_VERSION >= 3);
   });
   test("strict validation of the new node flags", () => {
@@ -76,8 +76,8 @@ describe("v1.2.3 layout model v2", () => {
     const s2 = F.swapPanels(minimal, "diffs", "bees"); // a tab out of a bigger stack trades with the target's active panel
     assert.ok(F.findTabs(s2, "bees").node.panels.includes("chat")); assert.equal(F.findTabs(s2, "diffs").node.active, "diffs"); assert.deepEqual(F.findTabs(s2, "diffs").node.panels, ["diffs"]);
     const r = F.reorderTab(minimal, "arcade", "chat", 0);
-    assert.deepEqual(F.findTabs(r, "chat").node.panels, ["arcade", "chat", "plan", "diffs", "terminal", "browser", "board", "scheduled", "sketch"]);
-    assert.deepEqual(F.findTabs(F.reorderTab(minimal, "chat", "chat", 3), "chat").node.panels, ["plan", "diffs", "chat", "terminal", "browser", "board", "arcade", "scheduled", "sketch"]);
+    assert.deepEqual(F.findTabs(r, "chat").node.panels, ["arcade", "chat", "plan", "diffs", "terminal", "browser", "board", "scheduled", "sketch", "media"]);
+    assert.deepEqual(F.findTabs(F.reorderTab(minimal, "chat", "chat", 3), "chat").node.panels, ["plan", "diffs", "chat", "terminal", "browser", "board", "arcade", "scheduled", "sketch", "media"]);
     const m = F.mirrorTree(minimal);
     assert.deepEqual(m.sizes, [40, 46, 14]); assert.deepEqual(F.mirrorTree(m), minimal, "mirror round trip");
     const op = F.applyLayoutOp(F.defaultLayout(), { kind: "mirror" });

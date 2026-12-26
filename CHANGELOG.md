@@ -1,6 +1,22 @@
 # Changelog
 
-All notable changes to Hivemind Desktop. Dates are omitted on purpose; see the GitHub releases for build artifacts.
+All notable changes to Hivemind Desktop. Older entries carry no dates; see the GitHub releases for build artifacts.
+
+## [2.11.0] - 2026-12-26
+
+**Media Studio: plan a film, make its shots, join them**
+- **New Media panel (`web/media_studio.js`):** Storyboard, Shot, Bible, Reel and Connections in one place. Each project keeps its own film. Queen Bee can draft shots in a normal chat message, and you choose what is imported.
+- **Prompts from director controls:** Shot size, angle, camera move, lens, light, mood and speed become one prompt for Kling, Higgsfield or ComfyUI. You can draw arrows, boxes and notes on a frame, and your picture stays as it is.
+- **By hand in the Browser:** **Open Kling** and **Open in Higgsfield Web** copy the prompt and put the frames of that shot in a folder. You paste and start it there yourself.
+- **ComfyUI on this PC (`server/comfy_bridge.mjs`):** Hivemind talks to a ComfyUI you started yourself, on this PC only. One GPU job runs at a time, and **End Now** stops it at every step. Video workflows are experimental, and custom nodes ask first.
+- **Higgsfield credits (`server/media_spend.mjs`, `server/mcp_oauth.mjs`):** Sign in on Higgsfield's own page. Every run shows its price, or says that the cost is unknown, and needs your click. A click pays for one result, once. When no clear answer comes back, the run is marked as unclear and is never sent again by itself.
+- **Bees cannot spend your credits (`server/paid_mcp.mjs`):** Claude bees never get the paid Higgsfield tools, and Hivemind never copies them to another tool. Other tools are searched, and you are warned when one of them has such a server. A bee that may use a command line could still start a signed-in program by itself.
+- **Reels with your own FFmpeg (`server/media_ffmpeg.mjs`):** Trim and join clips, add music and a draft voice, and resize. It runs on the processor, so the graphics card stays free. A voice that runs on your PC is chosen first. The Edge voice sends the spoken line to Microsoft, and the panel says so.
+- **Backups:** Reference pictures and frames are part of the encrypted backup. Finished renders are not, because they are too large. The backup says how many there are and where to copy them from, and it names every reference it had to leave out.
+
+**Good to know**
+- **Going back to an older version:** Versions before 2.11.0 do not know the Media panel. They skip saved layouts that include it, so your layout can look reset there.
+- **Not tested with real accounts yet:** The Higgsfield sign-in, a paid run and a real ComfyUI render were only tested with stand-ins.
 
 ## v2.10.3
 

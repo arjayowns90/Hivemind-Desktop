@@ -648,7 +648,7 @@ describe("5. bonus fixes", () => {
     assert.deepEqual(JSON.parse(fs.readFileSync(w.mcpConfig, "utf8")), plan.config);
     const a = buildClaudeArgs({ model: "m", readOnly: false, mcpConfig: w.mcpConfig, disallowMcp: w.disallow });
     assert.deepEqual(a.slice(a.indexOf("--mcp-config"), a.indexOf("--mcp-config") + 2), ["--mcp-config", w.mcpConfig]);
-    assert.equal(a[a.indexOf("--disallowedTools") + 1], "mcp__notes");
+    assert.ok(a[a.indexOf("--disallowedTools") + 1].split(",").includes("mcp__notes")); // v2.11.0: paid servers are always on this list too
     assert.ok(!a.includes("--strict-mcp-config"));
     assert.ok(!buildClaudeArgs({ model: "m", mcpConfig: path.join(data, "missing.json"), disallowMcp: [] }).includes("--mcp-config"), "only an existing file is passed");
     // nothing enabled in HMD -> the generated file is removed, no flag
@@ -686,7 +686,7 @@ describe("5. bonus fixes", () => {
     const rw = buildClaudeArgs({ model: "m", readOnly: false, mcpConfig: hmdCfg, disallowMcp: ["notes"] });
     assert.ok(!rw.includes("--strict-mcp-config"));
     assert.equal(rw[rw.indexOf("--mcp-config") + 1], hmdCfg);
-    assert.equal(rw[rw.indexOf("--disallowedTools") + 1], "mcp__notes");
+    assert.ok(rw[rw.indexOf("--disallowedTools") + 1].split(",").includes("mcp__notes"));
     assert.ok(rw.includes("--dangerously-skip-permissions"));
   });
 });

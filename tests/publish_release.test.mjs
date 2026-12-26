@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findEmoji, PLAIN_TEXT_DOCS, plainTextProblems } from "../scripts/plain_text_check.mjs";
-import { planReleaseCleanup, verifyReleasesClean, CANONICAL_ASSETS, isPrereleaseTag, releaseFlagsForTag, readmeGalleryPreflight, plainTextPreflight } from "../scripts/publish_release.mjs";
+import { planReleaseCleanup, verifyReleasesClean, CANONICAL_ASSETS, isPrereleaseTag, releaseFlagsForTag, readmeGalleryPreflight, plainTextPreflight, clientMetadataPreflight } from "../scripts/publish_release.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -91,6 +91,13 @@ describe("publish_release cleanup & verification guards", () => {
     assert.match(codeOnly, /make_latest:\s*flags\.make_latest/);
   });
 
+  test("MED-03 a release waits until the live Higgsfield sign-in file is the one in this repo (no network here)", async () => {
+    const doc = JSON.parse(fs.readFileSync(path.join(ROOT, "docs", "oauth", "higgsfield-client-metadata.json"), "utf8")); const asked = [];
+    const live = (body, { status = 200, type = "application/json; charset=utf-8" } = {}) => clientMetadataPreflight({ fetchImpl: async (u, o) => { asked.push([u, o.redirect]); return new Response(body, { status, headers: { "content-type": type } }); } });
+    assert.deepEqual(await live(JSON.stringify(doc)), { ok: true, errors: [] }); assert.deepEqual(asked, [[doc.client_id, "manual"]]);
+    for (const [r, re] of [[live("", { status: 404 }), /GitHub Pages/], [live("", { status: 301 }), /HTTP 301/], [live(JSON.stringify(doc), { type: "text/html" }), /application\/json/], [live(JSON.stringify({ ...doc, redirect_uris: [] })), /differs/], [clientMetadataPreflight({ fetchImpl: async () => { throw new Error("offline"); } }), /could not be read/], [clientMetadataPreflight({ url: "https://example.com/x", fetchImpl: () => assert.fail("must not ask") }), /client_id must be/]]) { const x = await r; assert.equal(x.ok, false); assert.match(x.errors.join(), re); }
+    assert.match(fs.readFileSync(path.join(ROOT, "scripts", "publish_release.mjs"), "utf8"), /if \(higgsfieldConnectEnabled\(\)\) \{[^\n]*\n\s*const client = await clientMetadataPreflight\(\);[^\n]*\n\s*if \(!client\.ok\) \{[^}]*\}[^}]*process\.exit\(1\);/);
+  });
   test("WRK-20 readmeGalleryPreflight blocks releases without a vX.Y section or with missing screenshot files", () => {
     const goodReadme = "## Visual Tour\n### New in v2.6 — Studio\n<img src=\"docs/screenshots/31-studio-hive-view.png\">";
     const ok = readmeGalleryPreflight({

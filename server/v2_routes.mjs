@@ -16,6 +16,7 @@ import { isUserVisibleThread } from "./state_store.mjs";
 import { SEAT_TO_CLI, seatToCli, cliIdsFromWorkers, createCliLock } from "./cli_lock.mjs";
 import { MAX_FOCUSED_FIXES, MAX_PIVOTS, productionGateOf } from "./production_gate.mjs";
 import { PREDICATES } from "./methods.mjs";
+import { createMediaRoutes } from "./media_routes.mjs";
 import { METHODS_UPGRADE_PATH, registerMethodsUpgradeRoutes } from "./methods_upgrade.mjs";
 export { METHODS_UPGRADE_PATH };
 
@@ -289,13 +290,14 @@ export const WORKFLOW_RUN_MAX_MS = 6 * 3600_000;
  * v2.4 Wave C1: orchestrator / scheduler (objects or getters) wire real workflow runs + schedules and the Remote
  * Companion approve / deny / answer / stop handlers. activeWorkerClis() -> Set of watched CLI ids busy right now.
  */
-export function createV2Router({ hive = null, wizard = null, dataDir, store = null, send, readBody, claimRegistry = null, noteBoard = null, orchestrator = null, scheduler = null, activeWorkerClis = null, accountStore = null, localQuotaSnapshot = null, readPlanned = null, pluginFrameToken = null, fetchImpl = null, getDiscovery = null, cliLock = null, modelUpdates = null, cliPlugins = null } = {}) {
+export function createV2Router({ hive = null, wizard = null, media = null, sendFileStream = null, authOn = undefined, dataDir, store = null, send, readBody, claimRegistry = null, noteBoard = null, orchestrator = null, scheduler = null, activeWorkerClis = null, accountStore = null, localQuotaSnapshot = null, readPlanned = null, pluginFrameToken = null, fetchImpl = null, getDiscovery = null, cliLock = null, modelUpdates = null, cliPlugins = null } = {}) {
   if (typeof dataDir !== "string" || !dataDir) throw new Error("createV2Router needs a dataDir");
   if (typeof send !== "function" || typeof readBody !== "function")
     throw new Error("createV2Router needs send + readBody");
 
   // Set first thing in close(). New requests, the CLI timer and the run tracker look at it before they start anything.
   let closed = false;
+  let mediaRoutes = null; // v2.11.0, made on the first Media Studio call
   let previewsLoaded = null; // set once the preview manager exists, so close() never imports anything
 
   const workflows = lazy(async () => {
@@ -917,6 +919,17 @@ export function createV2Router({ hive = null, wizard = null, dataDir, store = nu
     const pg = PRODUCTION_GATE_PATH.exec(p);
 
     const wiz = WIZARD_PATH.exec(p);
+    if (p.startsWith("/api/v2/media/")) { // v2.11.0
+      if (!media) throw httpError(404, "The Media Studio is not available");
+      mediaRoutes ||= createMediaRoutes({ media: () => media, readBody: body, send, sendFileStream, authOn });
+      try { return await mediaRoutes(req, res, url); } catch (e) {
+        if (res.headersSent) { res.destroy(); return true; }
+        if (e?.code === "stopped" && res.destroyed) return true;
+        const status = e?.code === "signed_out" ? 409 : [400, 401, 403, 404, 409, 413, 415, 502, 507].includes(e?.status) ? e.status : e?.status === 499 ? 409 : 500;
+        send(res, status, { error: e?.status ? String(e.message).split("\n")[0].slice(0, 500) : "the Media Studio could not do this", ...(typeof e?.code === "string" && e?.status ? { code: e.code } : {}), ...(e?.current ? { current: { id: e.current.id, rev: e.current.rev } } : {}), ...(e?.details ? { details: e.details } : {}), ...(e?.needsDownload ? { needsDownload: e.needsDownload } : {}) });
+        return true;
+      }
+    }
     if (pg || wiz || (mt = HIVE_PATH.exec(p))) {
       try {
         return await (pg ? gateRoute(req, res, ...pg.slice(1)) : wiz ? wizardRoute(req, res, wiz[1]) : hiveRoute(req, res, url, mt[1], mt[2]));

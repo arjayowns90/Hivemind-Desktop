@@ -35,6 +35,9 @@ import { HardwareService } from "./hardware.mjs";
 import { createKeyStore } from "./keystore.mjs";
 import { detectProviderPlans, normalizePlanLabels } from "./plan_detect.mjs";
 import { createVoiceService } from "./voice.mjs";
+import { createMediaStudio } from "./media_studio.mjs"; // v2.11.0
+import { leaseGuard, pictureCheck } from "./gpu_lease.mjs"; // v2.11.0 (MED-02)
+import { signInSecretsOf, TOKEN_BLOB } from "./mcp_oauth.mjs"; // v2.11.0 (MED-04)
 import { createModelManager, readMachineLocal, writeMachineLocal, modelsDirStatus, validateModelsDirPath, switchModelsDir } from "./voice_models.mjs";
 import { createStorageHygiene, hygieneLock } from "./storage_hygiene.mjs"; // v2.4.3 DAT-09 / DAT-10 Settings › Storage
 import { createSherpaHost } from "./sherpa_host.mjs";
@@ -373,6 +376,7 @@ export async function startServer({
   keystoreOptions = {},
   voiceFetch = undefined,
   voiceModelOptions = {}, // v1.2.34 { modelsDir, fetchImpl, extractImpl, platform, arch } (tests inject offline fakes)
+  mediaOptions = {}, // v2.11.0 Media Studio (tests inject fetch, FFmpeg and sign-in fakes)
   studioOptions = {}, // v2.6.0 { runCheck, runClimb, runBuzz } (tests inject fakes)
   sherpaHost = undefined, // v1.2.34 injectable offline voice worker host (tests)
   edgeSynth = undefined, // v1.2.34 injectable Edge Online synthesizer (tests never hit the network)
@@ -609,11 +613,12 @@ export async function startServer({
   const refreshSecrets = async () => {
     let anthropicApiKey = null; let openaiApiKey = null;
     try { anthropicApiKey = keystore.status().hasAnthropicKey ? await keystore.getKey("anthropicApiKey") : null; } catch { anthropicApiKey = null; }
+    let extra = []; try { extra = await signInSecretsOf(keystore); } catch { extra = []; } // v2.11.0 (MED-04): the Higgsfield tokens, after sign-in and after every refresh
     // v1.2.26 audit: the stored OpenAI key is scrubbed from worker output too (it was never handed to the scrubber)
     try { openaiApiKey = keystore.status().hasOpenAiKey ? await keystore.getKey("openaiApiKey") : null; } catch { openaiApiKey = null; }
-    runners.configureSecrets?.({ anthropicApiKey, openaiApiKey });
+    runners.configureSecrets?.({ anthropicApiKey, openaiApiKey, extra });
   };
-  const secretsReady = (keystore.status().hasAnthropicKey || keystore.status().hasOpenAiKey) ? refreshSecrets() : Promise.resolve(runners.configureSecrets?.({ anthropicApiKey: null }));
+  const secretsReady = (keystore.status().hasAnthropicKey || keystore.status().hasOpenAiKey || keystore.hasBlob(TOKEN_BLOB)) ? refreshSecrets() : Promise.resolve(runners.configureSecrets?.({ anthropicApiKey: null }));
 
   // ---- interactive CLI terminal ----
   const terminal = new TerminalManager({
@@ -901,7 +906,7 @@ export async function startServer({
     getProjectPaths: () => (store.state.projects || []).map((x) => x?.path),
     getBlockedRoots: () => (store.state.projects || []).flatMap((x) => [x?.path, ...(Array.isArray(x?.extraFolders) ? x.extraFolders : [])]),
     getSettings: () => store.state.settings.localImage, getProtocol: () => (endingNow ? "end_now" : store.getProtocol()), isHeld: () => Boolean(orchestrator.updateHold),
-    checkHardware: (o) => hardware.check(store.getSafety(), o),
+    checkHardware: (o) => pictureCheck(media.lease, (x) => hardware.check(store.getSafety(), x))(o), // v2.11.0 (MED-02): never beside a Media Studio GPU job, whatever "one heavy task" says
     // everything heavy but the asking bee itself (it would wait for its own slot forever), and local models that hold video memory
     otherHeavy: (workerId) => [...orchestrator.heavyWorkers].filter((id) => id !== workerId).length + (runners.listRuns ? runners.listRuns() : []).filter((r) => r.kind === "local").length,
     onProgress: (workerId) => runners.noteRunProgress?.(workerId),
@@ -976,7 +981,13 @@ export async function startServer({
       const snap = await agentBrowser.openAndSnapshot(validateBrowserUrl(url, { blockedPort: boundPort }), { threadId: null });
       const data = /^data:image\/(?:png|jpeg);base64,([A-Za-z0-9+/=]+)$/.exec(String(snap.screenshot || "")); return data ? Buffer.from(data[1], "base64") : null;
     }, ...studioOptions });
-  const jobRegistry = { ...hive.registry, stopAll: hive.stopAll, activeCount: hive.activeCount };
+  // v2.11.0 Media Studio: local jobs count as active work and stop with everything else (END NOW, Wind Down, updates, quit)
+  const media = createMediaStudio({
+    store, dataDir, homeDir, keystore, orchestrator: () => orchestrator, listRuns: () => (runners.listRuns ? runners.listRuns() : []), checkHardware: (o) => hardware.check(store.getSafety(), o),
+    getProtocol: () => (endingNow > 0 ? "end_now" : store.getProtocol()), emit: (type, data) => broadcast(type, data), refreshSecrets, voice: () => voice, clientVersion: PKG.version, sessionToken: token || "",
+    getMachine: () => machineLocal, setMachine: (patch) => { machineLocal = writeMachineLocal(dataDir, patch); }, openFolder: (dir) => launchOpen(openCommand("explorer", dir, { isDir: true })), ...mediaOptions,
+  });
+  const jobRegistry = { ...hive.registry, stopAll: (reason) => { const own = media.stopAll(reason); return Promise.all([hive.stopAll(reason), own]).then(([r]) => r); }, activeCount: () => hive.activeCount() + media.activeCount() };
   // v2.10.0 (ACT-01): the chat's action cards. The functions they call are the very ones the settings routes use (below).
   store.scannedProviderIds = () => Object.keys((disc || discRaw)?.providers || {});
   const appActions = createAppActions({
@@ -995,9 +1006,11 @@ export async function startServer({
     onAuthError: (info) => markAuthFailed(info), // v1.2.22: runtime "not signed in" -> Sign-In prompt bar
     // Anti-lockup guards run before EVERY worker start, against live RAM / GPU / VRAM readings.
     checkGuards: async ({ isLocal, isHeavy, isGpu, heavyActive }) => {
+      const taken = leaseGuard(media.lease, { isLocal, isGpu }); if (taken) return taken; // v2.11.0 (MED-02)
       // v2.8.4 (WRK-25): a local model and a local render would both load gigabytes into the same video memory
       if (isLocal && localImage.running && store.getSafety()?.singleHeavyTask !== false) return { ok: false, guard: "localImage", reason: "anti-lockup: a picture is rendering on this PC's GPU" };
-      return hardware.check(store.getSafety(), { isLocal, isHeavy, isGpu, heavyActive });
+      const checked = await hardware.check(store.getSafety(), { isLocal, isHeavy, isGpu, heavyActive });
+      return leaseGuard(media.lease, { isLocal, isGpu }) || checked; // looked at again: the check above takes a moment
     },
     localImage: { ready: () => localImage.status().ready, coolingDown: () => toolCooldowns.isCooling(), reset: () => toolCooldowns.snapshot().nano_banana, running: () => localImage.running, cancelAll: (reason) => localImage.cancelAll(reason), noteRun: noteImageRun },
     getHardware: async () => {
@@ -1882,7 +1895,7 @@ export async function startServer({
     saveUpload: (list) => saveMessageAttachments(list, dataDir), ...(homeDir ? { home: homeDir } : {}),
   });
   const v2 = createV2Router({
-    dataDir, store, send, readBody, cliLock, hive, wizard, modelUpdates, cliPlugins, claimRegistry: () => orchestrator.claimRegistry, noteBoard: () => orchestrator.noteBoard, orchestrator: () => orchestrator, scheduler: () => scheduler,
+    dataDir, store, send, readBody, cliLock, hive, wizard, media, sendFileStream, authOn: Boolean(token), modelUpdates, cliPlugins, claimRegistry: () => orchestrator.claimRegistry, noteBoard: () => orchestrator.noteBoard, orchestrator: () => orchestrator, scheduler: () => scheduler,
     accountStore, localQuotaSnapshot, readPlanned: (projectId) => readPlannedText(projectId), // v2.4 Wave C2: shared pool, machine quotas, Share Active Plan
     pluginFrameToken: (id) => pluginFrameToken(id), // v2.4 Wave C2: per-plugin sandbox frame URL token (never the access token)
     getDiscovery: (o) => getDiscovery(o), // v2.4 Wave C2: Cursor CLI / Grok Build install + sign-in status for Options
@@ -3595,6 +3608,7 @@ export async function startServer({
       runners.configureLocalImage?.(null);
     } catch { /* best effort: v2.8.4 no render outlives the app */ }
     await Promise.race([jobRegistry.stopAll("shutdown"), new Promise((r) => setTimeout(r, 4000).unref?.())]); // v2.6.0: parked, resumed only by the user
+    await Promise.race([media.close(), new Promise((r) => setTimeout(r, 4000).unref?.())]); // v2.11.0
     hive.close();
     appActions.close();
     hygiene.stop(); // v2.4.3: storage hygiene never runs on shutdown (DAT-02)

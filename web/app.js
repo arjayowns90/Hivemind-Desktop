@@ -328,7 +328,7 @@ $("#studioSetup").addEventListener("click", () => studioSetup.open());
 /** Everything that shows Studio state outside the chat. */
 function renderStudio() { studioProject = currentProjectId() || null; renderStudioRow(); studioTab.render(); }
 let studioProject = null;
-function studioProjectSwitched() { const pid = currentProjectId() || null; if (pid === studioProject) return; studioProject = pid; beesDepts.query = ""; renderBees(); renderStudio(); }
+function studioProjectSwitched() { mediaStudio?.contextChanged(); const pid = currentProjectId() || null; if (pid === studioProject) return; studioProject = pid; beesDepts.query = ""; renderBees(); renderStudio(); }
 /** A live run / summary event landed: repaint the panels, and the chat (its cards) of that project. */
 function studioChanged(projectId) {
   if (projectId !== studioCtx().projectId) return;
@@ -456,6 +456,33 @@ const workTimersUi = createWorkTimersUi($("#workTimers"), {
 });
 /** Open a web link in the built-in Browser tab (chat link menu, agent browsing). */
 function openInBuiltinBrowser(url) { setTab("browser"); browserPanel.open(url); }
+// ---- v2.11.0 Media Studio stage panel (MED-08): web/media_studio.js is fetched when the panel is first shown. These lines
+// stand above createDock() because a saved layout can show the panel during the dock's very first drawing.
+let mediaStudio = null; let mediaLoading = null; let mediaWanted = false;
+/** One import for any number of quick opens. After a failed one the next click fetches the file under a new address. */
+function loadMediaStudio(again = 0) {
+  mediaLoading ||= import(again ? `./media_studio.js?again=${again}` : "./media_studio.js").then((m) => {
+    mediaStudio = m.createMediaStudio($("#view-media"), {
+      api, apiPatch, apiDelete, withToken, esc, toast: (t, o) => toast(t, o), confirmBox: (o) => confirmBox(o), promptText: (o) => promptText(o),
+      getContext: () => studioCtx(), openInBrowser: (url) => (POPOUT ? openExternal(url) : openInBuiltinBrowser(url)), openExternal: (url) => openExternal(url), copyText: (t) => copyText(t, "the prompt"),
+      askQueen: (text) => askQueenForShots(text), pickFiles: IN_SHELL ? (title) => shellInvoke("win_pick_files", { title }) : null,
+    });
+    if (mediaWanted) mediaStudio.show();
+  }).catch((e) => {
+    mediaLoading = null;
+    const box = $("#view-media");
+    box.innerHTML = `<div class="med-empty"><b>The Media Studio could not be loaded</b><span>${esc(e?.message || "")}</span><button type="button" class="btn sm">Try again</button></div>`;
+    box.querySelector("button").onclick = () => { box.textContent = ""; loadMediaStudio(Date.now()); };
+  });
+  return mediaLoading;
+}
+function showMediaStudio(on) { mediaWanted = on; if (mediaStudio) { if (on) mediaStudio.show(); else mediaStudio.hide(); } else if (on) loadMediaStudio(); }
+/** "Ask Queen to draft shots": an ordinary message in the open chat. */
+async function askQueenForShots(text) {
+  if (!S.threadId) throw new Error("Open a chat of this project first, then ask again.");
+  await api(`/api/threads/${enc(S.threadId)}/message`, { text });
+  toast("Sent to the Queen. Her shots show up here for import.", { ms: 3200 });
+}
 // ------------------------------------------------------------------ v1.1: pop-out window mode
 // ?popout=<panelId> (opened by the shell's win_open_popout or window.open): this window shows ONLY that panel.
 const POPOUT = (() => {
@@ -557,6 +584,7 @@ function stackedChartsOverflow(el) {
 }
 function panelShown(id, on) {
   if (id === "arcade") { if (on) arcade.show(); else arcade.hide(); }
+  if (id === "media") showMediaStudio(on);
   if (id === "board") {
     if (on) {
       board.setWorkers(S.st?.workers || []);
@@ -7343,6 +7371,7 @@ async function refreshState() {
   board.setCouncil(S.st.settings?.council);
   contextWidget.refreshSoon();
   if (S.notesProject !== (currentProjectId() || null)) loadNotes(); // v2.3 CTX-02: follows the open chat's project
+  mediaStudio?.contextChanged();
   return true; // v1.2.26 audit R4: applied (false / undefined = offline or deferred until a divider drag ends)
 }
 /** v1.2.26 audit R4: after an SSE reconnect the `queen_busy` / `orchestrator done` / `queue` events sent during the gap
@@ -7574,6 +7603,9 @@ function connect() {
   on("honey_climb_update", (d) => applyStudioRun("climb", d));
   on("ever_buzz_update", (d) => applyStudioRun("everBuzz", d));
   on("council_update", (d) => { if (studioTab.council.apply(d)) studioTab.render(); });
+  on("media_update", (d) => mediaStudio?.onUpdate(d)); // v2.11.0 Media Studio
+  on("media_connections", () => mediaStudio?.onUpdate(null));
+  on("message", (m) => mediaStudio?.onReply(m)); // the Queen's draft shots can be imported there
   on("planned", () => loadPlanned());
   on("plan_run", (d) => {
     if (d?.projectId && d.projectId === S.planned?.projectId) loadPlanned();
@@ -8292,7 +8324,7 @@ async function checkUpdates({ force = false } = {}) {
 })();
 
 // Automation hook (screenshots / diagnostics): read-only views + the same actions the UI buttons use.
-window.__hmd = Object.freeze({ browserPanel, uiMemory, autoHide, topBarAutoHide, quickLaunch, chatPills, dock, board, seasons, usage, chatSearch, fileExplorer, sketchPanel, layout: () => layoutNow(), appearance: () => appearance, setAppearance: (p) => persistAppearance(p), switchProfile, setLocked, keybinds: () => keybindRows, quickSearch: () => quickSearch.open(), layoutEditor: () => toggleLayoutEditor(), quickTour: (at = 0) => quickTour.open({ at }), turnScrubber: () => turnScrubber.state(), jumpToTurn: (i) => turnScrubber.jumpTo(i), modelDrag: () => ({ dragging: !!modelDrag?.isDragging(), pending: pendingModelsRender }), densities: () => Object.fromEntries(DENSITY_PANELS.map((id) => [id, dockDensity?.densityOf(id) || null])), refitDensity: () => {
+window.__hmd = Object.freeze({ browserPanel, uiMemory, autoHide, topBarAutoHide, quickLaunch, chatPills, dock, board, seasons, usage, chatSearch, fileExplorer, sketchPanel, mediaStudio: () => mediaStudio, layout: () => layoutNow(), appearance: () => appearance, setAppearance: (p) => persistAppearance(p), switchProfile, setLocked, keybinds: () => keybindRows, quickSearch: () => quickSearch.open(), layoutEditor: () => toggleLayoutEditor(), quickTour: (at = 0) => quickTour.open({ at }), turnScrubber: () => turnScrubber.state(), jumpToTurn: (i) => turnScrubber.jumpTo(i), modelDrag: () => ({ dragging: !!modelDrag?.isDragging(), pending: pendingModelsRender }), densities: () => Object.fromEntries(DENSITY_PANELS.map((id) => [id, dockDensity?.densityOf(id) || null])), refitDensity: () => {
   dockDensity?.refit();
   return true;
 }, renderModels: () => {

@@ -1,0 +1,16 @@
+{
+  "client_id": "https://arjayowns90.github.io/Hivemind-Desktop/oauth/higgsfield-client-metadata.json",
+  "client_name": "Hivemind Desktop",
+  "client_uri": "https://github.com/arjayowns90/Hivemind-Desktop",
+  "application_type": "native",
+  "redirect_uris": [
+    "http://127.0.0.1:41951/callback",
+    "http://127.0.0.1:41952/callback",
+    "http://127.0.0.1:41953/callback",
+    "http://127.0.0.1:41954/callback",
+    "http://127.0.0.1:41955/callback"
+  ],
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "none"
+}

@@ -78,6 +78,10 @@ function fmtBytes(n) {
   return `${(v / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const MEDIA_WHY = Object.freeze({ exceeds_backup_cap: "over the size ceiling", unsafe_name: "unusual name", link: "a link to another place", not_a_file: "not a file", checksum_mismatch: "damaged in the backup", ENOENT: "file is gone" });
+/** v2.11.0 (MED-06): the first ten left-out reference files, each with its reason. */
+const mediaNames = (list, esc) => `${list.slice(0, 10).map((x) => `${esc(x?.name || "?")} (${esc(MEDIA_WHY[x?.reason] || "could not be read")}${x?.size != null ? `, ${esc(fmtBytes(x.size))}` : ""})`).join(", ")}${list.length > 10 ? ` and ${esc(list.length - 10)} more` : ""}`;
+
 /**
  * v2.4.2 (DAT-03 / H1): export result. Lists what was included and, whenever ANY attachment was left out, a clear
  * warning with the count and the first file names (never a silent success).
@@ -92,6 +96,12 @@ export function exportResultHtml(res, esc = defaultEsc, fallbackPath = "") {
     const names = skipped.slice(0, 10).map((x) => `${esc(x?.name || "?")}${x?.size != null ? ` (${esc(fmtBytes(x.size))})` : ""}`).join(", ");
     parts.push(`<br><b class="kb-warn" data-bs-export-skipped role="alert">⚠ ${esc(skipped.length)} attachment${skipped.length === 1 ? " was" : "s were"} NOT included in this backup${res?.attachmentCapBytes ? ` (size ceiling ${esc(fmtBytes(res.attachmentCapBytes))})` : ""}: ${names}${skipped.length > 10 ? ` and ${esc(skipped.length - 10)} more` : ""}.</b>`);
   }
+  // v2.11.0 (MED-06): Media Studio references travel, finished renders stay on this PC and are always named
+  if (Number(res?.includedMediaFiles)) parts.push(`<br><small data-bs-media-included>${esc(res.includedMediaFiles)} Media Studio reference file${res.includedMediaFiles === 1 ? "" : "s"} (${esc(fmtBytes(res.includedMediaBytes) || "0 B")})</small>`);
+  const missedMedia = Array.isArray(res?.skippedMediaFiles) ? res.skippedMediaFiles : [];
+  if (missedMedia.length) parts.push(`<br><b class="kb-warn" data-bs-media-skipped role="alert">${esc(missedMedia.length)} Media Studio reference file${missedMedia.length === 1 ? " was" : "s were"} NOT included${res?.mediaCapBytes ? ` (size ceiling ${esc(fmtBytes(res.mediaCapBytes))})` : ""}: ${mediaNames(missedMedia, esc)}.</b>`);
+  const renders = res?.excludedRenders;
+  if (Number(renders?.count)) parts.push(`<br><b class="kb-warn" data-bs-renders-excluded role="alert">${esc(renders.count)} finished Media Studio render${renders.count === 1 ? " is" : "s are"} NOT in this backup (${esc(fmtBytes(renders.bytes) || "0 B")}). Copy ${renders.count === 1 ? "it" : "them"} yourself from <code>${esc(renders.folder || "")}</code>.</b>`);
   if (res?.sha256) parts.push(`<br><small>SHA-256 ${esc(res.sha256)}</small>`);
   return parts.join("");
 }
@@ -234,7 +244,8 @@ export function wireBackupSyncCard(container, { api = defaultApi, toast = defaul
       const res = await api("/api/backup/restore", { filePath, password });
       if (restorePw) restorePw.value = "";
       const vaultN = Number(res?.restoredVaultCount) || 0;
-      show(restoreMsg, `<b>Restore complete</b>${res?.sourceType ? ` (${esc(res.sourceType)})` : ""}${vaultN ? ` · ${esc(vaultN)} saved login${vaultN === 1 ? "" : "s"} restored` : ""}. <b>Restart Hivemind Desktop after restoring</b> to load the restored data.`);
+      const lostMedia = Array.isArray(res?.skippedMediaFiles) ? res.skippedMediaFiles : [];
+      show(restoreMsg, `<b>Restore complete</b>${res?.sourceType ? ` (${esc(res.sourceType)})` : ""}${vaultN ? ` · ${esc(vaultN)} saved login${vaultN === 1 ? "" : "s"} restored` : ""}. <b>Restart Hivemind Desktop after restoring</b> to load the restored data.${lostMedia.length ? `<br><b class="kb-warn" data-bs-restore-media-skipped role="alert">${esc(lostMedia.length)} Media Studio reference file${lostMedia.length === 1 ? " is" : "s are"} not in this restore: ${mediaNames(lostMedia, esc)}.</b>` : ""}`);
       toast("Restore complete — restart Hivemind Desktop", { ms: 4500 });
     } catch (err) {
       show(restoreMsg, `Restore failed: ${esc(errText(err))}`);

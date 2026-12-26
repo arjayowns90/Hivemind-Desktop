@@ -1,18 +1,20 @@
-// Full-window (1440x900) GitHub visual gallery screenshots for Hivemind Desktop v2.5.0+ (13..41).
+// Full-window (1440x900) GitHub visual gallery screenshots for Hivemind Desktop v2.5.0+ (13..46).
 // 100% SYNTHETIC data in a throwaway Public temp directory, strict DOM privacy scan before every capture.
-// Usage: node scripts/v250_gallery_screenshots.mjs [--only-studio | --only-wizard] [output-folder] [browser-executable]
+// Usage: node scripts/v250_gallery_screenshots.mjs [--only-studio | --only-wizard | --only-media] [output-folder] [browser-executable]
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { startDemo } from "./demo_server.mjs";
+import { drawMediaArt, mediaDemoOptions, seedMediaDemo } from "./media_demo.mjs";
 import * as runners from "../server/runners.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const isWin = process.platform === "win32";
 const onlyWizard = process.argv.includes("--only-wizard");
-const onlyStudio = onlyWizard || process.argv.includes("--only-studio");
+const onlyMedia = process.argv.includes("--only-media");
+const onlyStudio = onlyWizard || onlyMedia || process.argv.includes("--only-studio");
 const argv = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const VW = 1440;
 const VH = 900;
@@ -187,7 +189,7 @@ process.on("exit", killBrowserSync);
 
 try {
   const tmpRoot = isWin && process.env.PUBLIC && fs.existsSync(process.env.PUBLIC) ? process.env.PUBLIC : os.tmpdir();
-  demo = await startDemo({ port: 0, tmpRoot, claudeVersion: "2.1.400", names: { user: "Demo", projects: ["acme-web-app", "billing-service"] }, serverOptions: { requireAuth: true, runners: { ...runners, startRun: artStartRun } } });
+  demo = await startDemo({ port: 0, tmpRoot, claudeVersion: "2.1.400", names: { user: "Demo", projects: ["acme-web-app", "billing-service"] }, serverOptions: { requireAuth: true, mediaOptions: mediaDemoOptions(), runners: { ...runners, startRun: artStartRun } } });
   demoBaseDir = path.dirname(demo.dataDir);
   seedSyntheticStore(demo.homeDir, demo.dataDir, demo.projectDir);
   const token = demo.app.accessToken;
@@ -346,7 +348,7 @@ try {
     await clickTab("arcade", "20-arcade-games.png");
   }
 
-  if (!onlyWizard) {
+  if (!onlyWizard && !onlyMedia) {
   // ---- NEW v2.6.0+: Hivemind Studio showcase (100% synthetic Game Dev studio + Council run)
   const cfgRes = await apiCall("/api/v2/studio/config", { projectId: demo.projectId, patch: { enabled: true } });
   if (cfgRes?.error) throw new Error(`studio config failed: ${cfgRes.error}`);
@@ -491,6 +493,51 @@ try {
   await shot("17-board-graph.png");
   }
 
+  // ---- NEW v2.11.0: Media Studio (made-up short film, flat drawn pictures; the fake ComfyUI and FFmpeg only answer the checks)
+  pages: {
+  if (!onlyWizard) {
+    const call = async (method, p, body) => {
+      const r = await fetch(`${demo.url}${p}`, { method, headers: hdr, body: body ? JSON.stringify(body) : undefined });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(`${p}: HTTP ${r.status} ${j.error || ""}`);
+      return j;
+    };
+    const must = async (expr) => { if (!(await waitFor(expr, 15000))) throw new Error(`timeout: ${expr}`); };
+    const film = await seedMediaDemo({ call, projectId: demo.projectId, art: await drawMediaArt(evaluate), tmpDir: demo.dataDir });
+    await evaluate(`localStorage.setItem("hmd_thread", ${JSON.stringify(demo.threadId)}); location.reload(); true`);
+    await sleep(400);
+    await must("document.readyState === 'complete' && !!document.querySelector('#models .mcard') && !!window.__hmd");
+    await clickTab("media", null);
+    await must(`document.querySelectorAll(".med-card").length === 6`);
+    const open = async (view, ready) => {
+      await evaluate(`document.querySelector('[data-med-view="${view}"]').click(); true`);
+      await must(ready);
+      await sleep(900); // a live update from the last step has been drawn by now
+      // every player shows the same moment on every run: asked for once, then waited for until the picture is really there
+      await must(`(() => { const all = [...document.querySelectorAll(".med-body video")]; for (const v of all) if (!v.dataset.still) { v.dataset.still = "1"; v.preload = "auto"; v.load(); v.currentTime = 0.5; } return all.every((v) => v.readyState >= 2 && !v.seeking && Math.abs(v.currentTime - 0.5) < 0.25); })()`);
+      await evaluate("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))");
+    };
+    await open("board", "!!document.querySelector('.med-grid')");
+    await shot("42-media-storyboard-v211.png");
+    // the sketch is saved once through the real drawing tool, so the guide picture is the real one
+    await evaluate(`document.querySelector('[data-med="open-shot"][data-id="${film.shots[0].id}"]').click(); true`);
+    await must(`!!document.querySelector('[data-med="sketch"]')`);
+    await evaluate(`document.querySelector('[data-med="sketch"]').click(); true`);
+    await must(`document.querySelector(".med-frame")?.naturalWidth === 1280 && !!document.querySelector(".med-stage .sp-draw")`);
+    await evaluate(`document.querySelector('[data-med="sketch-save"]').click(); true`);
+    await must(`!document.querySelector(".med-stage .sp-draw") && document.querySelector(".med-frame")?.complete`);
+    await open("shot", `/slow push in/.test(document.querySelector(".med-prompt")?.textContent || "")`);
+    await shot("43-media-shot-v211.png");
+    await open("bible", "!!document.querySelector('.med-colors')");
+    await shot("44-media-bible-v211.png");
+    await open("reel", "!!document.querySelector('.med-renders')");
+    await shot("45-media-reel-v211.png");
+    await open("connections", "!!document.querySelector('.med-conns')");
+    await shot("46-media-connections-v211.png");
+    await clickTab("chat", null);
+  }
+  if (onlyMedia) break pages;
+
   // ---- NEW v2.7.0: ✨ Guided Project Creator (synthetic game idea, drawn pictures, project in the throwaway folder)
   for (const [k, v] of Object.entries(await evaluate(DRAW_ART))) conceptArt[k] = Buffer.from(v, "base64");
   demo.app.store.setPriority({ id: "gemini", prio: "normal" });
@@ -602,6 +649,7 @@ try {
     }
   }
 
+  }
   console.log("ALL_GALLERY_SCREENSHOTS_OK");
 } finally {
   try { ws?.close(); } catch { /* ignore */ }

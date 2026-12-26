@@ -12,6 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { scrubWorkerText } from "./keystore.mjs";
+import { paidDenyList } from "./extensions.mjs"; // v2.11.0 (MED-05)
 import { stripAccessToken, resolveDirectCommand, wrapWithExecHelper, execHidden, execHiddenAsync, psHiddenArgs, withZeroFlashEnv } from "./subprocess.mjs";
 import { isValidModelId, MODEL_ID_RE } from "./discovery.mjs";
 import { getExtraCliSpec } from "./extra_clis.mjs"; // v2.4 Wave C2: Cursor CLI / Grok Build adapters (stdin-only)
@@ -221,20 +222,25 @@ function withoutImageEnv(env) {
   return out;
 }
 
+/** v2.11.0 (MED-04): sign-in tokens to scrub. Rotated ones stay listed for a while: a late output line may still hold one. */
+const signInSecrets = new Set();
+const SIGN_IN_SECRETS_KEPT = 16;
 /** Hand the decrypted stored Anthropic key to the runner (null clears it). Only used when claudeApiKeyMode is ON. */
-export function configureSecrets({ anthropicApiKey = null, openaiApiKey = null } = {}) {
+export function configureSecrets({ anthropicApiKey = null, openaiApiKey = null, extra = [] } = {}) {
   storedAnthropicKey = typeof anthropicApiKey === "string" && anthropicApiKey ? anthropicApiKey : null;
   storedOpenAiKey = typeof openaiApiKey === "string" && openaiApiKey ? openaiApiKey : null;
+  for (const v of extra) if (typeof v === "string" && v.length >= 8) { signInSecrets.delete(v); signInSecrets.add(v); }
+  while (signInSecrets.size > SIGN_IN_SECRETS_KEPT) signInSecrets.delete(signInSecrets.values().next().value);
   pumpClaude();
   return { hasAnthropicKey: Boolean(storedAnthropicKey) };
 }
 /** Scrub the stored Anthropic key (and any sk-ant-... key) from worker output before it is emitted or saved. */
 export function scrubSecrets(text) {
-  return scrubWorkerText(text, [storedAnthropicKey, storedOpenAiKey, ...SECRET_ENV_NAMES.map((n) => process.env[n]), ...liveImageTokens, ...retiredImageTokens]);
+  return scrubWorkerText(text, [storedAnthropicKey, storedOpenAiKey, ...signInSecrets, ...SECRET_ENV_NAMES.map((n) => process.env[n]), ...liveImageTokens, ...retiredImageTokens]);
 }
 /** v1.2.26 audit R3: the secrets scrubSecrets() removes (for the streaming scrubber's half-key check; memory only). */
 export function secretValues() {
-  return [storedAnthropicKey, storedOpenAiKey, ...SECRET_ENV_NAMES.map((n) => process.env[n]), ...liveImageTokens, ...retiredImageTokens].filter((v) => typeof v === "string" && v.length >= 8);
+  return [storedAnthropicKey, storedOpenAiKey, ...signInSecrets, ...SECRET_ENV_NAMES.map((n) => process.env[n]), ...liveImageTokens, ...retiredImageTokens].filter((v) => typeof v === "string" && v.length >= 8);
 }
 const claudeGate = { active: 0, lastStartAt: 0, waiters: [], timer: null };
 const REAL_CLOCK = Object.freeze({ now: () => Date.now(), setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (t) => clearTimeout(t) });
@@ -825,7 +831,7 @@ export function claudeRulePath(dir) {
   const m = /^([a-z]):(.*)$/i.exec(p);
   return m ? `//${m[1].toLowerCase()}${m[2]}` : `/${p}`;
 }
-export function buildClaudeArgs({ model, effort, readOnly, resume, addDirs = [], mcpConfig = mcpLaunch.mcpConfig, disallowMcp = mcpLaunch.disallow, emptyMcpConfig = emptyMcpConfigPath, web = false, noSubagents = false, readOnlyDirs = [] }) {
+export function buildClaudeArgs({ model, effort, readOnly, resume, addDirs = [], mcpConfig = mcpLaunch.mcpConfig, disallowMcp = mcpLaunch.disallow, emptyMcpConfig = emptyMcpConfigPath, web = false, noSubagents = false, readOnlyDirs = [], cwd = null, configDir = null, homeDir = os.homedir() }) {
   const mid = model || "claude-opus-5-5";
   // v1.2.34: partial messages are the watchdog's heartbeat (without them a long reply or file write prints nothing until
   // its whole block is finished). The stream parser ignores them; the complete messages still follow.
@@ -849,7 +855,9 @@ export function buildClaudeArgs({ model, effort, readOnly, resume, addDirs = [],
     if (mcpConfig && fs.existsSync(mcpConfig)) a.push("--mcp-config", mcpConfig);
     const blocked = (disallowMcp || []).filter((n) => MCP_TOOL_NAME_RE.test(n));
     // v2.6.0 Studio (noSubagents): a department worker is the last tier, so the CLI's own sub-agent tool is switched off
-    const denied = [...blocked.map((n) => `mcp__${n}`), ...(noSubagents ? CLAUDE_SUBAGENT_TOOLS : [])];
+    // v2.11.0 (MED-05): paid servers are denied on every writable run, however and wherever they were registered
+    const paid = paidDenyList({ homeDir, cwd, configDir });
+    const denied = [...[...new Set([...blocked, ...paid])].map((n) => `mcp__${n}`), ...(noSubagents ? CLAUDE_SUBAGENT_TOOLS : [])];
     if (denied.length) a.push("--disallowedTools", denied.join(","));
     a.push("--dangerously-skip-permissions");
     // v2.6.0 Studio (readOnlyDirs): extra project folders may be read; deny rules beat --dangerously-skip-permissions
@@ -1023,7 +1031,7 @@ export function argvLength(file, args = []) { return [file, ...args].reduce((n, 
  * this, so tests can check every provider / model without a real CLI. Prompts ride on stdin for claude / agy / codex /
  * qwen; Copilot / Aider / OpenCode get a temp prompt file past ARGV_PROMPT_MAX (caller must promptFile.cleanup()).
  */
-export function buildRunInvocation({ provider, fullPrompt = "", model = "", effort = "medium", readOnly = false, resume = null, addDirs = [], cwd, web = false, tmpDir, noSubagents = false, readOnlyDirs = [], disableFeatures = [] } = {}) {
+export function buildRunInvocation({ provider, fullPrompt = "", model = "", effort = "medium", readOnly = false, resume = null, addDirs = [], cwd, web = false, tmpDir, noSubagents = false, readOnlyDirs = [], disableFeatures = [], configDir = null } = {}) {
   const text = String(fullPrompt || "");
   const long = text.length > ARGV_PROMPT_MAX;
   let args;
@@ -1032,9 +1040,9 @@ export function buildRunInvocation({ provider, fullPrompt = "", model = "", effo
   let promptFile = null;
   const fileIfLong = () => (long ? (promptFile = writePromptFile(text, tmpDir ? { tmpDir } : {})) : null);
   switch (provider?.runner) {
-    case "claude": args = buildClaudeArgs({ model, effort, readOnly, resume, addDirs, web: web === true }); parserKind = "claude"; // v1.2.14: web = WebSearch + WebFetch for a read-only run
+    case "claude": args = buildClaudeArgs({ model, effort, readOnly, resume, addDirs, web: web === true, cwd, configDir }); parserKind = "claude"; // v1.2.14: web = WebSearch + WebFetch for a read-only run
       if (noSubagents || readOnlyDirs.length)
-        args = buildClaudeArgs({ model, effort, readOnly, resume, addDirs, web: true === web, noSubagents, readOnlyDirs }); // v2.6.0 Studio seats only
+        args = buildClaudeArgs({ model, effort, readOnly, resume, addDirs, web: true === web, noSubagents, readOnlyDirs, cwd, configDir }); // v2.6.0 Studio seats only
       break;
     case "agy": args = buildAgyArgs({ model, effort, readOnly, resume, addDirs, planMode: provider.agyPlanMode }); stdinText = agyStdinLine(text); parserKind = "agy"; break; // v2.4.1: prompt over stdin as one stream-json user event
     case "codex":
@@ -1496,7 +1504,7 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   if (!provider.binPath) throw new Error(`${provider.id}: CLI not installed`);
   if (m && !isValidModelId(m)) throw new Error("invalid model id"); // a CLI argument: never flag-looking
   // v1.2.33: one shared builder (prompt over stdin, or a temp prompt file for long Copilot / Aider / OpenCode prompts)
-  const { args, stdinText, parserKind, promptFile } = buildRunInvocation({ provider, fullPrompt, model: m, effort: eff, readOnly: ro, resume, addDirs, cwd, web, noSubagents, readOnlyDirs, disableFeatures });
+  const { args, stdinText, parserKind, promptFile } = buildRunInvocation({ provider, fullPrompt, model: m, effort: eff, readOnly: ro, resume, addDirs, cwd, web, noSubagents, readOnlyDirs, disableFeatures, configDir: sanitizeAccountEnv(accountEnv).CLAUDE_CONFIG_DIR || process.env.CLAUDE_CONFIG_DIR || null });
   const cleanupPrompt = () => promptFile?.cleanup();
   const parser = createStreamParser(parserKind);
   const rawLines = [];

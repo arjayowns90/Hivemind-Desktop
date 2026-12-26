@@ -14,6 +14,9 @@ import { writeFileAtomic } from "./state_store.mjs";
 import { psHiddenArgs, spawnHidden } from "./subprocess.mjs";
 
 export const KEY_NAMES = Object.freeze(["openaiApiKey", "anthropicApiKey"]);
+/** v2.11.0 (MED-04): sign-in bundles in the same encrypted file. Not keys: never typed in, never listed by status(). */
+export const SECRET_BLOB_NAMES = Object.freeze(["higgsfieldOAuth"]);
+export const SECRET_BLOB_MAX_BYTES = 16 * 1024;
 const ENTROPY = "HivemindDesktop.keystore.v1";
 const FILE_VERSION = 1;
 
@@ -28,6 +31,10 @@ export function validateKeyValue(value) {
 
 function assertName(name) {
   if (!KEY_NAMES.includes(name)) throw Object.assign(new Error(`unknown key name (use ${KEY_NAMES.join(", ")})`), { status: 400 });
+}
+
+function assertBlobName(name) {
+  if (!SECRET_BLOB_NAMES.includes(name)) throw Object.assign(new Error("unknown sign-in name"), { status: 400 });
 }
 
 // v1.2.26 audit R3: token = digit somewhere in it, or >= 20 chars with both upper- and lower-case letters (no /i flag:
@@ -301,6 +308,30 @@ export function createKeyStore({ dataDir, protector = "auto", platform = process
         return store.status();
       });
     },
+    // v2.11.0: server-internal sign-in bundles (text up to 16 KiB). The value is never returned by a route or logged.
+    setBlob(name, value) {
+      assertBlobName(name);
+      if (typeof value !== "string" || !value || Buffer.byteLength(value, "utf8") > SECRET_BLOB_MAX_BYTES) throw Object.assign(new Error("this sign-in is too large to save"), { status: 400 });
+      return serial(async () => {
+        const enc = await encrypt(name, value); const j = read();
+        j.version = FILE_VERSION; j.entries[name] = { ...enc, savedAt: Date.now() };
+        write(j); cache.set(name, value);
+      });
+    },
+    getBlob(name) {
+      assertBlobName(name);
+      return serial(async () => {
+        if (cache.has(name)) return cache.get(name);
+        const e = read().entries[name]; if (!e) return null;
+        let v; try { v = await decrypt(name, e); } catch { return null; } // saved by another Windows user or PC: sign in again
+        cache.set(name, v); return v;
+      });
+    },
+    clearBlob(name) {
+      assertBlobName(name);
+      return serial(async () => { const j = read(); cache.delete(name); if (name in j.entries) { delete j.entries[name]; write(j); } });
+    },
+    hasBlob(name) { assertBlobName(name); return cache.has(name) || Boolean(read().entries[name]); },
     has(name) { assertName(name); return cache.has(name) || Boolean(read().entries[name]); },
     status() {
       const e = read().entries;

@@ -66,6 +66,22 @@ official CLIs you have installed and signed in to, and tracks each provider's us
 
 Click any image to view full size. Every major workspace view, stage tab, and settings page is shown below (100 % synthetic demo data).
 
+### New in v2.11 — Media Studio
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/42-media-storyboard-v211.png" alt="Media Studio storyboard with six illustrated shots, their length, format and status, and a box to ask Queen Bee for draft shots"><br><sub><b>Storyboard (v2.11):</b> Plan a film shot by shot. Queen Bee can draft shots in a normal chat message, and you choose what is imported.</sub></td>
+    <td width="50%"><img src="docs/screenshots/43-media-shot-v211.png" alt="One shot with its finished prompt and the ways to send it on top, the start frame with a motion sketch and a take below on the left, and the camera, lens, light and mood controls on the right"><br><sub><b>Shot page (v2.11):</b> The prompt and every way to send it stand on top. Draw arrows, boxes and notes on a frame. The marks become words in the prompt, and your picture stays as it is.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/44-media-bible-v211.png" alt="Bible page with two characters and two color palettes, one of each locked"><br><sub><b>Bible (v2.11):</b> Describe a character or a palette once, lock it, and use it in every shot.</sub></td>
+    <td width="50%"><img src="docs/screenshots/45-media-reel-v211.png" alt="Reel page with trimmed clips, draft voice lines, export settings and two finished clips"><br><sub><b>Reel (v2.11):</b> Trim and join clips, add music and a draft voice, and export with the FFmpeg on your PC. The graphics card is not used.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/46-media-connections-v211.png" alt="Connections page with cards for Higgsfield credits, ComfyUI on this PC, FFmpeg and bee protection"><br><sub><b>Connections (v2.11):</b> A tool gets its buttons only after its check passed. A paid Higgsfield run always needs your own click, and Claude bees do not get its tools.</sub></td>
+    <td width="50%" valign="top"><sub><b>Three ways to make a picture or clip:</b><br><br><b>By hand:</b> Open Kling or Higgsfield in the built-in Browser with the prompt copied and the frames ready in a folder, then import the result.<br><br><b>On your PC:</b> Send a shot to your own ComfyUI. Only one GPU job runs at a time. Video workflows are experimental.<br><br><b>With credits:</b> Sign in to Higgsfield and confirm one run at a time. A run without a clear answer is never sent again.<br><br>Finished clips stay on your PC and are not part of a Hivemind backup. Reference pictures are.</sub></td>
+  </tr>
+</table>
+
 ### New in v2.10 — Self-Aware Queen & 1-Click Chat Control
 <table>
   <tr>

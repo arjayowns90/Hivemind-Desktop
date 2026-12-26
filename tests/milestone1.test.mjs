@@ -835,6 +835,9 @@ describe("account safety guards", () => {
       "plugins.mjs": ["https://github.com", "https://github.com/<owner>/<repo>@<sha40>"],
       // v2.5.3 built-in browser CLI hint: the reserved documentation address (RFC 2606) in the usage example a bee reads.
       // Exact string only; Node never fetches it.
+      // v2.11.0 Media Studio: Higgsfield's own tool server and its public sign-in details (after a click on "Sign in"), and the
+      // two websites the handoff opens in the built-in browser (never fetched by Node). Exact strings only.
+      "provider_higgsfield.mjs": ["https://mcp.higgsfield.ai/mcp", "https://mcp.higgsfield.ai/.well-known/oauth-protected-resource/mcp", "https://higgsfield.ai/"], "media_studio.mjs": ["https://app.klingai.com/"],
       "orchestrator.mjs": ["https://example.com/page"], "agent_browser_cli.mjs": ["https://example.com/page"] };
     for (const f of fs.readdirSync(path.join(ROOT, "server")).filter((x) => x.endsWith(".mjs"))) {
       const src = fs.readFileSync(path.join(ROOT, "server", f), "utf8");
@@ -1564,7 +1567,9 @@ describe("privacy", () => {
       const lines = fs.readFileSync(f, "utf8").split(/\r?\n/);
       lines.forEach((l, i) => {
         // server/updater.mjs embeds the app's own public official GitHub Releases slug (DEFAULT_REPO).
-        const line = relPath === "server/updater.mjs" ? l.replaceAll(DEFAULT_REPO, "your-org/Hivemind-Desktop") : l;
+        // v2.11.0 (MED-03): the public sign-in file names that same repo and its own GitHub Pages address.
+        const own = l.replaceAll(DEFAULT_REPO, "your-org/Hivemind-Desktop");
+        const line = relPath === "server/updater.mjs" ? own : relPath === "docs/oauth/higgsfield-client-metadata.json" ? own.replaceAll(`${DEFAULT_REPO.split("/")[0].toLowerCase()}.github.io`, "your-org.github.io") : l;
         for (const r of rules) if (r.re.test(line)) hits.push(`${relPath}:${i + 1}: ${r.why}`);
       });
     }

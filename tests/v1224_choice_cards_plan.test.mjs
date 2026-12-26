@@ -141,7 +141,7 @@ describe("v1.2.24 unit: planned.md atomic helpers & LAYOUT_VERSION 4", () => {
 
   test("LAYOUT_VERSION 4 adds 'plan' to PANEL_IDS / STAGE_PANELS and migrates v1..v3 trees once", () => {
     assert.ok(F.LAYOUT_VERSION >= 4, "v4+ layout model (later versions only add migrations on top)");
-    assert.equal(F.PANEL_IDS.length, 16);
+    assert.equal(F.PANEL_IDS.length, 17);
     assert.ok(F.PANEL_IDS.includes("plan"));
     assert.ok(F.STAGE_PANELS.includes("plan"));
     assert.equal(F.PANEL_TITLES.plan, "Plan");

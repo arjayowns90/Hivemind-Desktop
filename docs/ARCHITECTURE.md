@@ -69,6 +69,8 @@ The server never needs the shell: `npm start` runs it alone, and the tests start
 | Hive Studio | `studio.mjs`, `studio_store.mjs`, `studio_ownership.mjs`, `council.mjs` | Department jobs, their storage, who owns which file, the plan council |
 | Long jobs | `hill_climb.mjs`, `cycle_engine.mjs`, `hill_verify.mjs` | Honey Climb and Ever-Buzz: rules, limits, measuring (HIL-01, PST-01) |
 | Proof | `methods.mjs`, `method_architect.mjs`, `production_gate.mjs`, `proof_capture.mjs`, `visual_critic.mjs` | Production contract, gate, proof pictures, independent review |
+| Media Studio | `media_routes.mjs`, `media_studio.mjs`, `media_store.mjs`, `media_prompt.mjs`, `media_ffmpeg.mjs`, `comfy_bridge.mjs`, `gpu_lease.mjs` | Storyboards, prompts, reel, ComfyUI on this PC, one owner of the GPU (MED-02, MED-06, MED-07) |
+| Paid generations | `media_spend.mjs`, `mcp_oauth.mjs`, `mcp_http_client.mjs`, `provider_higgsfield.mjs`, `paid_mcp.mjs` | Higgsfield sign-in, one click per paid run, no paid tools for bees (MED-01, MED-03 to MED-05) |
 | New and older projects | `project_wizard.mjs`, `methods_upgrade.mjs` | Guided Project Creator; adding a contract to an existing project |
 | Storage | `state_store.mjs`, `db_store.mjs`, `backup_sync.mjs`, `storage_hygiene.mjs` | App state, SQLite, encrypted backups, clean-up |
 | Chats from other tools | `chat_import.mjs`, `live_sync.mjs` | Reading their logs, never writing to them (V2M-07) |
@@ -221,6 +223,7 @@ Every binding rule in [DESIGN_RULES.md](DESIGN_RULES.md) has an ID. Code and com
 | `HST` | Hive Studio jobs and departments | `studio.mjs` |
 | `MTH` | Production contract, proof and gate | `methods.mjs`, `production_gate.mjs` |
 | `ACT` | Queen Bee suggests an app change, only your click applies it | `app_actions.mjs`, `app_action_card.js` |
+| `MED` | Media Studio: paid clicks, one GPU owner, sealed sign-in, files | `media_studio.mjs`, `gpu_lease.mjs`, `media_spend.mjs`, `media_studio.js` |
 | `HIL`, `PST` | Honey Climb and Ever-Buzz | `hill_climb.mjs`, `cycle_engine.mjs` |
 | `DAT`, `CTX` | Saved data, backups, privacy; words stay with their own chat | `state_store.mjs`, `app.js` |
 | `RMT`, `V2M` | Paired phone, shared projects, safe upgrades | `remote_gateway.mjs`, `v2_routes.mjs` |

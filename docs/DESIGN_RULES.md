@@ -127,7 +127,7 @@ host DOM. The native Browser page is a child window, so anything that must sit a
 ### MNU-05: Solo stage panes have no tab header
 - Applies-To: web/styles.css, web/flex_dock.js
 - Guard: menus_overlays:solo-stage-no-header
-- Rule: Single-panel stage panes (`browser`, `chat`, `diffs`, `terminal`, `plan`, `board`, `arcade`, `scheduled`, `sketch`) hide `.dock-head` via `data-stage="solo"`.
+- Rule: Single-panel stage panes (`browser`, `chat`, `diffs`, `terminal`, `plan`, `board`, `arcade`, `scheduled`, `sketch`, `media`) hide `.dock-head` via `data-stage="solo"`.
 
 ### MNU-06: Browser bar geometry and edge docking
 - Applies-To: web/styles.css, web/browser_bar_layout.js, web/browser_panel.js, web/flex_dock.js
@@ -799,6 +799,59 @@ Text from a model, a file, a web page or a bee must never be able to change the 
 - Guard: app_actions:honest-result
 - Rule: Every word on a card is written by the server and escaped. "Applied" needs a read-back of the live value; an error with the old value in place says "Nothing changed"; anything else is "unclear" with a "Check result" button and no automatic retry. Undo exists only where an entry allows it (never for END NOW) and only while the live value is still the applied one.
 - Safe-Wrapper: `runApply()` + `runUndo()` in `server/app_actions.mjs`
+
+## Mechanism: Media Studio
+
+Storyboards, prompts, a reel and three ways to make a picture or clip: by hand on a website, on this PC, or with one paid
+click. Money, the graphics card and the user's sign-in are the three things this panel must never get wrong.
+
+### MED-01: A paid run needs one click bound to one exact request
+- Applies-To: server/media_spend.mjs, server/media_studio.mjs, server/provider_higgsfield.mjs, server/mcp_http_client.mjs, web/media_studio.js
+- Guard: media:paid-needs-bound-click
+- Rule: The only paid call is `higgs.submit()` inside `submit()`, and it stands behind `gate.consume()`. An approval is random, kept in memory, valid for 2 minutes and used up before anything is sent, whatever happens next. It belongs to the session of this app start and to one sign-in, and it is bound to account, project, shot revision, provider, tool, model, settings, prompt, reference hashes, a quantity of one and the price shown; an edit, a restart, another account or another price voids it. The run is saved before the request leaves, with no wait in between, and in the same step in which it leaves the sign-in and a stop are checked once more. A run counts as "not started" only when the request never left; every other failure, a refusal included, becomes `unknown`: it is never sent again, never batched, and nothing falls back from a free way to a paid one. While an unclear run is open, no second one starts in any project; the error names the project, and the user can check or close it. A tool that cannot promise exactly one result is not offered, and the price question carries no id of this PC. The text says "Uses credits via MCP", never "free" or "unlimited".
+- Safe-Wrapper: `createSpendGate()` in `server/media_spend.mjs` + `callOnce()` in `server/mcp_http_client.mjs`
+
+### MED-02: One lease owns the GPU
+- Applies-To: server/gpu_lease.mjs, server/index.mjs, server/media_studio.mjs, server/comfy_bridge.mjs
+- Guard: media:one-gpu-lease
+- Rule: A Media Studio GPU job runs only while it holds the one lease: look and reserve in one step, check the hardware, look again, then hold. The lease id is in `orchestrator.heavyWorkers`, so heavy bees and proof pictures see it; the local picture generator (`pictureCheck()`) and GPU or local-model bees (`leaseGuard()`, before and after the hardware check) ask it directly, also when "one heavy task" is off. A job is on the books before its first wait, so END NOW reaches the preparation too. `jobRegistry.stopAll()` and `activeCount()` include media jobs, so END NOW, Wind Down, updates and shutdown reach them. Work that runs on the processor (FFmpeg) takes no lease.
+- Safe-Wrapper: `createGpuLease()` + `pictureCheck()` + `leaseGuard()` in `server/gpu_lease.mjs`
+
+### MED-03: Sign-in by public client document and fixed loopback callbacks
+- Applies-To: server/mcp_oauth.mjs, server/mcp_http_client.mjs, server/provider_higgsfield.mjs, docs/oauth/higgsfield-client-metadata.json, .github/workflows/pages.yml, scripts/publish_release.mjs
+- Guard: media:oauth-cimd-loopback
+- Rule: The client id is the address of `docs/oauth/higgsfield-client-metadata.json`, built from `DEFAULT_REPO`; that file, `CALLBACK_PORTS` and the published page always agree, and renaming the repo or account breaks every sign-in. There is no client registration code. The callback listens on `127.0.0.1` on one of the five listed ports, answers `GET /callback` only, for 5 minutes, with PKCE S256 and a single-use 256-bit state compared in constant time before the code is used. Every address from discovery must be https on an allowed host, redirects are never followed, and the workflow copies exactly that one file. A saved address is checked again before a token goes there, a late answer of an older attempt changes nothing, and a sign-out Higgsfield did not confirm says so. `HIGGSFIELD_CONNECT_ENABLED` (or `HIVEMIND_HIGGSFIELD_CONNECT`) switches the card, the `higgsfield/*` routes and the release check off together.
+- Safe-Wrapper: `createMcpOAuth()` in `server/mcp_oauth.mjs` + `clientMetadataPreflight()` in `scripts/publish_release.mjs`
+
+### MED-04: Sign-in tokens stay sealed
+- Applies-To: server/keystore.mjs, server/mcp_oauth.mjs, server/runners.mjs, server/index.mjs
+- Guard: media:tokens-sealed
+- Rule: Tokens are saved only as the named entry `higgsfieldOAuth` (at most 16 KiB) of the encrypted key store. A new or refreshed token is saved first, then given to the output scrubber through `refreshSecrets()`, and only then used; `scrubSecrets()` and `secretValues()` both know it. Two callers share one refresh, so a rotated token is never used twice. A token never appears in a log, another file, an answer to the window or a bee's text.
+- Safe-Wrapper: `setBlob()` in `server/keystore.mjs` + `signInSecretsOf()` in `server/mcp_oauth.mjs`
+
+### MED-05: Bees get no paid tool server
+- Applies-To: server/paid_mcp.mjs, server/runners.mjs, server/extensions.mjs, server/media_routes.mjs
+- Guard: media:bees-cannot-spend
+- Rule: `PAID_MCP_HOSTS` is the one list, matched by the host of a server's address in every spelling the CLIs use; a `paid: true` mark or the word "higgsfield" in the name or command counts too. Every Claude run refuses `mcp__higgsfield` and each configured server on that list, wherever it was registered; the bridge never copies one to another CLI. Media routes refuse bee tokens, need the window's own token in the header for any change, and are not part of `/remote/*` or the Queen's tools; the `higgsfield/*` ones answer 403 unless the desktop sign-on is known to be on. Other CLIs are only searched: a server that Hivemind cannot block there is named under Connections, together with the plain limit that a bee with a command line can start a signed-in program by itself.
+- Safe-Wrapper: `paidDenyList()` in `server/extensions.mjs` + `isPaidMcpDef()` in `server/paid_mcp.mjs`
+
+### MED-06: Files by id, references in the backup, renders counted
+- Applies-To: server/media_store.mjs, server/media_routes.mjs, server/backup_sync.mjs, server/db_store.mjs
+- Guard: media:assets-by-id-and-counted
+- Rule: Files live in `media-library/<project>/refs` and `/renders`, never in `attachments/`. A path enters only through the file picker route and is checked for network folders, its real location, its type by content and its size; everything else names a file by asset id. Before every read, write, copy and delete, in a backup and in a restore, a folder that is a link to another place is refused. A file that a shot or the Bible uses in any way cannot be deleted. A backup carries `refs/` up to its cap through collect, encode, decode, restore and staging, each with path checks. `BACKUP_MEDIA_RENDERS` leaves renders and staging out, and the backup says how many files and bytes that is and where they are. A reference that is left out, damaged or refused is named with its reason, in the backup and in the restore.
+- Safe-Wrapper: `importPickedFile()` in `server/media_store.mjs` + `collectMediaFiles()` in `server/backup_sync.mjs`
+
+### MED-07: Local engines are this PC only, bounded and stoppable
+- Applies-To: server/comfy_bridge.mjs, server/media_ffmpeg.mjs, server/media_studio.mjs
+- Guard: media:local-engines-bounded
+- Rule: ComfyUI is reached on a loopback address only, on a click, and never started, installed or probed at startup; file names it sends are checked and sizes are counted while the file arrives. A workflow is checked against the installed nodes, custom nodes need a second yes because they run code, and video workflows are called experimental. Hivemind waits for an empty queue and interrupts only its own job id. FFmpeg gets arguments without a shell, encodes on the processor, is watched for 60 s without progress, has a largest output size, is stopped with its whole process tree and writes to a temporary file first, which is removed when it cannot join the library. A location for FFmpeg is a full local path or it is not saved. "Resize" is never called upscaling, and a draft voice never uses the paid voice engine; a voice of this PC is chosen first, and the online one says where the text goes.
+- Safe-Wrapper: `createComfyBridge()` in `server/comfy_bridge.mjs` + `createMediaFfmpeg()` in `server/media_ffmpeg.mjs`
+
+### MED-08: Loaded on first open, drawn in the page, hands off by hand
+- Applies-To: web/media_studio.js, web/app.js, web/styles.css, web/flex_tree.js, server/media_studio.mjs
+- Guard: media:lazy-inflow-handoff
+- Rule: `web/media_studio.js` is imported when the panel is first shown, with one shared import and a retry after a failure; its reference stands before `createDock()` because a saved layout can show it during the first drawing. An answer for another project, or one that is older than the last save, is dropped, a live update waits while the user types, draws, clicks or watches, and hiding the panel stops its players. Every action keeps its own busy mark and gives its button back however it ends, waits for the last edit before it sends a shot on, and stays with the shot, chat and project it was started in. The prompt and every way to send it are visible at 1440 x 900 without scrolling. A tool whose check failed has no button. `.med` CSS rules are single lines without sideways scrolling, hover blur or layer hints. A browser handoff copies the prompt, puts that shot's frames in a folder and opens the page: no script, no typing and no captcha handling on that page.
+- Safe-Wrapper: `loadMediaStudio()` in `web/app.js` + `createMediaStudio()` in `web/media_studio.js`
 
 ## Mechanism: Data & Isolation
 

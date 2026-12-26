@@ -19,10 +19,13 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { CLIENT_ID } from "../server/mcp_oauth.mjs";
 import { DEFAULT_REPO } from "../server/updater.mjs";
 import { PLAIN_TEXT_DOCS, plainTextProblems } from "./plain_text_check.mjs";
 import { hasSeriesShowcase, screenshotRefs } from "./readme_gallery.mjs";
 import { runGuardsGate } from "./run_guards.mjs";
+import { higgsfieldConnectEnabled } from "../server/provider_higgsfield.mjs";
 
 export const CANONICAL_ASSETS = ["Hivemind-Desktop-Setup.exe", "Hivemind-Desktop-Setup.exe.sig"];
 
@@ -231,6 +234,24 @@ export function readmeGalleryPreflight({
 }
 
 /**
+ * MED-03: the Higgsfield sign-in only works while GitHub Pages serves docs/oauth/higgsfield-client-metadata.json under the
+ * address that is written inside it. Before a release the live file must answer without a redirect, as JSON, and be the same
+ * as the one in this repo. Returns { ok, errors }. Tests pass their own fetchImpl; nothing here writes anything.
+ */
+export async function clientMetadataPreflight({ root = ROOT, fetchImpl = globalThis.fetch, readFile = (p) => fs.readFileSync(p, "utf8"), url = CLIENT_ID } = {}) {
+  let doc;
+  try { doc = JSON.parse(readFile(path.join(root, "docs", "oauth", "higgsfield-client-metadata.json"))); } catch { return { ok: false, errors: ["docs/oauth/higgsfield-client-metadata.json: missing or not JSON"] }; }
+  if (doc.client_id !== url) return { ok: false, errors: [`docs/oauth/higgsfield-client-metadata.json: client_id must be ${url}`] };
+  try {
+    const r = await fetchImpl(url, { redirect: "manual", signal: AbortSignal.timeout(20_000), headers: { "cache-control": "no-cache" } });
+    if (r.status !== 200) return { ok: false, errors: [`${url}: HTTP ${r.status}; turn on GitHub Pages (source: GitHub Actions) and run the Pages workflow`] };
+    if (!/^application\/json\b/i.test(r.headers.get("content-type") || "")) return { ok: false, errors: [`${url}: is not served as application/json`] };
+    if (!isDeepStrictEqual(await r.json(), doc)) return { ok: false, errors: [`${url}: the live file differs from this repo; wait for the Pages workflow`] };
+  } catch (e) { return { ok: false, errors: [`${url}: could not be read (${String(e?.message || e).slice(0, 120)})`] }; }
+  return { ok: true, errors: [] };
+}
+
+/**
  * WRK-28: no emoji and no icon characters on the GitHub page (docs/GITHUB_PAGE_GUIDE.md). Checks the release title, the
  * release notes and every file of PLAIN_TEXT_DOCS (as raw bytes, so a wrong encoding is refused) with the same helper as
  * the guard suite. Returns { ok, errors }.
@@ -310,7 +331,7 @@ function parseArgs(argv) {
   return out;
 }
 
-function main() {
+async function main() {
   const cfg = parseArgs(process.argv.slice(2));
 
   if (cfg.auditOnly) {
@@ -361,6 +382,13 @@ function main() {
       console.error(`README GALLERY PREFLIGHT FAILED:\n- ${gallery.errors.join("\n- ")}`);
       process.exit(1);
     }
+    if (higgsfieldConnectEnabled()) { // MED-03: a version without the connection does not need the public file
+      const client = await clientMetadataPreflight();
+      if (!client.ok) {
+        console.error(`HIGGSFIELD SIGN-IN FILE PREFLIGHT FAILED:\n- ${client.errors.join("\n- ")}`);
+        process.exit(1);
+      }
+    } else console.log("Higgsfield connection is switched off: its public sign-in file is not checked");
     console.log(`Git preflight OK: clean tree at ${pre.headSha.slice(0, 12)}, versions match ${cfg.tag}`);
   }
 
@@ -434,10 +462,8 @@ function main() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try {
-    main();
-  } catch (err) {
+  main().catch((err) => {
     console.error(err?.stderr?.toString?.() || err?.message || String(err));
     process.exit(1);
-  }
+  });
 }

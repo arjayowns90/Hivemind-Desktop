@@ -123,7 +123,7 @@ describe("v1.2.14 orchestrator: the toggle reaches the Queen, her bees and Direc
 describe("v1.2.14 static wiring", () => {
   test("startRun hands web to the Claude arg builder only; the message route still forwards both toggles", () => {
     const r = read("server", "runners.mjs");
-    assert.match(r, /case "claude": args = buildClaudeArgs\(\{ model, effort, readOnly, resume, addDirs, web: web === true \}\);/); // v1.2.33: inside buildRunInvocation
+    assert.match(r, /case "claude": args = buildClaudeArgs\(\{ model, effort, readOnly, resume, addDirs, web: web === true, cwd, configDir \}\);/); // v1.2.33: inside buildRunInvocation
     assert.equal((r.match(/web: web === true/g) || []).length, 1, "no other runner is touched");
     assert.match(read("server", "index.mjs"), /options: \{ webSearch: body\.webSearch === true, deepResearch: body\.deepResearch === true,/);
   });

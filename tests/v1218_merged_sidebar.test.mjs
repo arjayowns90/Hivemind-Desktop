@@ -169,7 +169,7 @@ describe("flex_tree: the retired 'projects' panel migrates into 'threads'", () =
     const stored = { version: 2, active: "Mine", profiles: { Mine: { type: "row", sizes: [30, 70], children: [{ type: "col", sizes: [50, 50], children: [{ type: "tabs", panels: ["projects"] }, { type: "tabs", panels: ["threads"] }] }, { type: "tabs", panels: ["chat"] }] } },
       profileOpts: { Mine: { minSizes: { projects: { w: 180 }, chat: { w: 300 } } } } };
     const m = F.migrateLayout(stored);
-    assert.equal(m.active, "Mine"); assert.deepEqual(F.listPanels(m.profiles.Mine), ["threads", "chat", "browser", "plan", "sketch"]); // v1.2.22 + v1.2.24 + v1.2.34: v2 layout gains Browser + Plan + Sketchpad tabs
+    assert.equal(m.active, "Mine"); assert.deepEqual(F.listPanels(m.profiles.Mine), ["threads", "chat", "browser", "plan", "sketch", "media"]); // v1.2.22 + v1.2.24 + v1.2.34 + v2.11.0: v2 layout gains Browser + Plan + Sketchpad + Media tabs
     assert.deepEqual(m.profileOpts.Mine.minSizes, { threads: { w: 180 }, chat: { w: 300 } });
     const n = F.normalizeLayout(stored);
     assert.deepEqual(F.listPanels(n.profiles.Mine), ["threads", "chat"]);

@@ -129,6 +129,31 @@ CREATE TABLE IF NOT EXISTS method_evidence (
   recipe_hash TEXT, integration_hash TEXT, evidence_grade TEXT, payload_json TEXT, created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS method_evidence_pillar ON method_evidence(project_id, pillar_id, revision, created_at);
+CREATE TABLE IF NOT EXISTS media_boards (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT, kind TEXT, sort INTEGER NOT NULL DEFAULT 0,
+  rev INTEGER NOT NULL DEFAULT 1, data_json TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS media_boards_project ON media_boards(project_id, sort, created_at);
+CREATE TABLE IF NOT EXISTS media_shots (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT, kind TEXT, sort INTEGER NOT NULL DEFAULT 0,
+  rev INTEGER NOT NULL DEFAULT 1, data_json TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS media_shots_project ON media_shots(project_id, sort, created_at);
+CREATE TABLE IF NOT EXISTS media_bible (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT, kind TEXT, sort INTEGER NOT NULL DEFAULT 0,
+  rev INTEGER NOT NULL DEFAULT 1, data_json TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS media_bible_project ON media_bible(project_id, sort, created_at);
+CREATE TABLE IF NOT EXISTS media_assets (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT, kind TEXT, sort INTEGER NOT NULL DEFAULT 0,
+  rev INTEGER NOT NULL DEFAULT 1, data_json TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS media_assets_project ON media_assets(project_id, sort, created_at);
+CREATE TABLE IF NOT EXISTS media_runs (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT, kind TEXT, sort INTEGER NOT NULL DEFAULT 0,
+  rev INTEGER NOT NULL DEFAULT 1, data_json TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS media_runs_project ON media_runs(project_id, sort, created_at);
 `;
 
 // External-content FTS5 index over messages.text, kept in sync by triggers (rowid is stable across upserts).

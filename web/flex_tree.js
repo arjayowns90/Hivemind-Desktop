@@ -15,16 +15,16 @@
 // Every panel id appears at most once in a tree. Trees are never mutated in place: every operation returns a new,
 // normalized tree (empty tab stacks removed, single-child splits collapsed, same-direction splits flattened).
 
-export const PANEL_IDS = Object.freeze(["threads", "metrics", "chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "sketch", "charts", "models", "protocol", "bees", "commands"]);
+export const PANEL_IDS = Object.freeze(["threads", "metrics", "chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "sketch", "media", "charts", "models", "protocol", "bees", "commands"]);
 export const PANEL_TITLES = Object.freeze({
   threads: "Projects & Threads", metrics: "System Metrics", chat: "Chat", plan: "Plan", diffs: "Diffs", terminal: "CLI Terminal", browser: "Browser",
-  board: "Studio", arcade: "Arcade", scheduled: "Scheduled", sketch: "Sketchpad", charts: "Live Usage", models: "Model Controls", protocol: "Protocol & Wave", bees: "Bees",
+  board: "Studio", arcade: "Arcade", scheduled: "Scheduled", sketch: "Sketchpad", media: "Media", charts: "Live Usage", models: "Model Controls", protocol: "Protocol & Wave", bees: "Bees",
   commands: "Commands",
 });
 /** v1.2: the slash-commands strip docks as a short pane directly above the Chat stack. */
 export const COMMANDS_PANEL = "commands";
 /** Center-stage panels (the top-bar tabs). */
-export const STAGE_PANELS = Object.freeze(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "sketch"]);
+export const STAGE_PANELS = Object.freeze(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "sketch", "media"]);
 /** v1.3.12: Right-sidebar docked modules (Concept 2 — self-contained tab-free boxes, never tab-stacked). Left sidebar ("threads") is intentionally excluded and untouched. */
 export const SIDEBAR_MODULE_PANELS = Object.freeze(["charts", "protocol", "models", "bees", "metrics"]);
 export const isSidebarModule = (id) => SIDEBAR_MODULE_PANELS.includes(id);
@@ -490,28 +490,28 @@ const BUILTINS = {
   // Mock 1 v2: sidebar | center stage | dashboard rail.
   "Minimalist Gen 1": () => row([
     col([T(["threads"]), T(["metrics"])], [76, 24]),
-    stage(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "sketch"]),
+    stage(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "sketch", "media"]),
     // v1.2.1: taller 4-section Bees panel. v1.3.0: snug right-sidebar default (Live Usage + Models + Protocol sized
     // tightly to content, Bees gets flexible middle/remaining height, zero empty gaps, zero scrollbars).
     col([T(["charts"]), T(["models"]), T(["protocol"]), T(["bees"])], [36, 18, 17, 29]),
   ], [14, 46, 40]),
   "Command Center Gen 2": () => row([
-    stage(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "sketch"]),
+    stage(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "sketch", "media"]),
     col([row([T(["charts"]), T(["metrics", "threads"])], [58, 42]), T(["models"]), T(["protocol"]), T(["bees"])], [36, 27, 14, 23]),
   ], [53, 47]),
   "Coding Focus": () => row([
     T(["threads"]),
-    stage(["diffs", "chat", "plan", "browser", "board", "scheduled", "sketch"]),
+    stage(["diffs", "chat", "plan", "browser", "board", "scheduled", "sketch", "media"]),
     col([T(["terminal"]), T(["bees", "protocol", "charts", "models", "metrics", "arcade"])], [62, 38]),
   ], [14, 46, 40]),
   "Monitoring": () => row([
     col([T(["metrics"]), T(["charts"])], [34, 66]),
     col([T(["models"]), T(["bees"])], [46, 54]),
-    col([T(["protocol"]), T(["commands"]), T(["chat", "plan", "board", "diffs", "terminal", "browser", "arcade", "scheduled", "sketch", "threads"])], [18, 8, 74]),
+    col([T(["protocol"]), T(["commands"]), T(["chat", "plan", "board", "diffs", "terminal", "browser", "arcade", "scheduled", "sketch", "media", "threads"])], [18, 8, 74]),
   ], [33, 33, 34]),
   "Compact Dock": () => col([
     T(["commands"]),
-    T(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "sketch"]),
+    T(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "sketch", "media"]),
     T(["bees", "protocol", "charts", "models", "metrics", "threads"]),
   ], [7, 57, 36]),
 };
@@ -536,8 +536,9 @@ const LEGACY_ASPECT_DEFAULTS = Object.freeze({
 // v5 (v1.2.34): saved v1..v4 profiles gain the new "sketch" (Sketchpad) panel ONCE on load;
 // v6 (v1.3.0): clear unsolicited legacy hardcoded aspect presets so every aspect mirrors the user's own layout until edited;
 // v7 (v1.3.1): also heal legacy forced presets saved to `profiles` by a tab-click (identical topology to the built-in);
-// v8 (v1.3.12): un-tab any right-sidebar modules (e.g. protocol + models) into separate visible Concept 2 docked modules.
-export const LAYOUT_VERSION = 8;
+// v8 (v1.3.12): un-tab any right-sidebar modules (e.g. protocol + models) into separate visible Concept 2 docked modules;
+// v9 (v2.11.0): saved v1..v8 profiles gain the new "media" (Media Studio) panel ONCE on load.
+export const LAYOUT_VERSION = 9;
 export function defaultLayout() {
   return { version: LAYOUT_VERSION, locked: false, autoSwitchByAspect: true, active: DEFAULT_PROFILE, profiles: {}, aspectProfiles: { ...DEFAULT_ASPECT_PROFILES }, profileOpts: {} };
 }
@@ -721,6 +722,7 @@ export function migrateLayout(stored) {
   const preV5 = !(Number(stored.version) >= 5);
   const preV7 = !(Number(stored.version) >= 7);
   const preV8 = !(Number(stored.version) >= 8);
+  const preV9 = !(Number(stored.version) >= 9);
   if (isObj(stored.profiles)) {
     for (const [n, t] of Object.entries(stored.profiles).slice(0, MAX_PROFILES)) {
       try {
@@ -729,6 +731,7 @@ export function migrateLayout(stored) {
         if (preV4) tree = addMissingStagePanel(tree, "plan");
         if (preV5) tree = addMissingStagePanel(tree, "sketch");
         if (preV8) tree = unstackSidebarModules(tree);
+        if (preV9) tree = addMissingStagePanel(tree, "media");
         out.profiles[cleanProfileName(n)] = tree;
       } catch { /* skip a broken profile */ }
     }

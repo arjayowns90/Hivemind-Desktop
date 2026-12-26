@@ -38,11 +38,30 @@ describe("permanent guard suite", () => {
   test("the real repo passes every guard check in under 2 s", async () => {
     const rep = await runAllGuards();
     assert.deepEqual(rep.failures.map((f) => `${f.rule}: ${f.detail}`), []);
-    assert.ok(rep.results.length >= 38, `expected >= 38 checks, got ${rep.results.length}`);
+    assert.ok(rep.results.length >= 46, `expected >= 46 checks, got ${rep.results.length}`);
     assert.ok(rep.ms < 2000, `suite took ${Math.round(rep.ms)} ms`);
   });
 
   const cases = [
+    // v2.11.0 Media Studio (MED-01 … MED-08)
+    ["media:paid-needs-bound-click", (f) => edit(f, "server/media_studio.mjs", "gate.consume(approval, r.request);", "")],
+    ["media:paid-needs-bound-click", (f) => edit(f, "server/media_spend.mjs", "\"shotRev\", ", "")],
+    ["media:paid-needs-bound-click", (f) => edit(f, "server/mcp_http_client.mjs", "callOnce: (name, args, opts) => request(", "callOnce: (name, args, opts) => read(")],
+    ["media:paid-needs-bound-click", (f) => edit(f, "server/media_studio.mjs", "async function submit(", "async function send(")],
+    ["media:paid-needs-bound-click", (f) => edit(f, "server/media_studio.mjs", "e?.sent === false ? unsent(e)", "e ? unsent(e)")],
+    ["media:one-gpu-lease", (f) => edit(f, "server/gpu_lease.mjs", " : othersActive(id) > 0 ? [\"something heavy started at the same moment\", \"gpu_busy\"] : null", " : null")],
+    ["media:one-gpu-lease", (f) => edit(f, "server/index.mjs", "hive.activeCount() + media.activeCount()", "hive.activeCount()")],
+    ["media:oauth-cimd-loopback", (f) => edit(f, "docs/oauth/higgsfield-client-metadata.json", "41955", "41956")],
+    ["media:oauth-cimd-loopback", (f) => edit(f, ".github/workflows/pages.yml", "cp docs/oauth/higgsfield-client-metadata.json _site/oauth/", "cp -r docs/. _site/")],
+    ["media:tokens-sealed", (f) => edit(f, "server/runners.mjs", "return scrubWorkerText(text, [storedAnthropicKey, storedOpenAiKey, ...signInSecrets,", "return scrubWorkerText(text, [storedAnthropicKey, storedOpenAiKey,")],
+    ["media:tokens-sealed", (f) => edit(f, "server/runners.mjs", "return [storedAnthropicKey, storedOpenAiKey, ...signInSecrets,", "return [storedAnthropicKey, storedOpenAiKey,")],
+    ["media:tokens-sealed", (f) => edit(f, "server/mcp_oauth.mjs", "bundle = next; await onTokens(); return next;", "bundle = next; return next;")],
+    ["media:bees-cannot-spend", (f) => edit(f, "server/runners.mjs", "paidDenyList({ homeDir, cwd, configDir })", "[]")],
+    ["media:bees-cannot-spend", (f) => edit(f, "server/media_routes.mjs", "area === \"higgsfield\" && authOn !== true", "area === \"higgsfield\" && authOn === false")],
+    ["media:assets-by-id-and-counted", (f) => edit(f, "server/backup_sync.mjs", "...BACKUP_DISPOSABLE_STUDIO, ...BACKUP_MEDIA_RENDERS]", "...BACKUP_DISPOSABLE_STUDIO]")],
+    ["media:local-engines-bounded", (f) => edit(f, "server/comfy_bridge.mjs", "if (!isLoopbackHost(u.hostname)", "if (!u.hostname")],
+    ["media:local-engines-bounded", (f) => edit(f, "server/comfy_bridge.mjs", "URLSearchParams(safeComfyFile(file))", "URLSearchParams(file)")],
+    ["media:lazy-inflow-handoff", (f) => edit(f, "web/app.js", "let mediaStudio = null;", "import \"./media_studio.js\";\nlet mediaStudio = null;")],
     // v2.10.3 question queue (WRK-27), resting Studio cards (HST-13), tooltips (MNU-12)
     ["workers:question-queue", (f) => edit(f, "web/app.js", "(!force || focused)", "!force")],
     ["workers:question-queue", (f) => edit(f, "web/app.js", "const focusedOther = sameCard && ", "const focusedOther = ")],

@@ -39,6 +39,7 @@ export const MECHANISM_KEYWORDS = Object.freeze({
   "Honey Climb": ["honey climb", "ever-buzz", "climb spec"],
   Telemetry: ["telemetry", "usage bar", "usage bars", "live usage", "usage window", "usage windows"],
   "App Actions": ["app action", "app actions", "action card", "action cards", "app_lookup", "app_actions", "app setting registry", "ask queen bee"],
+  "Media Studio": ["media studio", "storyboard", "comfyui", "higgsfield", "motion sketch", "spend gate", "gpu lease"],
   "Model Catalog": ["model catalog", "models.json", "model picker", "agy models", "model refresh", "seat model", "model pin", "model pins"],
   "Data & Isolation": ["backup", "restore", "compact", "compaction", "shutdown", "flush", "vault", "browser-data", "browser import", "private tab", "incognito", "autofill", "diff comment", "draft", "planned.md"],
 });

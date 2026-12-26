@@ -101,6 +101,24 @@ export function isUncPath(p) {
   return typeof p === "string" && /^[\\/]{2}/.test(p.trim());
 }
 
+/**
+ * v2.11.0 (MED-06): does `target` really lie below `root`, with no link (symlink, junction) on the way? It may not exist
+ * yet; then every folder that does exist is checked. `root` itself may be reached through a link: that is the user's choice.
+ */
+export function insideWithoutLinks(root, target) {
+  const base = path.resolve(root); const rel = path.relative(base, path.resolve(target));
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return false;
+  let real; try { real = fs.realpathSync.native(base); } catch (e) { return e?.code === "ENOENT"; } // nothing there yet
+  let at = base; let want = real;
+  for (const part of rel.split(path.sep)) {
+    at = path.join(at, part); want = path.join(want, part);
+    let st; try { st = fs.lstatSync(at); } catch (e) { return e?.code === "ENOENT"; }
+    if (st.isSymbolicLink()) return false;
+    try { if (path.relative(want, fs.realpathSync.native(at)) !== "") return false; } catch { return false; } // any other kind of redirect
+  }
+  return true;
+}
+
 /** { isFile, isDir, size } or throws 404. */
 export function statTarget(abs, { statImpl = fs.statSync } = {}) {
   let st;

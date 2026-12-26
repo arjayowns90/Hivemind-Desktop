@@ -402,7 +402,7 @@ describe("D. runners + secret scrubbing", () => {
       realRunners.configureSecrets({ anthropicApiKey: null });
       if (prev === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = prev;
     }
-    assert.match(read("server", "index.mjs"), /getKey\("openaiApiKey"\)[\s\S]{0,120}configureSecrets\?\.\(\{ anthropicApiKey, openaiApiKey \}\)/);
+    assert.match(read("server", "index.mjs"), /getKey\("openaiApiKey"\)[\s\S]{0,120}configureSecrets\?\.\(\{ anthropicApiKey, openaiApiKey, extra \}\)/);
   });
 });
 

@@ -15,6 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { execHiddenAsync } from "./subprocess.mjs";
+import { isPaidMcpDef, paidClaudeServers, paidMcpDenyNames } from "./paid_mcp.mjs"; // v2.11.0 (MED-05)
 
 // ==== Limits, name patterns and defaults ====
 export const MASK = "••••";
@@ -773,6 +774,27 @@ export function discoverMcpServers({ homeDir = os.homedir(), dataDir = null, ext
   });
 }
 
+/** v2.11.0 (MED-05): the paid servers every writable Claude run is denied (configDir = the run's own account folder, if any). */
+export function paidDenyList({ homeDir = os.homedir(), cwd = null, configDir = null } = {}) {
+  const file = mcpConfigPaths({ homeDir })["claude-code"];
+  const places = [{ file, dir: path.join(homeDir, ".claude") }, ...(configDir ? [{ file: path.join(configDir, path.basename(file)), dir: configDir }] : [])];
+  return paidMcpDenyNames(paidClaudeServers({ places, cwd }));
+}
+
+/** v2.11.0 (MED-05): paid servers in the settings of CLIs that Hivemind cannot switch off per run. Names only, for the warning. */
+export function paidServerReport({ homeDir = os.homedir(), dataDir = null } = {}) {
+  const P = mcpConfigPaths({ homeDir, dataDir }); const out = [];
+  // read directly and not through readMcpRaw(): that one leaves out names it cannot use, such as "Higgsfield AI"
+  const add = (cli, map) => { if (map && typeof map === "object" && !Array.isArray(map)) for (const [name, def] of Object.entries(map)) if (isPaidMcpDef(def, name) && def.enabled !== false && def.disabled !== true) out.push({ cli, name: name.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 80) }); };
+  const toml = readText(P.codex, 4 * 1024 * 1024); let codex = null; try { codex = toml == null ? null : parseToml(toml).mcp_servers; } catch { codex = null; }
+  add("Antigravity", readJson(P.antigravity)?.mcpServers); add("Gemini", readJson(path.join(homeDir, ".gemini", "settings.json"))?.mcpServers); add("Codex", codex);
+  add("Qwen", readJson(P.qwen)?.mcpServers); add("Copilot", readJson(P.copilot)?.mcpServers); add("Cursor", readJson(path.join(homeDir, ".cursor", "mcp.json"))?.mcpServers);
+  return out;
+}
+
+/** v2.11.0: Claude Code reads a server with only a `url` as a local command and drops it; it needs the kind spelled out. */
+export const claudeMcpDef = (def) => (typeof def?.url === "string" && typeof def.command !== "string" && !["http", "sse", "ws", "streamable-http"].includes(def.type) ? { ...def, type: "http" } : def);
+
 /** v1.2.5: file HMD writes for Claude bees (enabled HMD-managed MCP servers only; same folder as mcp_servers.json). */
 export const CLAUDE_BEES_MCP_FILE = "claude_bees_mcp.json";
 
@@ -786,14 +808,18 @@ export function claudeMcpPlan({ homeDir = os.homedir(), dataDir = null, extensio
   const disabled = new Set(normalizeExtensions(extensions).disabledMcp);
   const servers = {};
   const disallow = new Set();
+  const paid = new Set();
   for (const { source, name, def } of readMcpRaw({ homeDir, dataDir })) {
     const on = !disabled.has(`${source}:${name}`) && def.disabled !== true && def.enabled !== false;
-    if (source === "hmd" && on) {
+    if (isPaidMcpDef(def, name)) { // v2.11.0 (MED-05): never handed to a bee, whoever registered it
+      if (source === "hmd" || source === "claude-code") paid.add(name);
+    } else if (source === "hmd" && on) {
       const { disabled: _d, enabled: _e, ...rest } = def;
-      servers[name] = rest;
+      servers[name] = claudeMcpDef(rest);
     } else if (source === "claude-code" && !on) disallow.add(name);
   }
   for (const n of Object.keys(servers)) disallow.delete(n); // an enabled HMD server of the same name wins
+  for (const n of paid) { disallow.add(n); delete servers[n]; } // ... except over a paid one
   const n = Object.keys(servers).length;
   return { config: n ? { mcpServers: servers } : null, disallow: [...disallow].sort(), enabled: n };
 }
@@ -985,6 +1011,7 @@ export function upsertCustomMcp(dataDir, body = {}) {
     } else {
       if (!/^https?:\/\/[^\s]+$/i.test(url) || url.length > 1000 || url.includes(MASK))
         throw new Error("url must be an http(s) URL");
+      def.type = "http"; // v2.11.0: without it Claude Code takes the entry for a local command
       def.url = url;
     }
     for (const field of ["env", "headers"]) {
@@ -1286,14 +1313,17 @@ export function bridgeTargetInfo(target, { homeDir = os.homedir(), projectPath =
 const SOURCE_TARGET = { antigravity: "antigravity", "claude-code": "claude", codex: "codex" };
 
 /** Non-secret copy of an MCP definition for another CLI: env values with secret-looking names are left out. */
-function portableMcp(def) {
+function portableMcp(def, target) {
   const out = {};
   const omitted = [];
   if (typeof def.command === "string") {
     out.command = def.command;
     if (Array.isArray(def.args)) out.args = def.args.map(String);
   }
-  if (typeof def.url === "string") out.url = def.url;
+  if (typeof def.url === "string") {
+    if (target === "claude") out.type = claudeMcpDef(def).type; // v2.11.0: this key belongs to Claude Code's format only
+    out.url = def.url;
+  }
   if (def.env && typeof def.env === "object") {
     const env = {};
     for (const [k, v] of Object.entries(def.env)) {
@@ -1412,13 +1442,14 @@ export function planBridge({ targets = [], includeSkills = true, includeRules = 
           push({ ...base, action: "skip", reason: "already native to this CLI" });
           continue;
         }
+        if (isPaidMcpDef(x.def, x.name)) { push({ ...base, action: "skip", reason: "this server can spend credits, so bees never get it" }); continue; } // v2.11.0 (MED-05)
         if (existing.names.has(x.name) || adds.some((a) => a.name === x.name)) { push({ ...base, action: "skip", reason: "server already configured in target (existing values preserved)" }); continue; }
         if (hasInlineSecret(x.def)) { push({ ...base, action: "skip", reason: "definition carries inline secrets in args / url (not copied)" }); continue; }
         if (existing.unreadable) {
           push({ ...base, action: "skip", reason: "target config is not valid JSON / TOML (left untouched)" });
           continue;
         }
-        const { def, omitted } = portableMcp(x.def);
+        const { def, omitted } = portableMcp(x.def, target);
         adds.push({ name: x.name, def });
         push({ ...base, action: existing.exists ? "update" : "create", reason: `add from ${x.source}${omitted.length ? ` · ${omitted.length} secret env value(s) not copied (${omitted.join(", ")}) — set them in the target CLI` : ""}` }, { type: "mcp", target, info, name: x.name, def });
       }

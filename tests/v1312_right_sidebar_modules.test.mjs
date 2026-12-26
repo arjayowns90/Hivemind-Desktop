@@ -26,7 +26,7 @@ describe("v1.3.17 Concept 2 Right Sidebar tab-free docked modules", () => {
   });
 
   test("unstackSidebarModules & LAYOUT_VERSION 8 migration un-tab protocol+models cleanly while preserving Left Sidebar", () => {
-    assert.equal(LAYOUT_VERSION, 8);
+    assert.equal(LAYOUT_VERSION, 9); // v2.11.0: v9 only adds the Media tab on top
     const oldTree = splitNode("row", [
       tabsNode(["threads"], "threads"),
       tabsNode(["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "sketch"], "chat"),
@@ -46,14 +46,15 @@ describe("v1.3.17 Concept 2 Right Sidebar tab-free docked modules", () => {
     const rightLeaves = rightCol.children.map((c) => c.panels);
     assert.deepEqual(rightLeaves, [["charts"], ["protocol"], ["models"], ["bees"], ["metrics"]]);
 
-    // Full migrateLayout v7 -> v8 upgrades saved profiles automatically
+    // Full migrateLayout v7 -> v8 -> v9 upgrades saved profiles automatically
     const migrated = migrateLayout({
       version: 7,
       active: "My Custom",
       profiles: { "My Custom": oldTree },
       aspectProfiles: { standard_16_9: "My Custom" },
     });
-    assert.equal(migrated.version, 8);
+    assert.equal(migrated.version, 9);
+    assert.ok(listPanels(migrated.profiles["My Custom"].children[1]).includes("media"), "the stage stack gains Media once");
     const profRight = migrated.profiles["My Custom"].children[2].children.map((c) => c.panels);
     assert.deepEqual(profRight, [["charts"], ["protocol"], ["models"], ["bees"], ["metrics"]]);
   });

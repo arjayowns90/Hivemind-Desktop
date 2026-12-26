@@ -116,15 +116,15 @@ describe("detectBrowseIntent: explicit 'open / browse / preview / inspect <url>'
 // ====================================================================================== dock + layout migration
 describe("dock: Browser is a 14th panel, a stage tab, and existing layouts gain it exactly once", () => {
   test("panel registry + every built-in profile", () => {
-    assert.equal(F.PANEL_IDS.length, 16); assert.ok(F.PANEL_IDS.includes("browser"));
+    assert.equal(F.PANEL_IDS.length, 17); assert.ok(F.PANEL_IDS.includes("browser"));
     assert.equal(F.PANEL_TITLES.browser, "Browser");
-    assert.deepEqual(F.STAGE_PANELS, ["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "sketch"]);
+    assert.deepEqual(F.STAGE_PANELS, ["chat", "plan", "diffs", "terminal", "browser", "board", "arcade", "scheduled", "sketch", "media"]);
     for (const n of F.BUILTIN_PROFILE_NAMES) {
       const t = F.builtinTree(n);
       assert.ok(F.findTabs(t, "browser").node.panels.includes("chat"), `${n}: Browser shares the Chat stage stack`);
       assert.deepEqual(F.validateTree(t), t);
     }
-    assert.equal(F.LAYOUT_VERSION, 8); assert.equal(F.defaultLayout().version, 8);
+    assert.equal(F.LAYOUT_VERSION, 9); assert.equal(F.defaultLayout().version, 9);
   });
   test("a saved v2 layout without 'browser' gains it in the stage stack next to the Terminal; nothing else moves", () => {
     const mine = { type: "row", sizes: [20, 50, 30], children: [
@@ -136,24 +136,24 @@ describe("dock: Browser is a 14th panel, a stage tab, and existing layouts gain 
     assert.equal(m.version, F.LAYOUT_VERSION); assert.equal(m.active, "Mine");
     const t = m.profiles.Mine;
     const stage = F.findTabs(t, "browser").node;
-    assert.deepEqual(stage.panels, ["chat", "diffs", "terminal", "sketch", "plan", "browser", "board", "arcade", "scheduled"]);
+    assert.deepEqual(stage.panels, ["chat", "diffs", "terminal", "media", "sketch", "plan", "browser", "board", "arcade", "scheduled"]);
     assert.equal(stage.active, "board", "the visible tab is unchanged");
     const before = F.validateTree(mine);
-    assert.deepEqual(F.listPanels(t).filter((p) => p !== "browser" && p !== "plan" && p !== "sketch"), F.listPanels(before), "every other pane kept in order");
+    assert.deepEqual(F.listPanels(t).filter((p) => p !== "browser" && p !== "plan" && p !== "sketch" && p !== "media"), F.listPanels(before), "every other pane kept in order");
     assert.deepEqual(t.sizes, before.sizes); assert.equal(t.children[0].rail, "icon64"); assert.equal(t.children[2].children[0].closed, true);
     assert.doesNotThrow(() => F.normalizeLayout(m), "the migrated layout passes the server's strict validation");
   });
   test("v1 layouts (no version), stacks without Terminal, and no stage stack at all", () => {
     const v11 = { type: "row", sizes: [30, 70], children: [{ type: "tabs", panels: ["projects"] }, { type: "tabs", panels: ["chat", "diffs"] }] };
-    assert.deepEqual(F.listPanels(F.migrateLayout({ profiles: { A: v11 } }).profiles.A), ["threads", "chat", "diffs", "sketch", "plan", "browser"]);
+    assert.deepEqual(F.listPanels(F.migrateLayout({ profiles: { A: v11 } }).profiles.A), ["threads", "chat", "diffs", "media", "sketch", "plan", "browser"]);
     const noTerm = { type: "row", sizes: [50, 50], children: [{ type: "tabs", panels: ["terminal"] }, { type: "tabs", panels: ["diffs", "chat", "board"] }] };
-    assert.deepEqual(F.findTabs(F.migrateLayout({ version: 2, profiles: { B: noTerm } }).profiles.B, "browser").node.panels, ["diffs", "chat", "board", "sketch", "plan", "browser"], "joins the Chat stack, after Board");
+    assert.deepEqual(F.findTabs(F.migrateLayout({ version: 2, profiles: { B: noTerm } }).profiles.B, "browser").node.panels, ["diffs", "chat", "board", "media", "sketch", "plan", "browser"], "joins the Chat stack, after Board");
     assert.deepEqual(F.listPanels(F.addMissingStagePanel({ type: "tabs", active: "bees", panels: ["bees"] })), ["bees", "browser"]);
     assert.deepEqual(F.addMissingStagePanel(F.builtinTree("Coding Focus")), F.builtinTree("Coding Focus"), "no-op when already present");
   });
   test("v3 layouts keep Browser closed; v4 layouts are never re-migrated", () => {
     const closedByUser = { type: "tabs", panels: ["chat", "diffs", "terminal"] };
-    assert.deepEqual(F.listPanels(F.migrateLayout({ version: 3, profiles: { C: closedByUser } }).profiles.C), ["chat", "diffs", "terminal", "sketch", "plan"]);
+    assert.deepEqual(F.listPanels(F.migrateLayout({ version: 3, profiles: { C: closedByUser } }).profiles.C), ["chat", "diffs", "terminal", "media", "sketch", "plan"]);
     const once = F.migrateLayout({ version: 2, profiles: { C: closedByUser } });
     const saved = F.normalizeLayout(once);
     assert.equal(saved.version, F.LAYOUT_VERSION);

@@ -24,7 +24,7 @@ import zlib from "node:zlib";
 import { DatabaseSync, backup as sqliteBackup } from "node:sqlite";
 import { DB_FILENAME, DB_SCHEMA_VERSION, canonicalJson, openDatabase, readMeta, readFullState, writeFullState, quickCheck, checkpoint, foldCompactedArchivesIntoState } from "./db_store.mjs";
 import { V2_MARKER_NAME } from "./db_migrate.mjs";
-import { isUncPath } from "./local_open.mjs";
+import { insideWithoutLinks, isUncPath } from "./local_open.mjs";
 import { createPasswordVault } from "./password_vault.mjs";
 import { hygieneLock, reconcileQuarantineForBackup, enforceBackupRetention, HYGIENE_STATE_FILE, HYGIENE_TRASH_DIR } from "./storage_hygiene.mjs"; // v2.4.3 DAT-03 / DAT-09 / DAT-10
 import { MACHINE_LOCAL_FILE } from "./voice_models.mjs"; // v2.4.3 SET-06 machine-local models folder
@@ -210,6 +210,7 @@ function defaultVaultExport(dataDir) {
 export const BACKUP_STORES = Object.freeze([
   "browser_data.json", "scheduled_tasks.json", "workflows.json", "workflow_runs.json",
   "rules.md", "mcp_servers.json", "adblock.json", "cli_watcher_state.json", "plugins.json",
+  "media_store.json", // v2.11.0: Media Studio rows of a JSON-mode profile (SQLite profiles carry them in hivemind.db)
 ]);
 const TEXT_STORES = new Set(["rules.md"]);
 /** v2.4.2: installed plugin code (<dataDir>/plugins-v2/**) travels with plugins.json so restored plugins can run. */
@@ -235,7 +236,15 @@ export const BACKUP_DISPOSABLE = Object.freeze([HYGIENE_TRASH_DIR, HYGIENE_STATE
  * restore, reconcileOrphanedSnapshots() (server/studio_store.mjs) disables Undo for jobs whose copies are missing.
  */
 export const BACKUP_DISPOSABLE_STUDIO = Object.freeze(["studio-snapshots", "honey-climb-captures", "proof-captures"]);
-const NEVER_EXPORTED = new Set([...BACKUP_MACHINE_LOCAL, ...BACKUP_DISPOSABLE, ...BACKUP_DISPOSABLE_STUDIO]);
+/**
+ * v2.11.0 (MED-06): Media Studio files that stay on this PC. Finished renders are NOT disposable: they are never deleted
+ * by the app, they are only too large for a portable backup, so every export reports their count, size and folder.
+ */
+export const BACKUP_MEDIA_RENDERS = Object.freeze(["media-library/*/renders", "media-staging"]);
+const NEVER_EXPORTED = new Set([...BACKUP_MACHINE_LOCAL, ...BACKUP_DISPOSABLE, ...BACKUP_DISPOSABLE_STUDIO, ...BACKUP_MEDIA_RENDERS]);
+export const BACKUP_MEDIA_DIR = "media-library";
+/** v2.11.0: own ceiling for reference pictures and frames, so they can never push chat attachments out of a backup. */
+export const BACKUP_MEDIA_MAX_BYTES = 256 * 1024 * 1024;
 /**
  * v2.4.2 (H1): generous safe ceiling for managed attachments (512 MiB). Real profiles (hundreds of files, 100+ MB)
  * back up completely; only when a ceiling is genuinely hit are the NEWEST files kept first, and every file left out is
@@ -257,6 +266,47 @@ export function safePluginRelPath(rel) {
   const segs = rel.split(/[\\/]+/);
   if (segs.some((s) => !s || s === "." || s === "..")) return null;
   return segs.join("/");
+}
+
+/** "<projectId>/refs/<file>" when it is safe to write under media-library, else null (renders are never accepted). */
+export function safeMediaRelPath(rel) {
+  const p = safePluginRelPath(rel);
+  return p && /^[\w-]{1,80}\/refs\/[\w-]{1,80}\.[a-z0-9]{2,5}$/.test(p) ? p : null;
+}
+
+/** Reference files (newest first under their own ceiling) plus an honest count of the renders that stay here. */
+async function collectMediaFiles(dir, { maxBytes = BACKUP_MEDIA_MAX_BYTES } = {}) {
+  const root = path.join(dir, BACKUP_MEDIA_DIR);
+  const found = []; const skippedMediaFiles = []; const excludedRenders = { count: 0, bytes: 0, folder: root };
+  const skip = (name, reason, size) => skippedMediaFiles.push({ name: String(name).slice(0, 200), ...(size === undefined ? {} : { size }), reason });
+  /** The entries of one folder. A folder that is really somewhere else, or cannot be read, is reported and never followed. */
+  const names = async (d, label) => {
+    try { await fsp.lstat(d); } catch (e) { if (e?.code !== "ENOENT") skip(label, String(e?.code || "read_error")); return []; }
+    if (!insideWithoutLinks(dir, d)) { skip(label, "link"); return []; }
+    try { return await fsp.readdir(d, { withFileTypes: true }); } catch (e) { skip(label, String(e?.code || "read_error")); return []; }
+  };
+  for (const p of await names(root, BACKUP_MEDIA_DIR)) {
+    if (p.isSymbolicLink()) { skip(p.name, "link"); continue; }
+    if (!p.isDirectory()) continue;
+    for (const f of await names(path.join(root, p.name, "refs"), `${p.name}/refs`)) {
+      const rel = `${p.name}/refs/${f.name}`;
+      if (f.isSymbolicLink()) { skip(rel, "link"); continue; }
+      if (!f.isFile()) { skip(rel, "not_a_file"); continue; }
+      if (!safeMediaRelPath(rel)) { skip(rel, "unsafe_name"); continue; }
+      const fp = path.join(root, p.name, "refs", f.name);
+      try { const st = await fsp.lstat(fp); found.push({ rel, fp, size: st.size, mtimeMs: st.mtimeMs }); } catch (e) { skip(rel, String(e?.code || "read_error")); }
+    }
+    for (const f of await names(path.join(root, p.name, "renders"), `${p.name}/renders`)) {
+      if (!f.isFile()) continue;
+      try { excludedRenders.bytes += (await fsp.lstat(path.join(root, p.name, "renders", f.name))).size; excludedRenders.count++; } catch { /* gone meanwhile */ }
+    }
+  }
+  const mediaFiles = []; let used = 0;
+  for (const f of found.sort((a, b) => b.mtimeMs - a.mtimeMs || (a.rel < b.rel ? -1 : 1))) {
+    if (used + f.size > maxBytes) { skip(f.rel, "exceeds_backup_cap", f.size); continue; }
+    used += f.size; mediaFiles.push(f);
+  }
+  return { mediaFiles, skippedMediaFiles, excludedRenders };
 }
 
 async function listPluginFiles(dir) {
@@ -282,7 +332,7 @@ async function listPluginFiles(dir) {
  * Collect every registered store, the managed attachments (under the ceiling) and the plugins-v2 files. Files are only
  * stat'ed here; their bytes are streamed one at a time by encodeBundle3(), so nothing is base64-inflated in memory.
  */
-async function collectBackupExtras(dir, { maxAttachmentBytes = BACKUP_ATT_MAX_BYTES } = {}) {
+async function collectBackupExtras(dir, { maxAttachmentBytes = BACKUP_ATT_MAX_BYTES, maxMediaBytes = BACKUP_MEDIA_MAX_BYTES } = {}) {
   const cap = attachmentCap(maxAttachmentBytes);
   const stores = {};
   for (const name of BACKUP_STORES) {
@@ -316,7 +366,7 @@ async function collectBackupExtras(dir, { maxAttachmentBytes = BACKUP_ATT_MAX_BY
     }
     attachments.sort((a, b) => (a.name < b.name ? -1 : 1));
   }
-  return { stores, attachments, pluginFiles: await listPluginFiles(dir), skippedAttachments, cap };
+  return { stores, attachments, pluginFiles: await listPluginFiles(dir), skippedAttachments, cap, ...(await collectMediaFiles(dir, { maxBytes: maxMediaBytes })) };
 }
 
 /**
@@ -329,9 +379,10 @@ async function* encodeBundle3({ sourceType, dbBytes = null, stateJson = null, va
   let off = 0;
   const ref = (buf) => { const r = { off, len: buf.length, sha256: sha256(buf) }; off += buf.length; return r; };
   const skippedAttachments = [...(extras.skippedAttachments || [])];
+  const skippedMediaFiles = [...(extras.skippedMediaFiles || [])];
   const index = {
     format: "hmd-bundle", manifestVersion: BUNDLE_MANIFEST_VERSION, sourceType, vault, meta: { ...meta, manifestVersion: BUNDLE_MANIFEST_VERSION },
-    extras: { manifestVersion: BUNDLE_MANIFEST_VERSION, stores: extras.stores || {}, attachments: [], pluginFiles: [], skippedAttachments },
+    extras: { manifestVersion: BUNDLE_MANIFEST_VERSION, stores: extras.stores || {}, attachments: [], pluginFiles: [], skippedAttachments, mediaFiles: [], skippedMediaFiles },
   };
   if (sourceType === "sqlite") { index.db = ref(dbBytes); yield dbBytes; } else { const b = Buffer.from(String(stateJson), "utf8"); index.state = ref(b); yield b; }
   for (const a of extras.attachments || []) {
@@ -344,6 +395,12 @@ async function* encodeBundle3({ sourceType, dbBytes = null, stateJson = null, va
     let buf;
     try { buf = p.data ?? await fsp.readFile(p.fp); } catch { continue; }
     index.extras.pluginFiles.push({ path: p.rel ?? p.path, ...ref(buf) });
+    yield buf;
+  }
+  for (const f of extras.mediaFiles || []) { // v2.11.0 (MED-06): Media Studio references
+    let buf;
+    try { buf = f.data ?? await fsp.readFile(f.fp); } catch (e) { skippedMediaFiles.push({ name: f.rel, size: f.size, reason: String(e?.code || "read_error") }); continue; }
+    index.extras.mediaFiles.push({ path: f.rel, ...ref(buf) });
     yield buf;
   }
   const jb = Buffer.from(JSON.stringify(index), "utf8");
@@ -377,6 +434,8 @@ export function decodeBundle(plain) {
       attachments: (Array.isArray(ex.attachments) ? ex.attachments : []).map((a) => ({ name: a?.name, sha256: a?.sha256, ...blob(a) })),
       pluginFiles: (Array.isArray(ex.pluginFiles) ? ex.pluginFiles : []).map((p) => ({ path: p?.path, sha256: p?.sha256, ...blob(p) })),
       skippedAttachments: Array.isArray(ex.skippedAttachments) ? ex.skippedAttachments : [],
+      mediaFiles: (Array.isArray(ex.mediaFiles) ? ex.mediaFiles : []).map((f) => ({ path: f?.path, sha256: f?.sha256, ...blob(f) })),
+      skippedMediaFiles: Array.isArray(ex.skippedMediaFiles) ? ex.skippedMediaFiles : [],
     };
     return out;
   }
@@ -388,14 +447,14 @@ export function decodeBundle(plain) {
     out.extras = {
       ...b.extras,
       attachments: (Array.isArray(b.extras.attachments) ? b.extras.attachments : []).filter((a) => a && typeof a.base64 === "string").map((a) => ({ name: a.name, data: Buffer.from(a.base64, "base64"), verified: null })),
-      pluginFiles: [],
+      pluginFiles: [], mediaFiles: [],
     };
   }
   return out;
 }
 
 function restoreBackupExtras(dir, extras, { backupExisting = true, stamp = Date.now() } = {}) {
-  const empty = { restoredStores: [], restoredAttachments: 0, verifiedAttachments: 0, restoredPluginFiles: 0, extraErrors: [] };
+  const empty = { restoredStores: [], restoredAttachments: 0, verifiedAttachments: 0, restoredPluginFiles: 0, restoredMediaFiles: 0, extraErrors: [] };
   if (!extras || typeof extras !== "object") return empty;
   const restoredStores = [];
   const extraErrors = [];
@@ -454,7 +513,19 @@ function restoreBackupExtras(dir, extras, { backupExisting = true, stamp = Date.
       try { writeFileAtomic(dest, p.data); restoredPluginFiles++; } catch (e) { extraErrors.push({ target: `${BACKUP_PLUGIN_DIR}/${rel}`, error: String(e?.message || e) }); }
     }
   }
-  return { restoredStores, restoredAttachments, verifiedAttachments, restoredPluginFiles, extraErrors };
+  let restoredMediaFiles = 0;
+  if (Array.isArray(extras.mediaFiles) && extras.mediaFiles.length) {
+    const root = path.resolve(dir, BACKUP_MEDIA_DIR);
+    for (const f of extras.mediaFiles) {
+      const rel = safeMediaRelPath(f?.path);
+      const dest = rel ? path.resolve(root, ...rel.split("/")) : null;
+      if (!dest || !dest.startsWith(root + path.sep) || !Buffer.isBuffer(f.data)) { extraErrors.push({ target: `${BACKUP_MEDIA_DIR}/${String(f?.path || "").slice(0, 120)}`, error: "unsafe media path (not restored)" }); continue; }
+      if (!insideWithoutLinks(dir, dest)) { extraErrors.push({ target: `${BACKUP_MEDIA_DIR}/${rel}`, error: "the folder is a link to another place (not restored)" }); continue; }
+      if (f.verified === false) { extraErrors.push({ target: `${BACKUP_MEDIA_DIR}/${rel}`, error: "checksum mismatch (not restored)" }); continue; }
+      try { writeFileAtomic(dest, f.data); restoredMediaFiles++; } catch (e) { extraErrors.push({ target: `${BACKUP_MEDIA_DIR}/${rel}`, error: String(e?.message || e) }); }
+    }
+  }
+  return { restoredStores, restoredAttachments, verifiedAttachments, restoredPluginFiles, restoredMediaFiles, extraErrors };
 }
 
 async function hashFile(fp) {
@@ -470,7 +541,7 @@ async function hashFile(fp) {
  * fsync'd, then renamed. `outPathFor(header)` picks the final name (sync snapshots need the header first).
  * Returns { header, outPath, bytes, sha256, report } where report lists included / skipped attachments.
  */
-async function writeEncryptedBackup({ dataDir, password, includeVault = true, deviceId, revision, appVersion, dbWorkerClient, vaultExport, maxAttachmentBytes, now = Date.now } = {}, outPathFor) {
+async function writeEncryptedBackup({ dataDir, password, includeVault = true, deviceId, revision, appVersion, dbWorkerClient, vaultExport, maxAttachmentBytes, maxMediaBytes, now = Date.now } = {}, outPathFor) {
   validateExportPassword(password);
   const dir = assertLocalPath(dataDir, "dataDir");
   const src = await readSourceData({ dataDir: dir, dbWorkerClient });
@@ -496,7 +567,7 @@ async function writeEncryptedBackup({ dataDir, password, includeVault = true, de
     appVersion: String(appVersion || "").slice(0, 64),
   };
   const headerBytes = Buffer.from(canonicalJson(header), "utf8");
-  const extras = await collectBackupExtras(dir, { maxAttachmentBytes });
+  const extras = await collectBackupExtras(dir, { maxAttachmentBytes, maxMediaBytes });
   const outPath = outPathFor(header);
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   const tmp = `${outPath}.${process.pid}.${rand()}.tmp`;
@@ -536,6 +607,11 @@ async function writeEncryptedBackup({ dataDir, password, includeVault = true, de
     attachmentCapBytes: extras.cap,
     includedStores: Object.keys(ex.stores),
     includedPluginFiles: ex.pluginFiles.length,
+    includedMediaFiles: (ex.mediaFiles || []).length,
+    includedMediaBytes: (ex.mediaFiles || []).reduce((s, f) => s + f.len, 0),
+    skippedMediaFiles: ex.skippedMediaFiles || [],
+    mediaCapBytes: maxMediaBytes ?? BACKUP_MEDIA_MAX_BYTES,
+    excludedRenders: extras.excludedRenders || { count: 0, bytes: 0, folder: null }, // never silent: these stay on this PC
     machineLocalNotExported: [...BACKUP_MACHINE_LOCAL],
   };
   return { header, outPath, bytes, sha256: digest, report };
@@ -782,11 +858,14 @@ async function stageEncryptedRestoreUnlocked({ filePath, password, dataDir, vaul
   // v2.4.2: the staged payload is the same v3 framing (no vault), gzipped asynchronously
   const ex = data.extras && typeof data.extras === "object" ? data.extras : {};
   const chunks = [];
-  for await (const c of encodeBundle3({ ...data, vault: null, extras: { stores: ex.stores || {}, skippedAttachments: ex.skippedAttachments || [], attachments: (ex.attachments || []).filter((a) => a.verified !== false), pluginFiles: (ex.pluginFiles || []).filter((p) => p.verified !== false).map((p) => ({ rel: p.path, data: p.data })) } })) chunks.push(c);
+  // Every reference picture that will not come back is named: left out of the backup itself, damaged, or with an unsafe name
+  const badMedia = (ex.mediaFiles || []).filter((f) => f.verified === false || !safeMediaRelPath(f.path)).map((f) => ({ name: String(f.path || "").slice(0, 200), reason: f.verified === false ? "checksum_mismatch" : "unsafe_name" }));
+  const skippedMediaFiles = [...(ex.skippedMediaFiles || []), ...badMedia];
+  for await (const c of encodeBundle3({ ...data, vault: null, extras: { stores: ex.stores || {}, skippedAttachments: ex.skippedAttachments || [], attachments: (ex.attachments || []).filter((a) => a.verified !== false), pluginFiles: (ex.pluginFiles || []).filter((p) => p.verified !== false).map((p) => ({ rel: p.path, data: p.data })), mediaFiles: (ex.mediaFiles || []).filter((f) => f.verified !== false && safeMediaRelPath(f.path)).map((f) => ({ rel: f.path, data: f.data })), skippedMediaFiles } })) chunks.push(c);
   writeFileAtomic(path.join(stageDir, "payload.json.gz"), await gzipAsync(Buffer.concat(chunks)));
   writeFileAtomic(path.join(stageDir, "restore.json"), Buffer.from(JSON.stringify({ stagedAt: Number(now()), sourceType: bundle.sourceType, header: publicHeader(header) }), "utf8"));
   const restoredVaultCount = await importVault({ vault }, vaultImport);
-  return { ok: true, staged: true, restartRequired: true, sourceType: bundle.sourceType, restoredVaultCount, header: publicHeader(header) };
+  return { ok: true, staged: true, restartRequired: true, sourceType: bundle.sourceType, restoredVaultCount, skippedMediaFiles, header: publicHeader(header) };
 }
 
 /** Startup hook (before the state store opens): apply a staged restore. Never throws; a failed stage is set aside. */

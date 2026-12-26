@@ -612,6 +612,8 @@ describe("v1.2.15 release hygiene", () => {
     for (const f of files) {
       const raw = fs.readFileSync(path.join(ROOT, f), "utf8");
       const t = f === "server/updater.mjs" ? raw.replaceAll(DEFAULT_REPO, "your-org/Hivemind-Desktop")
+        // v2.11.0 (MED-03): the public sign-in file must name this repo's own GitHub Pages address, nothing else is let through
+        : f === "docs/oauth/higgsfield-client-metadata.json" ? raw.replaceAll(DEFAULT_REPO, "your-org/Hivemind-Desktop").replaceAll(`${DEFAULT_REPO.split("/")[0].toLowerCase()}.github.io`, "your-org.github.io")
         : f === "AGENTS.md" ? ownerPhrases.reduce((s, p) => s.replace(p, ""), raw) : raw;
       for (const re of bad) if (re.test(t)) hits.push(`${f} ~ ${re}`);
     }
